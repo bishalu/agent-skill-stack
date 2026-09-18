@@ -1664,7 +1664,7 @@ sandbox_call() {
 MUTATE_PATCH=""; MUTATE_REF=""; MUTATE_STEPS=""; MUTATE_WHERE=""; MUTATE_EXIT=2
 ACCEPT_INIT=0; ACCEPT_FORCE=0; ACCEPT_CRITERION=""; ACCEPT_EVIDENCE=""; ACCEPT_CONTEXT=""
 APPROVE_KIND=""; APPROVE_ITEMS=(); APPROVE_AS=""; APPROVE_REASON="${APPROVE_REASON:-}"
-VERB=""; INTEGRATE_ID=""; SANDBOX=""; DEPLOY=0; NOTE=""; CONTINUE=""; INSIDE=""; UNIT=""; GATE_ONLY=0; ISSUE=0
+VERB=""; INTEGRATE_ID=""; SANDBOX=""; DEPLOY=0; NOTE=""; CONTINUE=""; INSIDE=""; UNIT=""; GATE_ONLY=0; ISSUE=0; AUTO_RECOVER=0
 MILESTONES=(); RES=(); TAGS=(); AGENT_OPTS=()
 while (($#)); do
   case "$1" in
@@ -1696,6 +1696,7 @@ while (($#)); do
     --continue) CONTINUE="$2"; shift 2 ;;
     --gate) GATE_ONLY=1; shift ;;
     --issue) ISSUE=1; shift ;;
+    --auto-recover) AUTO_RECOVER=1; shift ;;
     --inside) INSIDE="$2"; shift 2 ;;          # the unit's body: milestone turn, then the gate
     --unit) UNIT="$2"; shift 2 ;;              # (inside) the systemd unit this body runs under
     --memory|--cpus) RES+=("$1" "$2"); shift 2 ;;   # (inside) resolved by the launcher
@@ -1968,6 +1969,41 @@ for r in json.load(sys.stdin):
   fi
 }
 
+auth_failure_streak() {
+  # auth_failure_streak <stdout.log>: how many of the newest consecutive `claude` turns ended in
+  # a 401, counting back from the newest. 0 when the newest turn did not.
+  #
+  # This is what makes automatic recovery safe to leave running. One revoked turn means the host
+  # re-authenticated while an agent held the old token, which is recoverable: a fresh turn reads
+  # the bind-mounted credentials file and gets the new one. Two in a row means the fresh turn was
+  # refused as well, so the owner is genuinely signed out, and retrying would only spend a model
+  # run to be refused again. The count is read from the run record, so the rule needs no state.
+  local f="$1" rj
+  rj="$(dirname "$f")/run.json"
+  [[ -f "$rj" && -f "$f" ]] || { echo 0; return 0; }
+  python3 - "$rj" "$f" <<'PY2'
+import json, re, sys
+try:
+    cs = json.load(open(sys.argv[1])).get("containers") or []
+    data = open(sys.argv[2], "rb").read()
+except Exception:
+    print(0); sys.exit(0)
+pat = re.compile(rb"(^|[^0-9])401([^0-9]|$)")
+turns = [c for c in cs if (c.get("command") or [""])[0] == "claude"]
+n = 0
+for c in reversed(turns):
+    s, e = c.get("stdout_offset_start"), c.get("stdout_offset_end")
+    if not isinstance(s, int):
+        break
+    seg = data[s:e] if isinstance(e, int) else data[s:]
+    if pat.search(seg):
+        n += 1
+    else:
+        break
+print(n)
+PY2
+}
+
 agent_turn_segment() {
   # agent_turn_segment <stdout.log>: the bytes of the newest agent turn -- the last container in
   # the run record whose command is `claude` -- or nothing when there is none.
@@ -2140,6 +2176,22 @@ do_resume() {
     if ((${#CMD[@]} == 0)); then log "  no finishing command derives from this state"; continue; fi
     local q; q="$(printf '%q ' "${CMD[@]}")"
     log "  finish: (cd $(printf '%q' "$REPO") && ${q% })"
+    # --auto-recover issues a finishing turn for one state only: a revoked token. Every other state
+    # carries a diagnosis the supervisor has to read before acting, so it stays printed. The owner
+    # cannot always avoid a re-login -- the app can sign them out -- so the recovery should not wait
+    # for anyone to notice it. The streak keeps it from spending runs against a signed-out account.
+    if (( AUTO_RECOVER && ! ISSUE )) && [[ "$J_LABEL" == auth-expired ]]; then
+      local streak; streak="$(auth_failure_streak "${f[11]}")"
+      if (( streak >= 2 )); then
+        log "  auto-recover: not issued. $streak turns in a row were refused (401), so the fresh"
+        log "  credentials were refused too and the owner is signed out. Log in on the host, then:"
+        log "    $SELF resume --issue"
+        continue
+      fi
+      log "  auto-recover: the host re-authenticated while this turn held the old token; issuing once $(date -Is)"
+      (cd "$REPO" && "${CMD[@]}") 2>&1 | tee -a "$CHAIN" || log "  auto-recover issue failed (exit ${PIPESTATUS[0]})"
+      continue
+    fi
     if (( ISSUE )); then
       log "  issuing $(date -Is)"
       (cd "$REPO" && "${CMD[@]}") 2>&1 | tee -a "$CHAIN" || log "  issue failed (exit ${PIPESTATUS[0]})"
