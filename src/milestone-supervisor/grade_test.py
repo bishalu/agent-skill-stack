@@ -1979,3 +1979,92 @@ def test_backfill_reads_bold_r_paragraphs_table_rows_and_skips_what_the_report_m
     assert "skip 14.r0 docs/reports/milestone-14.md:3: the report marks it RESOLVED" in out
     assert "14.r1 docs/reports/milestone-14.md:4 " in out and "14.r2 docs/reports/milestone-14.md:5 " in out
     assert "would write 6 open residual(s) from the residual sections of 3 report(s)" in out
+
+# ---------------------------------------------------------------- U11: the secret scan integrate runs
+
+
+def _hits(name, text):
+    return [(h["where"], h["rule"]) for h in grade.scan_secrets(name, text)]
+
+
+def test_secret_scan_json_authorization_header_names_the_key_path():
+    fx = {"request": {"url": "https://api.example/x", "headers": {"Authorization": "Bearer abc123"}}}
+    assert _hits("tests/fixtures/a.json", json.dumps(fx)) == [("$.request.headers.Authorization", "json-key")]
+
+
+def test_secret_scan_json_credential_keys_hit_and_redacted_or_empty_pass():
+    fx = {"a": [{"api_key": "k-1234"}, {"x-api-key": "zzz"}, {"api_key": "REDACTED"}, {"token": ""},
+                {"password": "[redacted]"}, {"Token": 12}, {"secret": None}, {"sig": "<redacted>"}]}
+    assert _hits("f.json", json.dumps(fx)) == [("$.a[0].api_key", "json-key"), ('$.a[1]["x-api-key"]', "json-key")]
+
+
+def test_secret_scan_a_json_field_named_key_is_a_musical_key_not_a_credential():
+    fx = {"tracks": [{"key": "Am"}, {"key": "8A"}], "extra": {"key": "A minor"}}
+    assert _hits("tests/fixtures/m7.json", json.dumps(fx)) == []
+    assert _hits("r.md", "https://api.example/x?key=abcdefghijklmnop\n") == [("line 1", "url-param")]
+
+
+def test_secret_scan_url_query_parameter_hits_by_name_and_redacted_passes():
+    assert _hits("r.md", "see https://api.discogs.com/db?q=x&token=abcdefghij0123 for it\n") == [("line 1", "url-param")]
+    assert _hits("r.md", "see https://api.discogs.com/db?q=x&TOKEN=REDACTED\n") == []
+    assert _hits("r.md", "see https://api.discogs.com/db?q=x&token=\n") == []
+    assert _hits("r.md", "see https://api.discogs.com/db?q=x&token=%5BREDACTED%5D\n") == []
+    assert _hits("r.md", "see https://api.discogs.com/db?tokenize=1&keyword=abc\n") == []
+    assert _hits("f.json", json.dumps({"calls": [{"url": "https://h/p?sig=abc&x=1"}]})) == [("$.calls[0].url", "url-param")]
+    # A URL as an object key (a replay table keyed on URL) is read too.
+    assert _hits("f.json", json.dumps({"https://h/p?api_key=abc": {"ok": 1}})) == [('$["https://h/p?api_key=abc"]', "url-param")]
+
+
+def test_secret_scan_header_lines_in_text():
+    assert _hits("r.md", "x\n    Authorization: Bearer abc\n") == [("line 2", "auth-header")]
+    assert _hits("r.md", "curl -H 'Authorization: Token abcdef'\n") == [("line 1", "auth-header")]
+    assert _hits("r.md", "sent Bearer eyJhbGciOiJIUzI1NiJ9abcdefgh\n") == [("line 1", "auth-header")]
+    assert _hits("r.md", "Authorization: Bearer REDACTED\n") == []
+    assert _hits("r.md", "the bearer of bad news; Authorization: the owner approves\n") == []
+
+
+def test_secret_scan_har_name_value_pairs():
+    fx = {"headers": [{"name": "Authorization", "value": "Basic dXNlcjpwYXNz"}, {"name": "Accept", "value": "x"}]}
+    assert _hits("f.json", json.dumps(fx)) == [("$.headers[0].value", "json-key")]
+
+
+def test_secret_scan_prompt_text_is_never_a_hit():
+    fx = {"prompt": "Build a set with a secret track, a key change in A minor and a token gesture to techno. "
+                    "Password: none. Use aB3dE5gH7jK9mN1pQ3sT5vX7zA9cE1gI as the seed.",
+          "response": {"text": "Signature move: " + "Zq9" * 20}, "key": {"model": "x", "prompt_sha": 7}}
+    assert _hits("tests/fixtures/replay.json", json.dumps(fx)) == []
+
+
+def test_secret_scan_jsonl_and_unparseable_json():
+    body = json.dumps({"ok": 1}) + "\n" + json.dumps({"auth": {"access_token": "abc"}}) + "\n"
+    assert _hits("f.jsonl", body) == [("line 2: $.auth.access_token", "json-key")]
+    assert _hits("f.json", "{not json https://h/?pwd=hunter2\n") == [("line 1", "url-param")]
+
+
+def test_secret_scan_masks_values():
+    assert grade.mask_secret("abcdefghij" * 4) == "abc…(40 chars)"
+    assert grade.mask_secret("short") == "…(5 chars)"
+    hits = grade.scan_secrets("f.json", json.dumps({"token": "abcdefghij" * 4}))
+    assert hits[0]["masked"] == "abc…(40 chars)" and "abcdefghij" not in json.dumps(hits)
+
+
+def test_secret_scan_cli_reads_files_or_blobs_and_exits_1_on_a_hit(tmp_path):
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    (tmp_path / "a.json").write_text(json.dumps({"api_key": "committed-key-value"}))
+    (tmp_path / "b.md").write_text("fine\n")
+    subprocess.run(["git", "-C", str(tmp_path), "add", "-A"], check=True)
+    subprocess.run(["git", "-C", str(tmp_path), "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "x"], check=True)
+    (tmp_path / "a.json").write_text(json.dumps({"api_key": "REDACTED"}))   # the working tree differs from HEAD
+
+    def run(*a):
+        return subprocess.run([sys.executable, str(GRADE), "secret-scan", "--project", str(tmp_path), *a],
+                              capture_output=True, text=True)
+
+    r = run("a.json", "b.md")
+    assert r.returncode == 0 and r.stdout == "", r
+    r = run("--rev", "HEAD", "a.json", "b.md")
+    assert r.returncode == 1, r
+    assert r.stdout == "a.json\t$.api_key\tjson-key\tcom…(19 chars)\n"
+    assert "committed-key-value" not in r.stdout + r.stderr
+    r = run("--rev", "HEAD", "missing.json")
+    assert r.returncode == 2 and "missing.json" in r.stderr

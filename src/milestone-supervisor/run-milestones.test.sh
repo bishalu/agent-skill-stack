@@ -3899,3 +3899,257 @@ run_driver status > "$T/u6s.out" 2>&1 || fail "status exited $?: $(cat "$T/u6s.o
 assert_grep '^finished, awaiting integrate \(1\):' "$T/u6s.out" "the finished milestone awaits integrate"
 assert_grep '^    loop-check: flag: ce-code-review: invoked, no reviewer dispatched$' "$T/u6s.out" "  and status names its loop-check miss beneath it"
 assert_not_grep '^open residuals' "$T/u6s.out" "  no residual footer when none is open"
+
+# ================================================================ U8 stale-brief check at launch
+# A notes file may open with a header the driver reads at launch (KTD9):
+#   ---
+#   requires: 3 4
+#   written_against: <sha>
+#   touches: app.txt tests/
+#   ---
+u8_status() {  # milestone 3 merged, milestone 4 not, both in another lane so no lane blocker fires
+  { echo '| Milestone | Lane | Sandbox | Merged | Gate | Unmet criteria | Open blockers | Next action |'
+    echo '|---|---|---|---|---|---|---|---|'
+    echo '| 3 | lib | irepo-00000003 | 3333aaaa3333 | pass | - | - | - |'
+    echo "| 4 | lib | irepo-00000004 | ${1:-} | - | - | - | - |"
+  } > "$IR/.milestones/STATUS.md"
+}
+u8_notes() {  # requires written_against touches [body]
+  printf -- '---\nrequires: %s\nwritten_against: %s\ntouches: %s\n---\n%s\n' "$1" "$2" "$3" "${4:-the notes body}" > "$IR/.milestones/notes-5.md"
+}
+no_unit() { [[ -f "$FAKE_DIR/systemd-run.count" ]] && fail "$1: a unit was created" || pass "$1: no unit created"; }
+one_unit() { [[ -f "$FAKE_DIR/systemd-run.count" ]] && pass "$1: a unit was created" || fail "$1: no unit was created ($(tail -n 3 "$T/drv.out" | tr '\n' ' '))"; }
+
+scenario "U8: a notes header requiring an unmerged milestone refuses the launch and names it"
+mk_irepo; u8_status ""
+u8_notes "3 4" "$(g rev-parse HEAD)" "app.txt"
+rm -f "$FAKE_DIR"/systemd-run.*
+idrv 5
+assert_eq "$DRC" 2 "refused with exit 2"
+assert_grep "refused: .*notes-5\.md requires milestones not merged .*: 4$" "$ICHAIN" "chain.log names milestone 4 and only it"
+no_unit "requires 4"
+istatus irepo-0000000b:5
+idrv 5 --sandbox irepo-0000000b --from-phase plan
+assert_eq "$DRC" 2 "--from-phase plan refuses too: it re-plans from the brief"
+no_unit "--from-phase plan"
+idrv 5 --sandbox irepo-0000000b --from-phase implement
+assert_eq "$DRC" 0 "--from-phase implement is not re-planning, so the brief is not checked ($(tail -n 2 "$T/drv.out" | tr '\n' ' '))"
+
+scenario "U8: the same header with the required milestones merged launches; the header never reaches the brief"
+mk_irepo; u8_status "4444bbbb4444"
+u8_notes "3 4" "$(g rev-parse HEAD)" "app.txt tests/"
+rm -f "$FAKE_DIR"/systemd-run.*
+idrv 5
+assert_eq "$DRC" 0 "launched ($(tail -n 2 "$T/drv.out" | tr '\n' ' '))"
+one_unit "requires 3 4, both merged"
+assert_not_grep 'warning: .*notes-5' "$ICHAIN" "no headerless warning"
+idrv prompt 5
+assert_grep '^the notes body$' "$T/drv.out" "the notes body is in the brief"
+assert_not_grep 'written_against|^requires:|^touches:' "$T/drv.out" "the header is stripped from the brief"
+
+scenario "U8: a touches path changed on the integration branch since written_against refuses with its diffstat"
+mk_irepo; u8_status "4444bbbb4444"
+u8_notes "3" "$(g rev-parse HEAD)" "app.txt"
+echo 'app v1.1' > "$IR/app.txt"; g commit -q -am "host change to app.txt"
+rm -f "$FAKE_DIR"/systemd-run.*
+idrv 5
+assert_eq "$DRC" 2 "refused with exit 2"
+assert_grep 'app\.txt \| 2 \+-' "$ICHAIN" "the diffstat is printed to chain.log"
+assert_grep 're-read .*notes-5\.md.*written_against' "$ICHAIN" "and the refusal says to re-read and re-date the notes"
+no_unit "touches changed"
+u8_notes "3" "$(g rev-parse HEAD~1)" "tests/ docs/"
+idrv 5
+assert_eq "$DRC" 0 "an untouched path launches ($(tail -n 2 "$T/drv.out" | tr '\n' ' '))"
+
+scenario "U8: a notes file without a header launches with a warning in chain.log"
+mk_irepo
+printf 'just notes\n' > "$IR/.milestones/notes-5.md"
+rm -f "$FAKE_DIR"/systemd-run.*
+idrv 5
+assert_eq "$DRC" 0 "launched ($(tail -n 2 "$T/drv.out" | tr '\n' ' '))"
+one_unit "headerless"
+assert_grep 'warning: .*notes-5\.md has no header' "$ICHAIN" "the warning is in chain.log"
+
+scenario "U8: a written_against that is not a commit refuses"
+mk_irepo; u8_status "4444bbbb4444"
+u8_notes "3" "0123456789abcdef0123456789abcdef01234567" "app.txt"
+rm -f "$FAKE_DIR"/systemd-run.*
+idrv 5
+assert_eq "$DRC" 2 "refused with exit 2"
+assert_grep "written_against 0123456789ab.* is not a commit" "$ICHAIN" "the refusal names the sha"
+no_unit "bad sha"
+
+# ================================================================ U9 host-config drift check
+cat > "$FAKE_DIR/bin/drift-probe" <<'EOF'
+#!/usr/bin/env bash
+# drift-probe <http|tcp> <target>: FAKE_PROBE_DEAD names targets that never answer, FAKE_PROBE_FLAKY
+# targets that fail their first probe and answer the second.
+printf '%s %s\n' "$1" "$2" >> "$FAKE_DIR/drift.calls"
+[[ " ${FAKE_PROBE_DEAD:-} " == *" $2 "* ]] && exit 1
+if [[ " ${FAKE_PROBE_FLAKY:-} " == *" $2 "* ]]; then
+  f="$FAKE_DIR/drift.flaky.$(printf '%s' "$2" | tr -c 'A-Za-z0-9' _)"
+  [[ -f "$f" ]] || { touch "$f"; exit 1; }
+fi
+exit 0
+EOF
+chmod +x "$FAKE_DIR/bin/drift-probe"
+U9_PROBE="$FAKE_DIR/bin/drift-probe"
+u9_repo() {  # [DRIFT_CHECKS value]
+  mk_irepo
+  mkdir -p "$IR/data"
+  printf '# this host\nregion = "eu-west-1"\notel_endpoint   = "http://10.0.0.5:5000"   # the tracking server\n' > "$IR/data/host.tfvars"
+  printf 'export OTHER=x\nDB_ADDR=db.internal:5432\n' > "$IR/data/.env"
+  iconfig "DRIFT_CHECKS=\"${1-data/host.tfvars:otel_endpoint data/.env:DB_ADDR}\""
+  rm -f "$FAKE_DIR"/systemd-run.* "$FAKE_DIR"/drift.*
+}
+
+scenario "U9: DRIFT_CHECKS naming answering endpoints passes, probing each value read from its file"
+u9_repo
+DRIFT_PROBE="$U9_PROBE" DRIFT_RETRY_SLEEP=0 idrv 5
+assert_eq "$DRC" 0 "launched ($(tail -n 2 "$T/drv.out" | tr '\n' ' '))"
+assert_eq "$(tr '\n' ';' < "$FAKE_DIR/drift.calls")" "http http://10.0.0.5:5000;tcp db.internal:5432;" "the HCL value is probed over http, the dotenv host:port over tcp"
+one_unit "answering endpoints"
+
+scenario "U9: an endpoint that does not answer refuses the launch, naming file, key and value, after one retry"
+for how in "5" "5 --sandbox irepo-0000000b --continue again" "5 --sandbox irepo-0000000b --gate"; do
+  u9_repo; istatus irepo-0000000b:5
+  FAKE_PROBE_DEAD="http://10.0.0.5:5000" DRIFT_PROBE="$U9_PROBE" DRIFT_RETRY_SLEEP=0 idrv $how
+  assert_eq "$DRC" 2 "$how: refused with exit 2"
+  assert_grep 'refused: .*data/host\.tfvars.*otel_endpoint.*http://10\.0\.0\.5:5000' "$ICHAIN" "$how: chain.log names the file, the key and the value"
+  assert_eq "$(grep -c '^http http://10.0.0.5:5000$' "$FAKE_DIR/drift.calls")" 2 "$how: probed twice (one retry)"
+  no_unit "$how"
+done
+
+scenario "U9: a transient failure that answers on the retry passes"
+u9_repo
+FAKE_PROBE_FLAKY="db.internal:5432" DRIFT_PROBE="$U9_PROBE" DRIFT_RETRY_SLEEP=0 idrv 5
+assert_eq "$DRC" 0 "launched ($(tail -n 2 "$T/drv.out" | tr '\n' ' '))"
+assert_eq "$(grep -c '^tcp db.internal:5432$' "$FAKE_DIR/drift.calls")" 2 "the flaky endpoint was probed twice"
+one_unit "transient failure"
+
+scenario "U9: an empty DRIFT_CHECKS skips the check"
+u9_repo ""
+FAKE_PROBE_DEAD="http://10.0.0.5:5000" DRIFT_PROBE="$U9_PROBE" DRIFT_RETRY_SLEEP=0 idrv 5
+assert_eq "$DRC" 0 "launched ($(tail -n 2 "$T/drv.out" | tr '\n' ' '))"
+[[ -f "$FAKE_DIR/drift.calls" ]] && fail "a probe ran" || pass "no probe ran"
+
+scenario "U9: a missing key or file refuses, naming it"
+u9_repo "data/host.tfvars:tracking_url"
+DRIFT_PROBE="$U9_PROBE" DRIFT_RETRY_SLEEP=0 idrv 5
+assert_eq "$DRC" 2 "a missing key refuses"
+assert_grep 'refused: .*data/host\.tfvars has no key tracking_url' "$ICHAIN" "  naming the file and the key"
+no_unit "missing key"
+u9_repo "data/absent.tfvars:otel_endpoint"
+DRIFT_PROBE="$U9_PROBE" DRIFT_RETRY_SLEEP=0 idrv 5
+assert_eq "$DRC" 2 "a missing file refuses"
+assert_grep 'refused: .*data/absent\.tfvars.*(does not exist|missing|no such file)' "$ICHAIN" "  naming the file"
+u9_repo "data/host.tfvars:region"
+DRIFT_PROBE="$U9_PROBE" DRIFT_RETRY_SLEEP=0 idrv 5
+assert_eq "$DRC" 2 "a value that is neither a URL nor host:port refuses"
+assert_grep 'refused: .*data/host\.tfvars.*region.*eu-west-1' "$ICHAIN" "  naming file, key and value"
+
+scenario "U9: integrate refuses before merging while an endpoint is dead, and passes when it answers"
+u9_repo; istatus irepo-0000000a:7
+sb_do irepo-0000000a "echo 'app v2' > app.txt" "milestone 7 work"; sb_report irepo-0000000a 7
+PRE="$(g rev-parse HEAD)"; RPRE="$(remote_head)"
+FAKE_PROBE_DEAD="db.internal:5432" DRIFT_PROBE="$U9_PROBE" DRIFT_RETRY_SLEEP=0 run_int irepo-0000000a
+assert_eq "$IRC" 2 "integrate refuses with 2"
+assert_eq "$(g rev-parse HEAD)" "$PRE" "nothing merged"
+assert_eq "$(remote_head)" "$RPRE" "nothing pushed"
+assert_grep 'refused: .*data/\.env.*DB_ADDR.*db\.internal:5432' "$ICHAIN" "the refusal names the file, the key and the value"
+DRIFT_PROBE="$U9_PROBE" DRIFT_RETRY_SLEEP=0 run_int irepo-0000000a
+assert_eq "$IRC" 0 "with the endpoint answering, integrate delivers ($(tail -n 3 "$T/int.out" | tr '\n' ' '))"
+
+scenario "U9: the built-in probe: an HTTP 503 is alive, a closed port is dead"
+python3 - "$T/u9port" <<'PY' &
+import http.server, os, sys
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(self): self.send_error(503)
+    def log_message(self, *a): pass
+s = http.server.HTTPServer(("127.0.0.1", 0), H)
+open(sys.argv[1] + ".tmp", "w").write(str(s.server_port)); os.rename(sys.argv[1] + ".tmp", sys.argv[1])
+s.serve_forever()
+PY
+U9_SRV=$!
+for _ in $(seq 50); do [[ -s "$T/u9port" ]] && break; sleep 0.1; done
+U9_PORT="$(cat "$T/u9port")"
+U9_CLOSED="$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1]); s.close()')"
+u9_repo "data/live.env:URL data/live.env:ADDR"
+printf 'URL=http://127.0.0.1:%s/health\nADDR=127.0.0.1:%s\nDEAD=http://127.0.0.1:%s/\n' "$U9_PORT" "$U9_PORT" "$U9_CLOSED" > "$IR/data/live.env"
+DRIFT_RETRY_SLEEP=0 idrv 5
+assert_eq "$DRC" 0 "a 503 over http and an open tcp port are alive ($(tail -n 2 "$T/drv.out" | tr '\n' ' '))"
+iconfig 'DRIFT_CHECKS="data/live.env:DEAD"'
+printf 'URL=http://127.0.0.1:%s/health\nADDR=127.0.0.1:%s\nDEAD=http://127.0.0.1:%s/\n' "$U9_PORT" "$U9_PORT" "$U9_CLOSED" > "$IR/data/live.env"
+DRIFT_RETRY_SLEEP=0 idrv 5
+assert_eq "$DRC" 2 "a closed port is dead"
+assert_grep "refused: .*data/live\.env.*DEAD.*127\.0\.0\.1:$U9_CLOSED" "$ICHAIN" "  and the refusal names it"
+kill "$U9_SRV" 2>/dev/null || true; wait "$U9_SRV" 2>/dev/null || true
+
+# ================================================================ U11 integrate refuses a secret in a changed file
+u11_fixture() {  # id path json message
+  FX="$3" FXP="$2" sb_do "$1" 'mkdir -p "$(dirname "$FXP")" && printf "%s\n" "$FX" > "$FXP"' "$4"
+}
+u11_repo() { mk_irepo; istatus irepo-0000000a:7; iconfig 'FIXTURE_GLOBS="tests/fixtures/**/*.json"' "$@"; }
+u11_refused() {  # label path where secret
+  assert_eq "$IRC" 2 "$1: integrate refuses with 2"
+  assert_grep "^    $2 $3 " "$T/int.out" "$1: the refusal names the file and where in it"
+  assert_grep 'not approvable' "$T/int.out" "$1: and says no approval delivers a secret"
+  assert_not_grep "$4" "$(int_out)" "$1: the value itself is printed nowhere"
+  assert_eq "$(remote_head)" "$RPRE" "$1: nothing pushed"
+}
+
+scenario "U11: a fixture with an Authorization header refuses integrate, naming the file and key path, under either approval mode"
+for mode in owner supervisor; do
+  u11_repo "APPROVAL_MODE=$mode"
+  u11_fixture irepo-0000000a tests/fixtures/replay/a.json '{"request": {"url": "https://api.example/x", "headers": {"Authorization": "Bearer abc123def456ghi"}}}' "a fixture"
+  sb_report irepo-0000000a 7
+  RPRE="$(remote_head)"
+  run_int irepo-0000000a
+  u11_refused "$mode" 'tests/fixtures/replay/a\.json' '\$\.request\.headers\.Authorization' 'abc123def456ghi'
+  assert_not_grep 'secret|a\.json' "$IR/.milestones/approvals/7.md" "$mode: no approval of it was recorded"
+done
+
+scenario "U11: an API-key field in a fixture, or in a milestone handoff, refuses"
+u11_repo
+u11_fixture irepo-0000000a tests/fixtures/discogs/search.json '{"params": {"q": "daft punk", "api_key": "k-8f7e6d5c4b3a"}}' "a fixture"
+sb_report irepo-0000000a 7; RPRE="$(remote_head)"
+run_int irepo-0000000a
+u11_refused "fixture" 'tests/fixtures/discogs/search\.json' '\$\.params\.api_key' 'k-8f7e6d5c4b3a'
+u11_repo
+u11_fixture irepo-0000000a docs/reports/milestone-7-implement-handoff.json '{"schema": 1, "notes": {"x-api-key": "live-key-998877"}}' "a handoff"
+sb_report irepo-0000000a 7; RPRE="$(remote_head)"
+run_int irepo-0000000a
+u11_refused "handoff" 'docs/reports/milestone-7-implement-handoff\.json' '\$\.notes\["x-api-key"\]' 'live-key-998877'
+
+scenario "U11: a URL with token=<value> in the report refuses; token=REDACTED passes"
+u11_repo
+sb_report irepo-0000000a 7 $'\nCalled https://api.discogs.com/database/search?q=x&token=AbCdEfGh12345678 once.\n'
+RPRE="$(remote_head)"
+run_int irepo-0000000a
+u11_refused "report" 'docs/reports/milestone-7\.md' 'line 5' 'AbCdEfGh12345678'
+u11_repo
+sb_report irepo-0000000a 7 $'\nCalled https://api.discogs.com/database/search?q=x&token=REDACTED once.\n'
+run_int irepo-0000000a
+assert_eq "$IRC" 0 "token=REDACTED delivers ($(tail -n 3 "$T/int.out" | tr '\n' ' '))"
+assert_grep 'secret scan: no hits in 1 file' "$ICHAIN" "chain.log records the scan and its reach"
+
+scenario "U11: a fixture with only prompt text passes byte-identical; a changed file outside the scanned set is not scanned"
+u11_repo
+PFX='{"key": {"prompt_sha": "9c1f"}, "prompt": "a secret track, a key change and a token gesture; Password: none", "response": "aB3dE5gH7jK9mN1pQ3sT5vX7zA9cE1gI"}'
+u11_fixture irepo-0000000a tests/fixtures/replay/p.json "$PFX" "a prompt fixture"
+u11_fixture irepo-0000000a src/settings.json '{"api_key": "outside-the-scanned-set"}' "an app file"
+sb_report irepo-0000000a 7
+run_int irepo-0000000a
+assert_eq "$IRC" 0 "integrate delivers ($(tail -n 3 "$T/int.out" | tr '\n' ' '))"
+assert_eq "$(g show HEAD:tests/fixtures/replay/p.json)" "$PFX" "the fixture is delivered byte-identical"
+assert_not_grep 'src/settings\.json' "$ICHAIN" "the file outside FIXTURE_GLOBS and the milestone's reports is not named"
+assert_grep 'secret scan: no hits in 2 files' "$ICHAIN" "the scan read the fixture and the report, not src/settings.json"
+
+scenario "U11: a synthetic fixture carrying a fake Discogs token refuses integrate"
+u11_repo
+DTOK="FAKEdiscogsTOKENabcdefghijklmnopqrstuvw"
+u11_fixture irepo-0000000a tests/fixtures/discogs/release.json "{\"interactions\": [{\"request\": {\"method\": \"GET\", \"uri\": \"https://api.discogs.com/database/search?q=daft+punk&token=$DTOK\", \"headers\": {\"User-Agent\": \"vibeset/1\"}}, \"response\": {\"status\": 200}}]}" "a recorded Discogs call"
+sb_report irepo-0000000a 7; RPRE="$(remote_head)"
+run_int irepo-0000000a
+u11_refused "discogs" 'tests/fixtures/discogs/release\.json' '\$\.interactions\[0\]\.request\.uri' "$DTOK"
+assert_grep 'FAK…\(39 chars\)' "$T/int.out" "the value is shown masked"

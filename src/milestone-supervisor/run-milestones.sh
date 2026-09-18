@@ -58,7 +58,9 @@
 # it never refuses the delivery. status prints the verdict under each sandbox awaiting integrate.
 #
 # Every launch (a milestone, --continue, --gate) first runs `agent-sandbox doctor --quick`, about a
-# second, and refuses with exit 2 and the failing rows in chain.log when it exits non-zero.
+# second, and refuses with exit 2 and the failing rows in chain.log when it exits non-zero; then the
+# DRIFT_CHECKS probe (drift_check), which integrate runs too. A milestone launch, and a --from-phase
+# plan relaunch, first checks the notes header (brief_check): requires, written_against, touches.
 #
 # One milestone per invocation: the supervisor reviews between milestones, so the
 # driver refuses `run-milestones.sh 5 6`. The launch returns as soon as systemd accepts
@@ -166,6 +168,15 @@
 #                                                (justfile, Makefile, package.json, pyproject.toml, runner
 #                                                configs, .github/); a change to one is a gate-config hit
 #                                                (defaults and matching rules at the integrate section)
+#   DRIFT_CHECKS="infra/terraform/host.tfvars:otel_endpoint .env:DB_ADDR"
+#                                                host-local <file>:<key> values naming infrastructure,
+#                                                probed before every launch and before integrate; a
+#                                                dead endpoint, missing file or missing key refuses
+#                                                (see drift_check). Empty skips
+#   FIXTURE_GLOBS="tests/fixtures/**/*.json"     files integrate's secret scan reads when the merge
+#                                                adds or changes them, beside milestone N's report and
+#                                                JSON files in REPORT_DIR (see secret_scan). A hit is
+#                                                not approvable
 # <repo>/.milestones/config.local  gitignored, sourced after config: this host's values
 #                                                (a PATH prefix for its toolchain, say)
 # <repo>/.milestones/standing-rules.md          rules every phase's brief gets; "milestone-N" is substituted
@@ -174,7 +185,9 @@
 #                                                REPORT_DIR, milestone-N, MILESTONE_NUMBER, PLAN_PATH and
 #                                                IMPLEMENT_HANDOFF_PATH are substituted
 # <repo>/.milestones/milestone-N.md             optional extra paragraph for milestone N
-# <repo>/.milestones/notes-N.md                 optional supervisor notes, appended if present and --note is not given
+# <repo>/.milestones/notes-N.md                 optional supervisor notes, appended if present and --note is not given;
+#                                                an opening header (requires / written_against / touches, see
+#                                                brief_check) is read at launch and left out of the brief
 #
 # Files under <repo>/logs/milestones/: chain.log (every decision), unit-<unit>.out (the
 # unit's stdout+stderr), milestone-N-<phase>.prompt and milestone-N-<phase>.log per phase,
@@ -220,7 +233,8 @@
 #
 # integrate <id> [N] [--evidence <bundle>], run from the host checkout on the integration branch. N is
 # the sandbox record's milestone tag, else the positional number; the two must agree. In order:
-#   0. the attempt budgets of N (budget_guard; see "attempt budgets" below);
+#   0. the attempt budgets of N (budget_guard; see "attempt budgets" below), then the DRIFT_CHECKS
+#      probe (drift_check): a dead endpoint refuses before anything merges;
 #   1. refuse on tracked changes outside METADATA_ALLOWLIST (STATUS.md, events.jsonl,
 #      gate-steps.jsonl, grades.jsonl,
 #      acceptance/, approvals/, mutations/ under .milestones/), a detached HEAD, a branch other than INTEGRATION_BRANCH,
@@ -245,6 +259,9 @@
 #      integrate event carries signal=regenerated and the regenerated paths. A command that fails
 #      aborts the merge as failure_class=conflict, one that could not start (exit 127) as
 #      environment;
+#   3b. the secret scan over @{upstream}..HEAD (secret_scan): a credential in a changed FIXTURE_GLOBS
+#      file or milestone N's report or JSON files refuses, naming file and key path or line, never
+#      the value. Not approvable, under either APPROVAL_MODE;
 #   4. the weakening scan over @{upstream}..HEAD: every hit (skip-marker, removed-assert,
 #      removed-test, deleted-test, snapshot, gate-config; see weakening_hits) needs an owner
 #      approval of its kind, path and current blob in .milestones/approvals/N.md as committed at
@@ -462,6 +479,7 @@ MILESTONES_FILE="docs/spec/11-milestones.md"; REPORT_DIR="docs/reports"   # defa
 GATE=""; GATE_SETUP=""; GATE_ENV=""; GATE_ENV_PROBE=""; DEPLOY_MILESTONES=""; TIMEOUT="12h"
 GATE_TIMEOUT="30m"; GATE_STEPS=(); GATE_PORT_RANGE="20000-29999"; INTEGRATE_GATE_WHERE="host"
 SANDBOX_GATE_STEPS=""; REGENERATE_ON_CONFLICT=""; REGENERATE_COMMAND=""
+DRIFT_CHECKS=""; FIXTURE_GLOBS=""   # the host-config probe before launch and integrate; integrate's secret scan
 # Who approves a weakening, a gate-config or gate-definition change, or a budget extension.
 # supervisor (the default): the supervisor records the approval itself and the run continues
 # unattended; every entry says by=supervisor with its reason, so the ledger shows what was
@@ -1862,13 +1880,226 @@ milestone_prompt() {
   fi
   [[ -f "$REPO/.milestones/milestone-$n.md" ]] && { cat "$REPO/.milestones/milestone-$n.md"; echo; }
   local note="$NOTE"; [[ -z "$note" && -f "$REPO/.milestones/notes-$n.md" ]] && note="$REPO/.milestones/notes-$n.md"
-  [[ -n "$note" ]] && { echo "Notes from the supervisor:"; echo; cat "$note"; echo; }
+  # The header (requires / written_against / touches) is the driver's, read at launch by brief_check;
+  # the agent gets the notes without it.
+  [[ -n "$note" ]] && { echo "Notes from the supervisor:"; echo; notes_body "$note"; echo; }
   # Open residuals from earlier milestones (U7, KTD8): quoted evidence under a fixed heading, never
   # instructions. With a `touches:` list in the notes' frontmatter, those whose paths overlap it; without
   # one, every open residual whose paths still exist, at most ten, most recent first.
   local rb; rb="$(python3 "$(dirname "$SELF")/grade.py" residuals brief "$n" --project "$REPO" ${note:+--notes "$note"} 2> /dev/null || true)"
   [[ -n "$rb" ]] && { printf '%s\n' "$rb"; echo; }
   return 0
+}
+
+# ---------------------------------------------------------------- the brief's header (U8, KTD9)
+# A notes file may open with a header naming what the brief was written against:
+#   ---
+#   requires: 14 15 16          milestones whose STATUS.md Merged cell must be filled
+#   written_against: <sha>      the integration-branch commit the notes were written against
+#   touches: infra/terraform/ src/app/tracing.py    paths the notes make claims about
+#   ---
+# A milestone launch, and a --from-phase plan relaunch (which re-plans from the brief), refuses
+# (exit 2) while a required milestone is unmerged, or while the integration branch has changed a
+# touches path since written_against, printing that diffstat. The fix is to re-read the notes and
+# re-date them; no flag overrides it. A notes file without a header launches with a warning in
+# chain.log. templates/notes-header.md is the example.
+notes_path() {
+  # The notes file milestone <n>'s brief carries: --note, else .milestones/notes-<n>.md, else nothing.
+  if [[ -n "$NOTE" ]]; then echo "$NOTE"
+  elif [[ -f "$REPO/.milestones/notes-$1.md" ]]; then echo "$REPO/.milestones/notes-$1.md"; fi
+}
+
+notes_header() {
+  # notes_header <file>: the header's lines, between an opening --- on line 1 and the next ---.
+  # Returns 1 when the file has no header, 2 when a header opens and never closes.
+  local line first=1 body=""
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    line="${line%$'\r'}"
+    if (( first )); then [[ "$line" == --- ]] || return 1; first=0; continue; fi
+    if [[ "$line" == --- ]]; then printf '%s' "$body"; return 0; fi
+    body+="$line"$'\n'
+  done < "$1"
+  (( first )) && return 1
+  return 2
+}
+
+notes_body() {
+  # notes_body <file>: the notes without their header; the whole file when there is no closed one.
+  if notes_header "$1" > /dev/null; then
+    awk 'n < 2 { if ($0 == "---" || $0 == "---\r") n++; next } { print }' "$1"
+  else
+    cat "$1"
+  fi
+}
+
+brief_check() {
+  # brief_check <n>: refuses (chain.log, exit 2) a brief that is stale against its header.
+  local n="$1" f rel hdr rc=0 line k v requires="" wa="" touches="" m against stat unmerged=() tp=()
+  f="$(notes_path "$n")"
+  [[ -n "$f" && -f "$f" ]] || return 0
+  rel="${f#"$REPO"/}"
+  hdr="$(notes_header "$f")" || rc=$?
+  if (( rc == 1 )); then
+    log "warning: $rel has no header (requires, written_against, touches): milestone $n launches without the stale-brief check (see templates/notes-header.md)"
+    return 0
+  fi
+  if (( rc )); then log "refused: $rel opens a header with --- on its first line and never closes it; nothing launched"; exit 2; fi
+  while IFS= read -r line; do
+    [[ "$line" =~ ^[[:space:]]*([A-Za-z_]+)[[:space:]]*:[[:space:]]*(.*)$ ]] || continue
+    k="${BASH_REMATCH[1]}"; v="${BASH_REMATCH[2]}"
+    case "$k" in
+      requires) requires="${v//,/ }" ;;
+      written_against) read -r wa _ <<< "$v" ;;
+      touches) touches="$v" ;;
+    esac
+  done <<< "$hdr"
+  for m in $requires; do
+    [[ "$m" =~ ^[0-9]+$ ]] || { log "refused: $rel requires '$m', which is not a milestone number; nothing launched"; exit 2; }
+    [[ -n "$(milestone_merged "$m")" ]] || unmerged+=("$m")
+  done
+  if (( ${#unmerged[@]} )); then
+    log "refused: milestone $n's brief $rel requires milestones not merged (STATUS.md Merged cell empty): ${unmerged[*]}"
+    log "  integrate them first; if the brief no longer depends on them, re-read and re-date the notes. Nothing launched"
+    exit 2
+  fi
+  if [[ -n "$wa" ]] && ! git -C "$REPO" rev-parse --verify -q "$wa^{commit}" > /dev/null; then
+    log "refused: $rel: written_against $wa is not a commit in $REPO; re-read the notes and set written_against to the commit they were written against. Nothing launched"
+    exit 2
+  fi
+  [[ -n "$touches" ]] || return 0
+  [[ -n "$wa" ]] || { log "refused: $rel names touches but no written_against, so there is nothing to compare them with; nothing launched"; exit 2; }
+  read -r -a tp <<< "$touches"
+  against="${INTEGRATION_BRANCH:-HEAD}"
+  stat="$(git -C "$REPO" diff --stat "$wa" "$against" -- "${tp[@]}")" \
+    || { log "refused: $rel: git diff --stat $wa $against failed; nothing launched"; exit 2; }
+  [[ -n "$stat" ]] || return 0
+  log "refused: milestone $n's brief $rel makes claims about paths the integration branch changed since written_against ${wa:0:12}:"
+  while IFS= read -r line; do log "    $line"; done <<< "$stat"
+  log "  re-read $rel against these changes, correct it, then re-date it: written_against: $(git -C "$REPO" rev-parse --short=12 "$against"). No flag overrides this. Nothing launched"
+  exit 2
+}
+
+# ---------------------------------------------------------------- host-config drift (U9, KTD10)
+# DRIFT_CHECKS="infra/terraform/host.tfvars:otel_endpoint .env:DATABASE_ADDR" names host-local values
+# that point at infrastructure. Before every launch (beside doctor --quick) and before integrate, each
+# value is read from its file (HCL/tfvars `key = "value"` or dotenv `KEY=value`) and probed: an
+# http(s) URL answers when any HTTP response comes back within 5 seconds (a 4xx or 5xx included), a
+# host:port when a TCP connect succeeds. One retry; then the run refuses (exit 2), naming the file,
+# the key and the value. A missing file or key, or a value that is neither, refuses too. DRIFT_PROBE
+# names a command run as `<command> http|tcp <target>` in place of the built-in probe (tests use it).
+DRIFT_WHY=""
+drift_value() {
+  # drift_value <file> <key>: the key's last assignment in <file>, quotes and a trailing comment
+  # removed. Returns 1 when no line assigns it.
+  local line v found=1
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    line="${line%$'\r'}"
+    [[ "$line" =~ ^[[:space:]]*(export[[:space:]]+)?([A-Za-z_][A-Za-z0-9_.-]*)[[:space:]]*=[[:space:]]*(.*)$ ]] || continue
+    [[ "${BASH_REMATCH[2]}" == "$2" ]] || continue
+    v="${BASH_REMATCH[3]}"
+    if [[ "$v" =~ ^\"([^\"]*)\" ]]; then v="${BASH_REMATCH[1]}"
+    elif [[ "$v" =~ ^\'([^\']*)\' ]]; then v="${BASH_REMATCH[1]}"
+    else v="${v%%[[:space:]]#*}"; v="${v%"${v##*[![:space:]]}"}"; fi
+    found=0
+  done < "$1"
+  (( found == 0 )) && printf '%s\n' "$v"
+  return "$found"
+}
+
+drift_probe() {
+  # drift_probe http|tcp <target>: 0 when something answers within 5 seconds.
+  if [[ -n "${DRIFT_PROBE:-}" ]]; then "$DRIFT_PROBE" "$1" "$2"; return; fi
+  python3 - "$1" "$2" <<'PY' > /dev/null 2>&1
+import socket, ssl, sys, urllib.error, urllib.request
+kind, target = sys.argv[1], sys.argv[2]
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *a, **k):
+        return None   # a redirect is an answer; following it would probe somewhere else
+
+
+try:
+    if kind == "http":
+        ctx = ssl.create_default_context()
+        ctx.check_hostname, ctx.verify_mode = False, ssl.CERT_NONE   # liveness, not trust
+        try:
+            urllib.request.build_opener(NoRedirect, urllib.request.HTTPSHandler(context=ctx)).open(target, timeout=5).close()
+        except urllib.error.HTTPError:
+            pass   # any HTTP status is something answering
+    else:
+        host, port = target.rsplit(":", 1)
+        socket.create_connection((host.strip("[]"), int(port)), timeout=5).close()
+except Exception:
+    sys.exit(1)
+PY
+}
+
+drift_check() {
+  # Every DRIFT_CHECKS pair probed. Returns 1 with DRIFT_WHY set at the first that fails.
+  local pair file key v shown kind try ok count=0
+  DRIFT_WHY=""
+  [[ -n "${DRIFT_CHECKS//[[:space:]]/}" ]] || return 0
+  local -
+  set -f
+  for pair in $DRIFT_CHECKS; do
+    file="${pair%:*}"; key="${pair##*:}"
+    [[ "$pair" == *:* && -n "$file" && -n "$key" ]] || { DRIFT_WHY="DRIFT_CHECKS entry '$pair' is not <file>:<key>"; return 1; }
+    [[ -f "$REPO/$file" ]] || { DRIFT_WHY="DRIFT_CHECKS names $file, which does not exist in $REPO (key $key)"; return 1; }
+    v="$(drift_value "$REPO/$file" "$key")" || { DRIFT_WHY="DRIFT_CHECKS: $file has no key $key"; return 1; }
+    shown="$v"
+    [[ "$v" =~ ^([A-Za-z][A-Za-z0-9+.-]*://)[^/@]*@(.*)$ ]] && shown="${BASH_REMATCH[1]}[redacted]@${BASH_REMATCH[2]}"
+    if [[ "$v" =~ ^https?:// ]]; then kind=http
+    elif [[ "$v" =~ ^([A-Za-z0-9.-]+|\[[0-9A-Fa-f:.]+\]):[0-9]{1,5}$ ]]; then kind=tcp
+    else DRIFT_WHY="DRIFT_CHECKS: $file: $key = \"$shown\" is neither an http(s) URL nor host:port, so there is nothing to probe"; return 1; fi
+    ok=0
+    for try in 1 2; do
+      if drift_probe "$kind" "$v"; then ok=1; break; fi
+      (( try == 2 )) || sleep "${DRIFT_RETRY_SLEEP:-2}"
+    done
+    (( ok )) || { DRIFT_WHY="DRIFT_CHECKS: $file: $key = $shown does not answer ($kind, 5s timeout, tried twice): this host's config names dead infrastructure; fix $file or bring the endpoint back"; return 1; }
+    count=$((count + 1))
+  done
+  log "drift check: $count configured endpoint(s) answer"
+}
+
+# ---------------------------------------------------------------- the secret scan (U11, KTD11)
+# integrate reads every file the merge adds or changes that matches FIXTURE_GLOBS, or is milestone N's
+# report (REPORT_DIR/milestone-N.md) or one of its JSON files (REPORT_DIR/milestone-N.json,
+# milestone-N-*.json: handoffs, residuals, acceptance, review lenses), with `grade.py secret-scan` at
+# the merge: a credential-named URL query parameter or JSON key with a value that is not empty or
+# REDACTED, or an Authorization / Bearer header. A hit refuses like the weakening scan, naming the
+# file and the key path or line and never the value, and no approval of any kind, under either
+# APPROVAL_MODE, lets it through: the fix is to redact it on the sandbox branch.
+SECRET_PATHS=(); SECRET_HITS=""; SECRET_ERROR=""
+fixture_path() {
+  # fixture_path <path>: it matches FIXTURE_GLOBS, where a/**/b also matches a/b.
+  [[ -n "${FIXTURE_GLOBS:-}" ]] || return 1
+  path_matches "$1" "$FIXTURE_GLOBS" || path_matches "$1" "${FIXTURE_GLOBS//\/\*\*\//\/}"
+}
+
+secret_scan() {
+  # secret_scan <base> <head> <n>: SECRET_PATHS the files scanned, SECRET_HITS grade.py's hit lines
+  # (path TAB where TAB rule TAB masked). Returns 1 with SECRET_ERROR set when the scan could not run.
+  local base="$1" head="$2" n="$3" names errf p rc=0 entries=()
+  SECRET_PATHS=(); SECRET_HITS=""; SECRET_ERROR=""
+  names="$(mktemp "${TMPDIR:-/tmp}/secret-names.XXXXXX")" || { SECRET_ERROR="could not create a temporary file"; return 1; }
+  git -c core.quotePath=false diff --no-renames --name-only -z --diff-filter=d "$base" "$head" > "$names" || rc=$?
+  (( rc == 0 )) && { mapfile -d '' -t entries < "$names" || rc=$?; }
+  rm -f "$names"
+  (( rc == 0 )) || { SECRET_ERROR="could not list the files ${base:0:12}..$head changes"; return 1; }
+  for p in "${entries[@]}"; do
+    if fixture_path "$p" || [[ "$p" == "$REPORT_DIR/milestone-$n.md" || "$p" == "$REPORT_DIR/milestone-$n.json" \
+         || "$p" == "$REPORT_DIR/milestone-$n-"*.json ]]; then SECRET_PATHS+=("$p"); fi
+  done
+  (( ${#SECRET_PATHS[@]} )) || return 0
+  errf="$(mktemp "${TMPDIR:-/tmp}/secret-err.XXXXXX")" || { SECRET_ERROR="could not create a temporary file"; return 1; }
+  SECRET_HITS="$(python3 "$(dirname "$SELF")/grade.py" secret-scan --project "$REPO" --rev "$head" -- "${SECRET_PATHS[@]}" 2> "$errf")" || rc=$?
+  if (( rc > 1 )); then
+    SECRET_ERROR="grade.py secret-scan exited $rc: $(tr '\n' ' ' < "$errf" | cut -c1-300)"; SECRET_HITS=""
+  fi
+  rm -f "$errf"
+  [[ -z "$SECRET_ERROR" ]]
 }
 
 # ---------------------------------------------------------------- phases (U4, U5)
@@ -2465,6 +2696,8 @@ launch_unit() {
     grep -E '^\[(FAIL|ERROR)\]' <<< "$dout" | tee -a "$CHAIN" || printf '%s\n' "$dout" | tail -n 20 | tee -a "$CHAIN"
     exit 2
   fi
+  # Beside it, the host's own config: a value naming dead infrastructure refuses (KTD10).
+  drift_check || { log "refused: before the $kind launch of milestone $n: $DRIFT_WHY; nothing launched"; exit 2; }
 
   # A --from-phase relaunch is a continue launch, counted by budget_state and grade.py exactly as one;
   # its phase rides after the closing "===", where neither side's pattern (not end-anchored) looks.
@@ -3260,6 +3493,7 @@ do_integrate() {
   }
 
   # ---- preconditions: nothing below merges until all hold
+  drift_check || refuse "$DRIFT_WHY; nothing merged"
   local tracked
   tracked="$(git status --porcelain --untracked-files=no -- . "${METADATA_EXCLUDES[@]}")" || refuse "git status failed in $REPO"
   [[ -z "$tracked" ]] || refuse "the host checkout has tracked changes outside the metadata allowlist (${METADATA_ALLOWLIST[*]}); commit or stash them first"
@@ -3453,6 +3687,19 @@ do_integrate() {
       fi
     fi
   fi
+
+  # ---- secret scan over everything about to be pushed (U11). Not approvable: no approval kind
+  # covers a secret, and APPROVAL_MODE=supervisor records none, so the only way on is to redact it.
+  local shp shw shr shm
+  secret_scan "$upstream" HEAD "$n" \
+    || { int_event fail signal=scan-refusal detail="the secret scan failed: $SECRET_ERROR"; kept "refused: the secret scan failed: $SECRET_ERROR"; exit 2; }
+  if [[ -n "$SECRET_HITS" ]]; then
+    int_event fail signal=scan-refusal detail="secret-shaped values at: $(cut -f1,2 <<< "$SECRET_HITS" | tr '\t\n' ' ;')"
+    kept "refused: secret-shaped values in files this delivery adds or changes. Secrets are not approvable: no approval, under either APPROVAL_MODE, delivers one. Redact each (REDACTED) or remove it on $sbranch, then integrate again:"
+    while IFS=$'\t' read -r shp shw shr shm; do log "    $shp $shw ($shr, value $shm)"; done <<< "$SECRET_HITS"
+    exit 2
+  fi
+  log "  secret scan: no hits in ${#SECRET_PATHS[@]} file$( (( ${#SECRET_PATHS[@]} == 1 )) || echo s)"
 
   # ---- weakening scan over everything about to be pushed
   unapproved_hits "$upstream" HEAD "$n" || { int_event fail signal=scan-refusal detail="the weakening scan failed: $SCAN_ERROR"; kept "refused: the weakening scan failed: $SCAN_ERROR"; exit 2; }
@@ -5729,6 +5976,7 @@ if [[ -n "$FROM_PHASE" ]]; then
   n="$(continue_milestone --from-phase)"
   require_gate
   model_ceiling_check "$n"
+  [[ "$FROM_PHASE" == plan ]] && brief_check "$n"   # re-planning reads the brief again; later phases do not
   budget_guard "$n" continue "$SANDBOX"
   launch_unit continue "$n"
   emit_event stage "$n" "$(json_obj stage=finishing-turn applied:=1 phase="$FROM_PHASE" note="--from-phase $FROM_PHASE launched in $SANDBOX")"
@@ -5759,6 +6007,7 @@ model_ceiling_check "$n"   # the gate-only unit above runs no model; every other
 for d in $DEPLOY_MILESTONES; do
   [[ "$n" == "$d" && $DEPLOY == 0 ]] && die "milestone $n deploys; pass --deploy to allow it"
 done
+brief_check "$n"
 lane="$(resolve_lane "$n")"
 blocker="$(lane_blocker "$n" "$lane")"
 if [[ -n "$blocker" ]]; then
