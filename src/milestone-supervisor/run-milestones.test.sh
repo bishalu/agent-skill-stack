@@ -731,7 +731,7 @@ assert_grep "irepo-0000000a" <(g log -1 --format=%B "$MERGE") "the merge message
 assert_grep "milestone 7" <(g log -1 --format=%B "$MERGE") "the merge message names the milestone"
 assert_grep "^gate pass exit=0 milestone=7 sha=$M12 $EVLINE dirty=no where=host-integrate setup=none steps=integration:0/0 replay:0/0 static:1/1 skipped:sandbox-only:0 env=\"-\" evidence=logs/milestones/evidence/7-host-integrate-[0-9T.]+ at=" "$ICHAIN" "host evidence line for the merge"
 assert_grep "^gate pass exit=0 milestone=7 sha=$M12 $EVLINE dirty=no where=host-integrate " "$IR/logs/milestones/milestone-7.gate.log" "evidence in the gate log"
-assert_eq "$(g show --name-only --format= HEAD | tr '\n' ' ')" ".milestones/STATUS.md .milestones/acceptance/7.json .milestones/events.jsonl .milestones/gate-steps.jsonl " "the last commit touches only STATUS.md, the acceptance record and the two ledgers"
+assert_eq "$(g show --name-only --format= HEAD | tr '\n' ' ')" ".milestones/STATUS.md .milestones/acceptance/7.json .milestones/events.jsonl .milestones/gate-steps.jsonl .milestones/grades.jsonl " "the last commit touches only STATUS.md, the acceptance record, the two ledgers and the grade record"
 g show HEAD:.milestones/STATUS.md > "$T/st" 2>/dev/null || : > "$T/st"
 assert_grep '^\| Milestone \| Lane \| Sandbox \| Merged \| Gate \| Unmet criteria \| Open blockers \| Next action \|$' "$T/st" "STATUS.md created with its header"
 assert_grep "^\| 7 \| main \| irepo-0000000a \| $M12 \| pass $M12 $EVLINE integration:0/0 replay:0/0 static:1/1 skipped:sandbox-only:0 [0-9]{4}-[0-9]{2}-[0-9]{2} \| - \| - \| - \|$" "$T/st" "row for milestone 7"
@@ -2205,7 +2205,7 @@ sb_do irepo-0000000a "echo 'app v2' > app.txt" "milestone 7 work"; sb_report ire
 run_int irepo-0000000a
 assert_eq "$IRC" 0 "integrate pushes ($(tail -n 3 "$T/int.out" | tr '\n' ' '))"
 assert_not_grep 'tracked changes|tree changed' "$T/int.out" "the append did not trip the clean-tree checks"
-assert_eq "$(g show --name-only --format= HEAD | tr '\n' ' ')" ".milestones/STATUS.md .milestones/acceptance/7.json .milestones/events.jsonl .milestones/gate-steps.jsonl " "the STATUS commit holds only STATUS.md, the acceptance record and the two ledgers (no launch in chain.log, so no grade record)"
+assert_eq "$(g show --name-only --format= HEAD | tr '\n' ' ')" ".milestones/STATUS.md .milestones/acceptance/7.json .milestones/events.jsonl .milestones/gate-steps.jsonl .milestones/grades.jsonl " "the STATUS commit holds only STATUS.md, the acceptance record, the two ledgers and the grade record"
 g show HEAD:.milestones/events.jsonl > "$T/evc" 2>/dev/null || : > "$T/evc"
 assert_grep '"stage": "gate-probe"' "$T/evc" "the line the step appended is committed"
 assert_grep '"type": "integrate".*"result": "pass"' "$T/evc" "with the integrate pass event"
