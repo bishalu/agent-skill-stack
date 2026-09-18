@@ -74,13 +74,19 @@ Right after launching, read `run-milestones.sh status`. Done when it lists the n
 
 ### 3. Watch
 
-`run-milestones.sh status` is the watch. It derives each sandbox's state from Docker, the launching process and the systemd unit, never from what the run record says, and labels it: running, waiting (admission is holding the launch until the budget has room), finished, vanished (container gone, no report committed), finished-unrecorded (the run ended without a committed report, or the report is committed but the gate never ran; `resume` prints the finishing command for either), auth-expired (a 401 in this run's own log segment), orphaned (container up, launcher gone). Arm one watch that fires once on any state other than running or waiting, then exits; a watch that only knows the happy path is silent through a crash, and silence looks like running. Poll `status` once a minute at most.
+`run-milestones.sh status` is the watch. It derives each sandbox's state from Docker, the launching process and the systemd unit, never from what the run record says, and labels it: running, waiting (admission is holding the launch until the budget has room), finished, vanished (container gone, no report committed), finished-unrecorded (the run ended without a committed report, or the report is committed but the gate never ran; `resume` prints the finishing command for either), auth-expired (a 401 in this run's own log segment), orphaned (container up, launcher gone). Arm one watch per sandbox, in the same message that launches or continues it, firing once on any state other than running or waiting, then exiting; a watch that only knows the happy path is silent through a crash, and silence looks like running. Poll `status` once a minute at most.
+
+A launch and a `--continue` both run as systemd units, which report to `status` and to nothing else. Only the watch or the roll call below turns one of them finishing into something you find out about.
 
 A vanished run is usually not a crash: the agent finished one long assistant turn partway through the loop, which is a limit of headless runs. Turns end soonest when the agent dispatches subagents and waits on them, so the standing rules tell the agent to implement inline and commit per unit; a finishing turn that repeats that instruction ends the pattern. `run-milestones.sh resume` reads the log's last output, prints the diagnosis and the finishing command per sandbox, and issues it with `--issue`. A finishing turn lists the remaining steps in order (suite green, commit the applied fixes, compound, the report as the last commit, handoff) and continues the sandbox's conversation; a relaunch would re-brief and lose it. Every `--continue` counts against the milestone's finishing-turn budget. Auth-expired needs the owner's re-login before the finishing turn.
 
 While a sandbox runs, the supervisor stays light on the host: at most two of its own subagents at once, no `agent-sandbox build` (the guard refuses it while a container runs), no second milestone unless the lane test above clears it, and no full `install.sh` of the skill stack (it reinstalls plugins the sandboxes mount; switch only the skill link). The memory log under `agent-sandbox memlog show` tells whether the run approached the floor; write that into the review.
 
-Done when the watch is armed and you have moved on. The event, not a poll, brings you back.
+**Roll call.** Whatever returns control — a watch firing, a background command finishing, a subagent reporting, the owner speaking — starts with `run-milestones.sh status` and a look at every background job this session started, before anything else. Then act on everything that moved, not only the thing that spoke. Jobs finish on their own schedules, so an event carries news of one and says nothing about the rest, and the one you are not thinking about is the one holding up the queue behind it.
+
+The roll call is what makes a missed watch cost minutes instead of hours. On 2026-09-17 a finishing turn committed its fix fourteen minutes after it was issued; no watch was armed, the next arriving event belonged to an unrelated four-hour subagent, and the finished work sat for 3 hours 54 minutes with milestones 14, 17 and 18 queued behind it.
+
+Done when every sandbox in flight has a watch armed and the roll call has run.
 
 ### 4. Review
 

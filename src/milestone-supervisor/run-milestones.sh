@@ -1595,6 +1595,20 @@ bundle_sealed() {
   [[ "$have" == "$want" ]]
 }
 
+milestone_merged() {
+  # Milestone <n>'s STATUS.md Merged cell, or nothing when the row, the file or the cell is
+  # absent. The same cell lane_blocker reads, so "delivered" has one definition.
+  local f="$REPO/.milestones/STATUS.md"
+  [[ -f "$f" ]] || return 0
+  awk -F'|' -v n="$1" '
+    function t(s) { gsub(/^[ \t]+|[ \t]+$/, "", s); return s }
+    /^[ \t]*\|/ {
+      if (t($2) != n) next
+      g = t($5); if (g != "" && g != "-") print g
+      exit
+    }' "$f"
+}
+
 lane_blocker() {
   # The first STATUS.md row, other than milestone <n>, in lane <lane> whose Merged cell
   # is empty or "-": "<milestone> <sandbox>". Nothing when the file or such a row is absent.
@@ -1962,11 +1976,27 @@ do_status() {
   local rows; rows="$(project_rows)"
   [[ -n "$rows" ]] || { echo "no sandboxes of $PROJECT"; return 0; }
   printf '%-28s %-3s %-9s %-4s %-11s %-3s %-19s %s\n' "SANDBOX" "MS" "STATE" "UNIT" "REPORT" "401" "LABEL" "LAST OUTPUT"
-  local IFS=$'\t' f
+  local IFS=$'\t' f waiting_on=()
   while read -r -a f; do
     judge_row "${f[@]}"
     printf '%-28s %-3s %-9s %-4s %-11s %-3s %-19s %s\n' "${f[0]}" "${f[8]}" "${f[1]}" "$J_UNIT" "$J_REPORT" "$J_401" "$J_LABEL" "$J_LAST"
+    # A sandbox that finished and committed its report is work already done, and it is
+    # invisible everywhere else: status prints it as one row among many and resume skips
+    # `finished` outright. So it is named here until its milestone is delivered, because a
+    # finished milestone nobody integrates blocks every milestone queued behind its lane.
+    if [[ "$J_LABEL" == finished && "$J_REPORT" == committed && "${f[8]}" =~ ^[0-9]+$ ]] \
+      && [[ -z "$(milestone_merged "${f[8]}")" ]]; then
+      waiting_on+=("${f[8]}:${f[0]}")
+    fi
   done <<< "$rows"
+  if ((${#waiting_on[@]})); then
+    local w
+    echo
+    echo "finished, awaiting integrate (${#waiting_on[@]}):"
+    for w in "${waiting_on[@]}"; do
+      printf '  milestone %-3s %s\n    %s integrate %s\n' "${w%%:*}" "${w#*:}" "$SELF" "${w#*:}"
+    done
+  fi
 }
 
 resume_command() {
