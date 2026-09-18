@@ -598,9 +598,16 @@ def git_shortstat(root: Path, a: str, b: str) -> tuple[int | None, int | None]:
             (int(ins.group(1)) if ins else 0) + (int(dels.group(1)) if dels else 0))
 
 
+# The mechanism's own size, as files beside this one. views.py joined the list in the unit that
+# created it: leaving a machinery file out understates the mechanism from then on. Adding one
+# steps the series once, at the milestone it lands in — the data-quality view says so, so a
+# one-off step is not read as code growth in the files that were already counted.
+MACHINERY_FILES = ("run-milestones.sh", "SKILL.md", "grade.py", "views.py")
+
+
 def machinery_lines() -> int | None:
     total, seen = 0, False
-    for name in ("run-milestones.sh", "SKILL.md", "grade.py"):
+    for name in MACHINERY_FILES:
         try:
             with (HERE / name).open("rb") as fh:
                 total += sum(1 for _ in fh)
