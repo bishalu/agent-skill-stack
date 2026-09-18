@@ -139,7 +139,7 @@
 #   MEMORY=8g CPUS=6                             container resources for every milestone
 #   MEMORY_6=12g CPUS_6=8                        overrides for one milestone; unset keys fall back
 #   MODEL=opus EFFORT=high                         the model and effort the agent runs at (claude --model/--effort)
-#   MODEL_7=opus EFFORT_7=max                      per-milestone overrides; unset keys mean the session default (Opus at most)
+#   MODEL_7=opus EFFORT_7=max                      per-milestone overrides; a launch refuses when no MODEL key resolves (the account default cannot be checked)
 #   MODEL_PLAN MODEL_IMPLEMENT MODEL_REVIEW        one phase's model (EFFORT_PLAN/_IMPLEMENT/_REVIEW its effort);
 #   MODEL_REVIEW_14=opus                           _N overrides one milestone's phase. The chain is MODEL_<PHASE>_N,
 #                                                MODEL_<PHASE>, MODEL_N, MODEL (EFFORT_* the same). MODEL_IMPLEMENT=sonnet
@@ -530,7 +530,7 @@ resolve_override() {
 
 resolve_resources() {
   # MEMORY_<n>, CPUS_<n>; then MEMORY, CPUS; then nothing (agent-sandbox's config).
-  # MODEL_<n>, EFFORT_<n>; then MODEL, EFFORT; then nothing (claude's session default).
+  # MODEL_<n>, EFFORT_<n>; then MODEL, EFFORT; then nothing (claude's session default; model_ceiling_check refuses a launch with no model).
   # The agent's model and effort are per milestone because the stages differ in
   # what they need: a plan or a review earns a strong model, a docs or a
   # measurement milestone does not.
@@ -630,9 +630,10 @@ opts_model_id() {
 }
 
 model_allowed() {
-  # True for an empty value (claude's session default) or a model at or under the Opus 5 ceiling.
+  # True for a model at or under the Opus 5 ceiling. An empty value is not: claude would run on the
+  # account default, which may be above the ceiling and which nothing here can read.
   local m="${1%\[*\]}" a
-  [[ -z "$1" ]] && return 0
+  [[ -z "$1" ]] && return 1
   [[ "$m" =~ ^(claude-.*)-[0-9]{8}$ ]] && m="${BASH_REMATCH[1]}"
   for a in "${MODEL_ALLOWED[@]}"; do [[ "$m" == "$a" ]] && return 0; done
   return 1
@@ -641,11 +642,16 @@ model_allowed() {
 model_ceiling_violations() {
   # "KEY=value" for every resolved model of milestone N that is off the allowlist: the base
   # MODEL chain (what today's single turn runs) and each phase's chain, each key named once.
+  # A chain that resolves nothing is "MODEL=<unset>" (base) or "MODEL_<PHASE>=<unset>": claude
+  # would run on the account default, which cannot be checked against the ceiling.
   local n="$1" base="MODEL_$1" src ph seen=" " out=() srcs=()
-  if [[ -n "${!base:-}" ]]; then srcs+=("$base"); elif [[ -n "${MODEL:-}" ]]; then srcs+=(MODEL); fi
-  for ph in "${PHASES[@]}"; do srcs+=("$(resolve_phase_source MODEL "$ph" "$n")"); done
+  if [[ -n "${!base:-}" ]]; then srcs+=("$base"); elif [[ -n "${MODEL:-}" ]]; then srcs+=(MODEL); else out+=("MODEL=<unset>"); fi
+  for ph in "${PHASES[@]}"; do
+    src="$(resolve_phase_source MODEL "$ph" "$n")"
+    if [[ -n "$src" ]]; then srcs+=("$src"); else out+=("MODEL_$ph=<unset>"); fi
+  done
   for src in "${srcs[@]}"; do
-    [[ -z "$src" || "$seen" == *" $src "* ]] && continue
+    [[ "$seen" == *" $src "* ]] && continue
     seen+="$src "
     model_allowed "${!src}" || out+=("$src=${!src}")
   done
@@ -655,11 +661,16 @@ model_ceiling_violations() {
 
 model_ceiling_check() {
   # Refuse (exit 2) a launch, a --continue or a phase-scoped launch of milestone N when any
-  # resolved model is above Opus 5 or unknown. Runs on the host before a unit is started.
+  # resolved model is above Opus 5, unknown, or unset (the account default cannot be checked).
+  # Runs on the host before a unit is started. The gate-only unit runs no model and is not checked.
   local n="$1" bad
   bad="$(model_ceiling_violations "$n" | paste -sd, - | sed 's/,/, /g')"
   [[ -z "$bad" ]] && return 0
-  log "refused: milestone $n resolves a model above the Opus 5 ceiling or one this driver does not know: $bad. Allowed: ${MODEL_ALLOWED[*]}. Fix the key in .milestones/config"
+  if [[ "$bad" == *"=<unset>"* ]]; then
+    log "refused: milestone $n resolves no model for: $bad. An unset model runs claude on the account default, which cannot be checked against the Opus 5 ceiling: set MODEL (or MODEL_<PHASE>) explicitly in .milestones/config. Allowed: ${MODEL_ALLOWED[*]}"
+  else
+    log "refused: milestone $n resolves a model above the Opus 5 ceiling or one this driver does not know: $bad. Allowed: ${MODEL_ALLOWED[*]}. Fix the key in .milestones/config"
+  fi
   exit 2
 }
 
@@ -1848,6 +1859,7 @@ while (($#)); do
     --unit) UNIT="$2"; shift 2 ;;              # (inside) the systemd unit this body runs under
     --memory|--cpus) RES+=("$1" "$2"); shift 2 ;;   # (inside) resolved by the launcher
     --model|--effort) AGENT_OPTS+=("$1" "$2"); shift 2 ;;   # (inside) the agent's model and effort
+    --phase-model) shift 2 ;;   # (inside) the resumed phase's model, shown on the unit's argv only
     --tag) TAGS+=(--tag "$2"); shift 2 ;;      # (inside) unit=<unit> milestone=<n> lane=<lane>
     [0-9]*) [[ "$1" =~ ^[0-9]+$ ]] || die "unknown argument: $1"; MILESTONES+=("$1"); shift ;;
     *) die "unknown argument: $1" ;;
@@ -2035,6 +2047,33 @@ except Exception:
 PY
 }
 
+DRIFT_SECRET_PARAMS="token secret key api_key apikey access_token oauth_token sig signature password pwd"
+drift_redact_params() {
+  # drift_redact_params <k=v&k=v...>: each credential-named parameter's value (DRIFT_SECRET_PARAMS,
+  # any case) replaced with REDACTED; every other pair as it is.
+  local q="$1" part name out="" first=1
+  local IFS='&'
+  for part in $q; do
+    name="${part%%=*}"
+    [[ "$part" == *=* && " $DRIFT_SECRET_PARAMS " == *" ${name,,} "* ]] && part="$name=REDACTED"
+    if (( first )); then out="$part"; first=0; else out+="&$part"; fi
+  done
+  printf '%s' "$out"
+}
+
+drift_shown() {
+  # drift_shown <value>: the value as a refusal or chain.log may show it: URL userinfo and the value
+  # of every credential-named query or fragment parameter redacted.
+  local v="$1" frag="" q=""
+  local -
+  set -f
+  [[ "$v" =~ ^([A-Za-z][A-Za-z0-9+.-]*://)[^/@]*@(.*)$ ]] && v="${BASH_REMATCH[1]}[redacted]@${BASH_REMATCH[2]}"
+  if [[ "$v" == *#* ]]; then frag="${v#*#}"; v="${v%%#*}"; fi
+  if [[ "$v" == *\?* ]]; then q="${v#*\?}"; v="${v%%\?*}?$(drift_redact_params "$q")"; fi
+  [[ -n "$frag" ]] && v+="#$(drift_redact_params "$frag")"
+  printf '%s' "$v"
+}
+
 drift_check() {
   # Every DRIFT_CHECKS pair probed. Returns 1 with DRIFT_WHY set at the first that fails.
   local pair file key v shown kind try ok count=0
@@ -2047,8 +2086,7 @@ drift_check() {
     [[ "$pair" == *:* && -n "$file" && -n "$key" ]] || { DRIFT_WHY="DRIFT_CHECKS entry '$pair' is not <file>:<key>"; return 1; }
     [[ -f "$REPO/$file" ]] || { DRIFT_WHY="DRIFT_CHECKS names $file, which does not exist in $REPO (key $key)"; return 1; }
     v="$(drift_value "$REPO/$file" "$key")" || { DRIFT_WHY="DRIFT_CHECKS: $file has no key $key"; return 1; }
-    shown="$v"
-    [[ "$v" =~ ^([A-Za-z][A-Za-z0-9+.-]*://)[^/@]*@(.*)$ ]] && shown="${BASH_REMATCH[1]}[redacted]@${BASH_REMATCH[2]}"
+    shown="$(drift_shown "$v")"
     if [[ "$v" =~ ^https?:// ]]; then kind=http
     elif [[ "$v" =~ ^([A-Za-z0-9.-]+|\[[0-9A-Fa-f:.]+\]):[0-9]{1,5}$ ]]; then kind=tcp
     else DRIFT_WHY="DRIFT_CHECKS: $file: $key = \"$shown\" is neither an http(s) URL nor host:port, so there is nothing to probe"; return 1; fi
@@ -2095,8 +2133,11 @@ secret_scan() {
   (( ${#SECRET_PATHS[@]} )) || return 0
   errf="$(mktemp "${TMPDIR:-/tmp}/secret-err.XXXXXX")" || { SECRET_ERROR="could not create a temporary file"; return 1; }
   SECRET_HITS="$(python3 "$(dirname "$SELF")/grade.py" secret-scan --project "$REPO" --rev "$head" -- "${SECRET_PATHS[@]}" 2> "$errf")" || rc=$?
-  if (( rc > 1 )); then
-    SECRET_ERROR="grade.py secret-scan exited $rc: $(tr '\n' ' ' < "$errf" | cut -c1-300)"; SECRET_HITS=""
+  # Exit 1 is "hits printed". An exit 1 with no hit line (path TAB where TAB rule TAB masked) is a
+  # crash, not a clean scan: it refuses like any other failed scan rather than logging "no hits".
+  if (( rc > 1 )) || { (( rc == 1 )) && ! grep -Eq $'^[^\t]+\t[^\t]+\t[^\t]+\t' <<< "$SECRET_HITS"; }; then
+    local nohit=""; (( rc == 1 )) && nohit=" with no hit line"
+    SECRET_ERROR="grade.py secret-scan exited $rc$nohit: $(tr '\n' ' ' < "$errf" | cut -c1-300)"; SECRET_HITS=""
   fi
   rm -f "$errf"
   [[ -z "$SECRET_ERROR" ]]
@@ -2601,9 +2642,18 @@ inside_body() {
         phase_line "$ph" "$n" "$SANDBOX" "$sid" "$model_id" not-admitted
         log "continue: not admitted; unit stops"; return 3
       fi
-      # A finishing turn has no artifact contract: its exit is all there is to record.
+      # A turn resumed into a phase session is done only when that phase's artifacts are committed,
+      # never by its exit alone (KTD4). The check is the loose one a --from-phase predecessor gets
+      # (no <since>, not strict): a finishing turn legitimately commits fixes after the handoff (after
+      # a failed gate, say), which the strict check would count against it. A "single" session has
+      # no artifact contract: its exit is all there is to record.
       if (( rc )); then phase_line "$ph" "$n" "$SANDBOX" "$sid" "$model_id" incomplete
-      else phase_line "$ph" "$n" "$SANDBOX" "$sid" "$model_id" done; fi
+      elif [[ "$ph" == single ]] || phase_check "$n" "$ph" "" 0; then phase_line "$ph" "$n" "$SANDBOX" "$sid" "$model_id" done
+      else
+        phase_line "$ph" "$n" "$SANDBOX" "$sid" "$model_id" incomplete
+        log "continue: the $ph phase is still incomplete after the turn: $PHASE_WHY. Resume it:"
+        log "  $(phase_from_command "$n" "$ph")"
+      fi
     fi
     (( rc )) && log "continue: claude exited $rc"
     log "continue done $(date -Is): $LOGS/continue-$stamp.log"
@@ -2667,11 +2717,20 @@ launch_unit() {
   unit="milestone-$(printf '%s' "$PROJECT" | tr -c 'A-Za-z0-9_.-' '-')-$n-$stamp"
   out="$LOGS/unit-$unit.out"
   resolve_resources "$n"
-  # A phase-scoped relaunch carries that phase's model on its argv, so the unit shows what it runs.
-  [[ -n "$FROM_PHASE" ]] && { phase_opts "$FROM_PHASE" "$n"; AGENT_OPTS=("${PHASE_OPTS[@]}"); }
+  # A phase-scoped relaunch keeps AGENT_OPTS as the base MODEL_N/MODEL resolution: every phase in the
+  # unit resolves its own chain, and phase_opts falls back to AGENT_OPTS, so a later phase must never
+  # inherit the resumed phase's keys. The resumed phase's model rides under --phase-model, which the
+  # unit ignores, so the unit's argv still shows what it resumes on.
+  local shown_model=() i
+  if [[ -n "$FROM_PHASE" ]]; then
+    phase_opts "$FROM_PHASE" "$n"
+    for ((i = 0; i < ${#PHASE_OPTS[@]}; i += 2)); do
+      [[ "${PHASE_OPTS[i]}" == --model ]] && shown_model=(--phase-model "${PHASE_OPTS[i + 1]}")
+    done
+  fi
   lane="$(resolve_lane "$n")"
 
-  local inner=("$SELF" --inside "$n" --unit "$unit" "${RES[@]}" "${AGENT_OPTS[@]}" --tag "unit=$unit" --tag "milestone=$n" --tag "lane=$lane")
+  local inner=("$SELF" --inside "$n" --unit "$unit" "${RES[@]}" "${AGENT_OPTS[@]}" "${shown_model[@]}" --tag "unit=$unit" --tag "milestone=$n" --tag "lane=$lane")
   [[ -n "$SANDBOX" ]] && inner+=(--sandbox "$SANDBOX")
   (( DEPLOY )) && inner+=(--deploy)
   [[ -n "$NOTE" ]] && inner+=(--note "$NOTE")

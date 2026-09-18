@@ -4299,7 +4299,11 @@ def _text_hits(s: str) -> list[tuple[str, str]]:
     """(rule, value) for each hit in one string or line of text."""
     out = []
     for m in RE_SCAN_URL.finditer(s):
-        for name, val in urllib.parse.parse_qsl(urllib.parse.urlsplit(m.group(0)).query, keep_blank_values=True):
+        try:   # "http://[::1" (RE_SCAN_URL stops at "]") is malformed: it carries no parsed query
+            params = urllib.parse.parse_qsl(urllib.parse.urlsplit(m.group(0)).query, keep_blank_values=True)
+        except ValueError:
+            continue
+        for name, val in params:
             if name.strip().lower() in SECRET_PARAMS and not not_a_secret(val):
                 out.append(("url-param", val))
     for rx in (RE_SCAN_AUTH, RE_SCAN_AUTH_BARE, RE_SCAN_BEARER):
@@ -4312,9 +4316,45 @@ def _text_hits(s: str) -> list[tuple[str, str]]:
     return out
 
 
+# A "credential-key": "value" pair in one line of a .json/.jsonl file that does not parse.
+RE_SCAN_JSON_PAIR = re.compile(r'"((?:[^"\\]|\\.)*)"\s*:\s*"((?:[^"\\]|\\.)*)"')
+# name=value in a location string: the value stops at a query, path or JSON-path delimiter.
+RE_WHERE_ASSIGN = re.compile(r"\b([A-Za-z_][A-Za-z0-9_-]*)=([^&#;\s\"'\[\]]*)")
+
+
+def _json_line_hits(line: str) -> list[tuple[str, str]]:
+    """(json-key, value) for each credential-keyed string pair in a line of unparseable JSON. A bare
+    `key` stays excluded, as in parsed JSON."""
+    out = []
+    for m in RE_SCAN_JSON_PAIR.finditer(line):
+        k, v = m.group(1), m.group(2)
+        if not _secret_key(k):
+            continue
+        cred = _auth_value_secret(v) if k.strip().lower() == "authorization" else (None if not_a_secret(v) else v)
+        if cred is not None:
+            out.append(("json-key", cred))
+    return out
+
+
+def redact_location(text: str) -> str:
+    """A hit location (or an object key inside one) with every credential value replaced by REDACTED,
+    its structure kept: a query value stops at & # ; and a JSON path's quote and bracket survive."""
+    def assign(m):
+        name, val = m.group(1), m.group(2)
+        secret = name.lower() in SECRET_PARAMS or SECRET_NAME.search(name)
+        return "%s=%s" % (name, REDACTED) if secret and not not_a_secret(val) else m.group(0)
+
+    out = RE_URL_CREDENTIAL.sub(r"\1" + REDACTED + "@", text or "")
+    out = RE_WHERE_ASSIGN.sub(assign, out)
+    for pat in SECRET_VALUE:
+        out = pat.sub(REDACTED, out)
+    return RE_LONG_TOKEN.sub(lambda m: REDACTED if _mixed_token(m.group(0)) else m.group(0), out)
+
+
 def _json_path(base: str, key) -> str:
     if isinstance(key, int):
         return "%s[%d]" % (base, key)
+    key = redact_location(key)   # a URL-keyed fixture's key can carry ?token=<credential>
     return "%s.%s" % (base, key) if re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", key) else "%s[%s]" % (base, json.dumps(key))
 
 
@@ -4359,10 +4399,14 @@ def scan_secrets(name: str, text: str) -> list[dict]:
             except ValueError:
                 found = []
     if not parsed:
+        as_json = name.endswith((".json", ".jsonl"))
         for i, line in enumerate(text.splitlines(), 1):
             found.extend(("line %d" % i, rule, val) for rule, val in _text_hits(line))
+            if as_json:
+                found.extend(("line %d" % i, rule, val) for rule, val in _json_line_hits(line))
     hits, seen = [], set()
     for where, rule, val in found:
+        where = redact_location(where)   # backstop: a location never carries a credential
         if where in seen:
             continue
         seen.add(where)
@@ -4384,7 +4428,12 @@ def cmd_secret_scan(root: Path, args) -> int:
         except (OSError, subprocess.CalledProcessError):
             print("grade.py secret-scan: cannot read %s%s" % (rel, " at " + args.rev if args.rev else ""), file=sys.stderr)
             return 2
-        hits.extend(scan_secrets(rel, blob.decode("utf-8", errors="replace")))
+        try:
+            hits.extend(scan_secrets(rel, blob.decode("utf-8", errors="replace")))
+        except Exception as e:   # a scan that crashed found nothing it can vouch for: never exit 1 with no hits
+            print("grade.py secret-scan: cannot scan %s%s: %s" % (rel, " at " + args.rev if args.rev else "",
+                                                                   type(e).__name__), file=sys.stderr)
+            return 2
     for h in hits:
         print("%s\t%s\t%s\t%s" % (h["path"], h["where"], h["rule"], h["masked"]))
     return 1 if hits else 0

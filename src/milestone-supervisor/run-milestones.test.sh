@@ -188,6 +188,7 @@ TIMEOUT=2h
 MEMORY=8g
 CPUS=4
 MEMORY_6=12g
+MODEL=opus
 EOF
 # Every launched milestone carries an Exit paragraph: a launch writes the acceptance record from it
 # and refuses without one (U11). Milestone 9 deliberately has none.
@@ -609,6 +610,25 @@ reset; config_with 'MODEL_6=claude-mythos-5'
 set +e; run_driver 6 > "$T/outp-mythos" 2>&1; rc=$?; set -e
 assert_eq "$rc" 2 "MODEL_6=claude-mythos-5 refuses too"
 assert_grep 'MODEL_6=claude-mythos-5' "$T/outp-mythos" "  naming MODEL_6"
+
+scenario "no MODEL at all: launch, --continue and --from-phase refuse (the account default cannot be checked); --gate runs no model"
+for how in "6" "6 --sandbox proj-1a2b3c4d --continue again" "6 --sandbox proj-1a2b3c4d --from-phase implement"; do
+  reset; config_with -MODEL
+  set +e; run_driver $how > "$T/outp-unset" 2>&1; rc=$?; set -e
+  assert_eq "$rc" 2 "$how: no MODEL refuses with exit 2"
+  assert_grep 'MODEL=<unset>' "$T/outp-unset" "$how:   naming MODEL=<unset>"
+  assert_grep 'set MODEL \(or MODEL_<PHASE>\) explicitly in \.milestones/config' "$T/outp-unset" "$how:   and saying to set MODEL explicitly"
+  [[ -f "$FAKE_DIR/systemd-run.count" ]] && fail "$how: an unset MODEL started a unit" || pass "$how:   and no unit is started"
+done
+run_driver config 6 > "$T/cfgp-unset" 2>&1 || fail "config 6 with no MODEL exited $?"
+assert_grep '^MODEL_CEILING=refused: .*MODEL=<unset>' "$T/cfgp-unset" "config shows MODEL_CEILING=refused naming MODEL=<unset>"
+reset; config_with -MODEL 'MODEL_IMPLEMENT=sonnet'
+run_driver config 6 > "$T/cfgp-unset2" 2>&1 || fail "config 6 with only MODEL_IMPLEMENT exited $?"
+assert_grep '^MODEL_CEILING=refused: .*MODEL_PLAN=<unset>.*MODEL_REVIEW=<unset>' "$T/cfgp-unset2" "  a phase with no key of its own and no MODEL is named too"
+assert_not_grep 'MODEL_IMPLEMENT=<unset>' "$T/cfgp-unset2" "  the phase that resolves is not"
+reset; config_with -MODEL
+set +e; run_driver 6 --sandbox proj-1a2b3c4d --gate > "$T/outp-unset-gate" 2>&1; rc=$?; set -e
+assert_eq "$rc" 0 "--gate with no MODEL launches: it runs no model ($(tail -n 2 "$T/outp-unset-gate" | tr '\n' ' '))"
 reset; config_with
 
 # ================================================================ 16. lane tag
@@ -724,7 +744,7 @@ g() { git -C "$IR" "$@"; }
 # APPROVAL_MODE=owner unless a scenario says otherwise: the refusals below are the owner path,
 # where every weakening, gate-config and budget approval is the owner's to type. The supervisor
 # path (the default in a project, so a whole spec runs unattended) has its own scenarios.
-iconfig() { printf '%s\n' 'REPORT_DIR=docs/reports' 'GATE="true"' 'APPROVAL_MODE=owner' "$@" > "$IR/.milestones/config"; approve_def "$IR"; }
+iconfig() { printf '%s\n' 'REPORT_DIR=docs/reports' 'GATE="true"' 'APPROVAL_MODE=owner' 'MODEL=opus' "$@" > "$IR/.milestones/config"; approve_def "$IR"; }
 approve_def() {  # <checkout> [tmpdir]: approve 1 gate-definition typed at a pty in <checkout>
   local out rc=0
   out="$( (cd "$1" && TMPDIR="${2:-$ITMP}" pty_run "approve 1 gate-definition"$'\n' "$DRIVER" approve 1 gate-definition) 2>&1 )" || rc=$?
@@ -2449,7 +2469,7 @@ scenario "budgets: an extra attempt allowed by a recorded supervisor approval sa
 mk_irepo; istatus irepo-0000000a:7
 # GATE fails once, MAX_FAILED_GATES=1: the budget is spent by one real failure, and the approval below
 # is recorded before anything consumes it, so the next guarded verb takes the extra-attempt path.
-printf '%s\n' 'REPORT_DIR=docs/reports' 'GATE="false"' 'APPROVAL_MODE=supervisor' 'MAX_FAILED_GATES=1' > "$IR/.milestones/config"; approve_def "$IR"
+printf '%s\n' 'REPORT_DIR=docs/reports' 'GATE="false"' 'APPROVAL_MODE=supervisor' 'MAX_FAILED_GATES=1' 'MODEL=opus' > "$IR/.milestones/config"; approve_def "$IR"
 sb_do irepo-0000000a "echo 'app v2' > app.txt" "milestone 7 work"; sb_report irepo-0000000a 7
 run_int irepo-0000000a
 assert_eq "$IRC" 1 "the one allowed gate fails: failed_gates is spent"
@@ -3373,7 +3393,7 @@ rm -f "$FAKE_DIR/uv.answer"
 
 scenario "R26: a self-granted budget extension whose only evidence is the comparison field is refused at approve"
 mk_irepo; istatus irepo-0000000a:7
-printf '%s\n' 'REPORT_DIR=docs/reports' 'GATE="false"' 'APPROVAL_MODE=supervisor' 'MAX_FAILED_GATES=1' > "$IR/.milestones/config"; approve_def "$IR"
+printf '%s\n' 'REPORT_DIR=docs/reports' 'GATE="false"' 'APPROVAL_MODE=supervisor' 'MAX_FAILED_GATES=1' 'MODEL=opus' > "$IR/.milestones/config"; approve_def "$IR"
 sb_do irepo-0000000a "echo 'app v2' > app.txt" "milestone 7 work"; sb_report irepo-0000000a 7
 run_int irepo-0000000a
 assert_eq "$IRC" 1 "the one allowed gate fails"
@@ -3394,7 +3414,7 @@ assert_eq "$(ev '.type == "approval"' | tail -n 1 | jq -r '.comparison')" "envir
 scenario "budget: consulting the comparison before a self-granted extension changes no count, limit or grant decision"
 u10_ext() {  # [answer]: a fresh repository, one failed gate spends MAX_FAILED_GATES=1, then budget_guard self-grants
   mk_irepo; istatus irepo-0000000a:7
-  printf '%s\n' 'REPORT_DIR=docs/reports' 'GATE="false"' 'APPROVAL_MODE=supervisor' 'MAX_FAILED_GATES=1' > "$IR/.milestones/config"; approve_def "$IR"
+  printf '%s\n' 'REPORT_DIR=docs/reports' 'GATE="false"' 'APPROVAL_MODE=supervisor' 'MAX_FAILED_GATES=1' 'MODEL=opus' > "$IR/.milestones/config"; approve_def "$IR"
   sb_do irepo-0000000a "echo 'app v2' > app.txt" "milestone 7 work"; sb_report irepo-0000000a 7
   rm -f "$FAKE_DIR/uv.answer"
   run_int irepo-0000000a
@@ -3463,7 +3483,7 @@ assert_eq "$(remote_head)" "$(g rev-parse HEAD)" "  pushed"
 # ================================================================ U3 session ids, phase lines, per-phase cost
 UUID_RE='[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'
 scenario "U3: the first phase runs under a driver-assigned --session-id, bracketed by started and done phase lines"
-reset; config_with
+reset; config_with -MODEL
 (cd "$PROJ" && "$DRIVER" --inside 6 --unit milestone-proj-6-T --model opus --tag unit=milestone-proj-6-T --tag milestone=6) > "$T/u3a.out" 2>&1 || fail "inside exited $?: $(cat "$T/u3a.out")"
 assert_grep "^enter proj-deadbeef .* -- claude --dangerously-skip-permissions --output-format text --session-id $UUID_RE --model opus -p " "$FAKE_DIR/agent-sandbox.calls" "the plan phase passes --session-id <uuid>, output still text, the unit's --model filling an unset phase key"
 U3SID="$(grep -oE -- "--session-id $UUID_RE" "$FAKE_DIR/agent-sandbox.calls" | head -1 | cut -d' ' -f2)"
@@ -3471,10 +3491,10 @@ assert_grep "^phase plan milestone=6 sandbox=proj-deadbeef session=$U3SID model=
 assert_grep "^phase plan milestone=6 sandbox=proj-deadbeef session=$U3SID model=claude-opus-5 result=done at=" "$CHAIN" "  a done phase line follows the turn"
 assert_eq "$(grep -n '^phase plan .*result=started' "$CHAIN" | cut -d: -f1)" "$(( $(grep -n '^=== milestone 6 in proj-deadbeef' "$CHAIN" | cut -d: -f1) + 1 ))" "  started is written after the turn header, before the turn"
 assert_grep 'milestone 6: gate passed' "$CHAIN" "  the gate still runs after the turn"
-reset; config_with
+reset; config_with -MODEL
 (cd "$PROJ" && FAKE_ENTER_RC=1 "$DRIVER" --inside 6 --sandbox proj-1a2b3c4d --unit u) > /dev/null 2>&1 || true
 assert_grep "^phase plan milestone=6 sandbox=proj-1a2b3c4d session=$UUID_RE model= result=incomplete at=" "$CHAIN" "a failed claude exit writes result=incomplete, with an empty model when none is set"
-reset; config_with
+reset; config_with -MODEL
 (cd "$PROJ" && FAKE_ENTER_RC=3 "$DRIVER" --inside 6 --sandbox proj-1a2b3c4d --unit u) > /dev/null 2>&1 || true
 assert_grep "^phase plan milestone=6 sandbox=proj-1a2b3c4d session=$UUID_RE model= result=not-admitted at=" "$CHAIN" "a refused admission writes result=not-admitted"
 assert_not_grep '^phase [a-z]+ .*result=(done|incomplete)' "$CHAIN" "  and nothing else"
@@ -3744,7 +3764,7 @@ assert_grep 'revoked in the implement phase \(session [0-9a-f-]+, model claude-s
 assert_grep 'auto-recover: the host re-authenticated' "$T/u5ar.out" "  and auto-recover issues it once"
 assert_eq "$(wc -l < "$FAKE_DIR/systemd-run.count")" 1 "  one unit"
 A="$(argv_line)"
-assert_grep "--model sonnet .*--sandbox proj-5a000002 --from-phase implement" "$A" "  --from-phase implement, on the implement model"
+assert_grep "--model opus --phase-model sonnet .*--sandbox proj-5a000002 --from-phase implement" "$A" "  --from-phase implement, on the base model with the implement model shown"
 assert_grep "^=== launch continue 6 in proj-5a000002 as .* === phase=implement\$" "$CHAIN" "  a continue launch tagged phase=implement"
 
 scenario "U5: two consecutive 401s stop recovery and print the owner-login line"
@@ -3780,6 +3800,41 @@ RS="$(sed -n 's/^phase review .* session=\([^ ]*\) .*result=done.*/\1/p' "$CHAIN
 (cd "$PROJ" && "$DRIVER" --inside 6 --sandbox proj-5a000004 --unit milestone-proj-6-20260918T060000 --continue "the gate failed at gate; fix it") > "$T/u5f.out" 2>&1 || fail "the finishing turn exited $?: $(cat "$T/u5f.out")"
 assert_eq "$(tail -n 1 "$FAKE_DIR/claude.calls" | cut -d' ' -f4,5)" "resume=$RS model=claude-opus-4-8" "the turn resumes the review session on the review model"
 assert_grep "^phase review milestone=6 sandbox=proj-5a000004 session=$RS model=claude-opus-4-8 result=done " "$CHAIN" "  recorded as that session's phase line"
+
+scenario "U5: a --continue resumed into implement that exits 0 without the implement handoff is incomplete, and status says phase-incomplete:implement"
+reset; config_with 'MODEL=opus' 'MODEL_IMPLEMENT=sonnet'
+u4_inside proj-5a000005 FAKE_SKIP_HANDOFF=implement
+assert_eq "$URC" 1 "implement without its handoff stops the unit"
+IS="$(sed -n 's/^phase implement .* session=\([^ ]*\) .*result=incomplete.*/\1/p' "$CHAIN" | tail -n 1)"
+(cd "$PROJ" && "$DRIVER" --inside 6 --sandbox proj-5a000005 --unit milestone-proj-6-20260918T070000 --continue "finish the units") > "$T/u5ci.out" 2>&1 || fail "the turn exited $?: $(cat "$T/u5ci.out")"
+assert_eq "$(tail -n 1 "$FAKE_DIR/claude.calls" | cut -d' ' -f4,5)" "resume=$IS model=sonnet" "the turn resumes the implement session on sonnet"
+assert_grep "^phase implement milestone=6 sandbox=proj-5a000005 session=$IS model=claude-sonnet-5 result=started " "$CHAIN" "  a started line for it"
+assert_eq "$(grep '^phase ' "$CHAIN" | tail -n 1 | awk '{ print $2, $7 }')" "implement result=incomplete" "  claude exited 0, but no implement handoff: the last phase line is incomplete, not done"
+u5_turns proj-5a000005 "implement work, no handoff"
+{ echo "["; u5_row proj-5a000005 crashed milestone-proj-6-W "$U5_START" "$U5_END"; echo "]"; } > "$FAKE_DIR/status.json"
+run_driver status > "$T/u5ci.st" 2>&1 || fail "status exited $?"
+assert_grep '^proj-5a000005 +6 +crashed +gone +[a-z]+ +no +phase-incomplete:implement ' "$T/u5ci.st" "  status labels it phase-incomplete:implement"
+
+scenario "U5: --from-phase implement keeps the base model on the unit; review resolves its own keys, never implement's"
+reset; config_with 'MODEL=opus' 'MODEL_IMPLEMENT=sonnet' 'EFFORT_IMPLEMENT=high'
+u4_inside proj-5a000006 FAKE_SKIP_HANDOFF=implement
+assert_eq "$URC" 1 "implement without its handoff stops the unit"
+rm -f "$FAKE_DIR/systemd-run.count"
+run_driver 6 --sandbox proj-5a000006 --from-phase implement > "$T/u8fp.out" 2>&1 || fail "--from-phase implement exited $?: $(cat "$T/u8fp.out")"
+A="$(argv_line)"
+assert_grep "--inside 6 .*--model opus --phase-model sonnet .*--from-phase implement" "$A" "the unit carries the base MODEL, and shows the resumed phase's model apart from it"
+assert_not_grep "--model sonnet|--effort high" "$A" "  not implement's model or effort as the unit's own"
+sed -n '/^--$/,$p' "$FAKE_DIR/systemd-run.argv" | tail -n +2 > "$T/u8inner"
+mapfile -t U8INNER < "$T/u8inner"
+rm -f "$FAKE_DIR/claude.calls"
+set +e; (cd "$PROJ" && "${U8INNER[@]}") > "$T/u8body.out" 2>&1; rc=$?; set -e
+assert_eq "$rc" 0 "the unit body completes the chain ($(tail -n 3 "$T/u8body.out" | tr '\n' ' '))"
+assert_eq "$(cphase)" "implement review " "  implement, then review"
+assert_eq "$(cfield 1 model) $(cfield 2 model)" "sonnet opus" "  implement on sonnet, review on opus"
+grep 'review phase of milestone 6' "$FAKE_DIR/agent-sandbox.calls" | tail -n 1 > "$T/u8review"
+assert_not_grep '--effort high' "$T/u8review" "  and review does not inherit implement's effort"
+grep 'implement phase of milestone 6' "$FAKE_DIR/agent-sandbox.calls" | tail -n 1 > "$T/u8impl"
+assert_grep '--model sonnet --effort high' "$T/u8impl" "  implement runs on its own model and effort"
 
 scenario "U5: after a wall-hours approval, a later --from-phase relaunch is still counted"
 mk_irepo; istatus irepo-0000000b:5
@@ -4060,6 +4115,17 @@ assert_grep 'refused: .*data/\.env.*DB_ADDR.*db\.internal:5432' "$ICHAIN" "the r
 DRIFT_PROBE="$U9_PROBE" DRIFT_RETRY_SLEEP=0 run_int irepo-0000000a
 assert_eq "$IRC" 0 "with the endpoint answering, integrate delivers ($(tail -n 3 "$T/int.out" | tr '\n' ' '))"
 
+scenario "U9: a dead endpoint's credential query values are redacted in the refusal and chain.log"
+u9_repo "data/hook.env:HOOK"
+U9HOOK='https://hooks.example.invalid/x?q=1&Token=FAKEsecretFAKE&API_KEY=FAKEkeyFAKE&sig=FAKEsigFAKE'
+printf 'HOOK=%s\n' "$U9HOOK" > "$IR/data/hook.env"
+FAKE_PROBE_DEAD="$U9HOOK" DRIFT_PROBE="$U9_PROBE" DRIFT_RETRY_SLEEP=0 idrv 5
+assert_eq "$DRC" 2 "the dead hook refuses with exit 2"
+assert_grep 'refused: .*data/hook\.env.*HOOK.*https://hooks\.example\.invalid/x\?q=1&Token=REDACTED&API_KEY=REDACTED&sig=REDACTED' "$ICHAIN" "  naming the URL with each credential-named value REDACTED"
+assert_not_grep 'FAKEsecretFAKE|FAKEkeyFAKE|FAKEsigFAKE' "$T/drv.out" "  no credential value in the output"
+assert_not_grep 'FAKEsecretFAKE|FAKEkeyFAKE|FAKEsigFAKE' "$ICHAIN" "  nor in chain.log"
+no_unit "credential query"
+
 scenario "U9: the built-in probe: an HTTP 503 is alive, a closed port is dead"
 python3 - "$T/u9port" <<'PY' &
 import http.server, os, sys
@@ -4153,3 +4219,20 @@ sb_report irepo-0000000a 7; RPRE="$(remote_head)"
 run_int irepo-0000000a
 u11_refused "discogs" 'tests/fixtures/discogs/release\.json' '\$\.interactions\[0\]\.request\.uri' "$DTOK"
 assert_grep 'FAK…\(39 chars\)' "$T/int.out" "the value is shown masked"
+
+scenario "U11: a secret scan that exits 1 with no hit line is a failed scan: integrate refuses and pushes nothing"
+U11S="$T/u11stub"; rm -rf "$U11S"; mkdir -p "$U11S"
+cp "$DRIVER" "$U11S/run-milestones.sh"; ln -s "$HERE/templates" "$U11S/templates"
+cat > "$U11S/grade.py" <<EOF
+import os, sys
+if sys.argv[1:2] == ["secret-scan"]:
+    sys.exit(1)
+os.execv(sys.executable, [sys.executable, "$HERE/grade.py"] + sys.argv[1:])
+EOF
+u11_repo
+sb_report irepo-0000000a 7; RPRE="$(remote_head)"
+DRIVER="$U11S/run-milestones.sh" run_int irepo-0000000a
+assert_eq "$IRC" 2 "integrate refuses with 2 ($(tail -n 2 "$T/int.out" | tr '\n' ' '))"
+assert_grep 'refused: the secret scan failed: grade\.py secret-scan exited 1' "$ICHAIN" "  naming the scan's exit"
+assert_not_grep 'secret scan: no hits' "$ICHAIN" "  never logging no hits"
+assert_eq "$(remote_head)" "$RPRE" "  nothing pushed"

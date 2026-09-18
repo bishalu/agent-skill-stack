@@ -22,6 +22,10 @@ When a test's expectation genuinely changes, the report has a section headed "Te
 
 Extend earlier milestones' modules; do not rewrite them. Keep the full suite and the linters green at every commit. The spec is scope authority: a scope narrowed without saying so is a defect.
 
+## Credentials in recordings
+
+Write every credential as REDACTED before you commit a recorded fixture, a report, or any handoff, residuals, acceptance or review JSON: a token, secret, key, api_key, apikey, access_token, oauth_token, sig, signature, password or pwd value in a URL query parameter or JSON key, an authorization or x-api-key key, or an Authorization or Bearer header. Keep the parameter or key name in place so the recording still shows the call was authenticated. The recorder should redact where it records, not by hand afterward. Integrate refuses a delivery holding one under either approval mode, with no approval that lets it through, so the fix is a new commit with the value redacted.
+
 ## Headless turns end early
 
 Each phase runs as one headless turn, and a turn can end while the orchestrating agent waits on a subagent it dispatched, leaving half-applied edits uncommitted. Implement inline: do each implementation unit yourself rather than dispatching subagents for it (review and simplification dispatch theirs), commit each unit as soon as its tests pass, and never leave the tree dirty at a point where you might stop. A follow-up turn can resume the conversation, but every early end costs a re-brief and a gate run.

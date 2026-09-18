@@ -2012,7 +2012,8 @@ def test_secret_scan_url_query_parameter_hits_by_name_and_redacted_passes():
     assert _hits("r.md", "see https://api.discogs.com/db?tokenize=1&keyword=abc\n") == []
     assert _hits("f.json", json.dumps({"calls": [{"url": "https://h/p?sig=abc&x=1"}]})) == [("$.calls[0].url", "url-param")]
     # A URL as an object key (a replay table keyed on URL) is read too.
-    assert _hits("f.json", json.dumps({"https://h/p?api_key=abc": {"ok": 1}})) == [('$["https://h/p?api_key=abc"]', "url-param")]
+    # The key's credential value never reaches the hit location.
+    assert _hits("f.json", json.dumps({"https://h/p?api_key=abc": {"ok": 1}})) == [('$["https://h/p?api_key=[redacted]"]', "url-param")]
 
 
 def test_secret_scan_header_lines_in_text():
@@ -2068,3 +2069,42 @@ def test_secret_scan_cli_reads_files_or_blobs_and_exits_1_on_a_hit(tmp_path):
     assert "committed-key-value" not in r.stdout + r.stderr
     r = run("--rev", "HEAD", "missing.json")
     assert r.returncode == 2 and "missing.json" in r.stderr
+
+
+def test_secret_scan_a_bracketed_ipv6_url_scans_without_error():
+    assert _hits("r.md", "served at http://[::1]:8080/ and https://h/p?token=FAKEfakeFAKEfake1\n") == [("line 1", "url-param")]
+    assert _hits("r.md", "served at http://[::1]:8080/\n") == []
+
+
+def test_secret_scan_cli_exits_2_when_the_scan_itself_crashes(tmp_path, monkeypatch, capsys):
+    import types
+    (tmp_path / "r.md").write_text("fine\n")
+
+    def boom(name, text):
+        raise RuntimeError("internal")
+    monkeypatch.setattr(grade, "scan_secrets", boom)
+    rc = grade.cmd_secret_scan(tmp_path, types.SimpleNamespace(paths=["r.md"], rev=None))
+    err = capsys.readouterr()
+    assert rc == 2 and "r.md" in err.err and err.out == ""
+
+
+def test_secret_scan_malformed_json_still_checks_credential_keys():
+    assert _hits("tests/fixtures/a.json", '{"api_key": "sk_live_FAKEFAKEFAKEFAKE",}\n') == [("line 1", "json-key")]
+    assert _hits("f.jsonl", '{"ok": 1}\n{"auth": {"Authorization": "Bearer fake12"},\n') == [("line 2", "json-key")]
+    assert _hits("tests/fixtures/m.json", '{"key": "Am",}\n') == []
+    assert _hits("f.json", '{"token": "REDACTED",}\n') == []
+    # Only a file expected to be JSON gets the key rule.
+    assert _hits("r.md", '{"api_key": "sk_live_FAKEFAKEFAKEFAKE"}\n') == []
+
+
+def test_secret_scan_a_credential_in_an_object_key_never_reaches_the_hit_location(tmp_path):
+    fake = "FAKEtokenFAKEtoken123"
+    fx = {"https://api.example/x?token=" + fake: {"a": 1, "api_key": "FAKEchildvalue"}}
+    hits = grade.scan_secrets("tests/fixtures/replay.json", json.dumps(fx))
+    assert hits and all(fake not in h["where"] for h in hits), hits
+    assert {h["rule"] for h in hits} == {"url-param", "json-key"}
+    (tmp_path / "replay.json").write_text(json.dumps(fx))
+    r = subprocess.run([sys.executable, str(GRADE), "secret-scan", "--project", str(tmp_path), "replay.json"],
+                       capture_output=True, text=True)
+    assert r.returncode == 1 and r.stdout, r
+    assert fake not in r.stdout + r.stderr
