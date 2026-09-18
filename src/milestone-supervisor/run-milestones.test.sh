@@ -2205,7 +2205,7 @@ sb_do irepo-0000000a "echo 'app v2' > app.txt" "milestone 7 work"; sb_report ire
 run_int irepo-0000000a
 assert_eq "$IRC" 0 "integrate pushes ($(tail -n 3 "$T/int.out" | tr '\n' ' '))"
 assert_not_grep 'tracked changes|tree changed' "$T/int.out" "the append did not trip the clean-tree checks"
-assert_eq "$(g show --name-only --format= HEAD | tr '\n' ' ')" ".milestones/STATUS.md .milestones/acceptance/7.json .milestones/events.jsonl .milestones/gate-steps.jsonl " "the STATUS commit holds only STATUS.md, the acceptance record and the two ledgers"
+assert_eq "$(g show --name-only --format= HEAD | tr '\n' ' ')" ".milestones/STATUS.md .milestones/acceptance/7.json .milestones/events.jsonl .milestones/gate-steps.jsonl " "the STATUS commit holds only STATUS.md, the acceptance record and the two ledgers (no launch in chain.log, so no grade record)"
 g show HEAD:.milestones/events.jsonl > "$T/evc" 2>/dev/null || : > "$T/evc"
 assert_grep '"stage": "gate-probe"' "$T/evc" "the line the step appended is committed"
 assert_grep '"type": "integrate".*"result": "pass"' "$T/evc" "with the integrate pass event"
@@ -3299,3 +3299,23 @@ sb_do irepo-0000000a "echo 'app v2' > app.txt" "milestone 7 work"; sb_report ire
 run_int irepo-0000000a
 assert_eq "$IRC" 0 "a gate with an ordinary GATE_ENV delivers ($(tail -n 2 "$T/int.out" | tr '\n' ' '))"
 assert_eq "$(jq -r '.env' "$IR/$(bundle_of "$ICHAIN")/evidence.json")" "3f2a9c1b77e0" "an ordinary GATE_ENV value is still recorded as it is"
+
+# ================================================================ item 9 the grade record is written at delivery
+scenario "delivery: integrate writes the milestone's grade record into its STATUS commit, and a grading failure never costs the delivery"
+mk_irepo; istatus irepo-0000000a:7
+mkdir -p "$(dirname "$ICHAIN")"
+echo "=== launch milestone 7 as milestone-irepo-7-20260918T000000: $(date -Is -d '-2 hours') ===" >> "$ICHAIN"
+sb_do irepo-0000000a "echo 'app v2' > app.txt" "milestone 7 work"; sb_report irepo-0000000a 7
+run_int irepo-0000000a
+assert_eq "$IRC" 0 "integrate delivers ($(tail -n 2 "$T/int.out" | tr '\n' ' '))"
+assert_grep '\.milestones/grades\.jsonl' <(g show --name-only --format= HEAD) "  the STATUS commit carries grades.jsonl"
+assert_eq "$(g show HEAD:.milestones/grades.jsonl | jq -r 'select(.change_id == "milestone:7") | [.recorded_via, .integrate_attempts, .integrate_failures, (.accepted_at != null), (.elapsed_minutes > 0)] | map(tostring) | join(" ")')" \
+  "integrate 1 0 true true" "  the record is marked integrate, and the delivering attempt is not counted a failure"
+assert_eq "$(remote_head)" "$(g rev-parse HEAD)" "  and it is the commit that was pushed"
+mk_irepo; istatus irepo-0000000a:7
+sb_do irepo-0000000a "echo 'app v2' > app.txt" "milestone 7 work"; sb_report irepo-0000000a 7
+mkdir -p "$IR/.milestones/grades.jsonl"   # a directory where the ledger should be: grade.py record fails
+run_int irepo-0000000a
+assert_eq "$IRC" 0 "when grade.py cannot write the record, the delivery still goes out"
+assert_grep "could not write milestone 7's grade record" "$ICHAIN" "  chain.log says so"
+assert_eq "$(remote_head)" "$(g rev-parse HEAD)" "  pushed"

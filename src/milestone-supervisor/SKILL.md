@@ -193,13 +193,7 @@ Always through `uv run`: the answer comes from duckdb, and a bare `python3` answ
 
 The driver records the same answer on the attempt as a `retry` event and refuses nothing, so a gate spent against a `decline` shows in the report as advice ignored. `run-milestones.sh spend N` shows the attempt budgets as `budget_guard` counts them, with the failed gates split into environment and code failures. A comparison verdict never grounds a budget extension: `approve --as supervisor` refuses a budget entry whose only support is its comparison field.
 
-After the push, record the grade:
-
-```
-python3 ~/.claude/skills/milestone-supervisor/grade.py record N
-```
-
-When the owner is next present, ask for their minutes and anything the milestone missed, and amend the same line with `--owner-minutes`, `--missed` and `--regression`.
+`integrate` writes the milestone's grade record into its STATUS commit. When `chain.log` says it could not, run `python3 ~/.claude/skills/milestone-supervisor/grade.py record N` yourself. When the owner is next present, ask for their minutes and anything the milestone missed, and amend the same line with `--owner-minutes`, `--missed` and `--regression`.
 
 Done when `chain.log` holds the `delivery milestone=N` line and the push, the milestone's STATUS row shows the merged commit, `run-milestones.sh audit` reads `verified` for it, and `grades.jsonl` has its line.
 

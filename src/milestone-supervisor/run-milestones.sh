@@ -2919,7 +2919,14 @@ do_integrate() {
   # gate-steps.jsonl is named here as well as allowlisted: this commit names its paths explicitly,
   # so a file left out of the list is never committed, and the gate's own step rows -- written by
   # the integrate that is committing -- would not survive the run that produced them.
-  for p in .milestones/events.jsonl "$GATE_STEPS_LEDGER" ".milestones/acceptance/$n.json"; do
+  # The grade record, written here so it rides this commit: grading was a step the supervisor had
+  # to remember, and after milestone 10 it was not. A failure costs the record, never the delivery.
+  if python3 "$(dirname "$SELF")/grade.py" record "$n" --project "$REPO" --accepted "$(date -Is)" --via integrate >> "$CHAIN" 2>&1; then
+    log "  grade record for milestone $n written to .milestones/grades.jsonl"
+  else
+    log "  grade.py could not write milestone $n's grade record (see above); the delivery goes on without it"
+  fi
+  for p in .milestones/events.jsonl "$GATE_STEPS_LEDGER" .milestones/grades.jsonl ".milestones/acceptance/$n.json"; do
     [[ -f "$REPO/$p" ]] && ! git check-ignore -q -- "$p" && paths+=("$p")
   done
   git add -- "${paths[@]}" || { kept "refused: could not stage ${paths[*]}"; exit 2; }

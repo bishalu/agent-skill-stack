@@ -1311,3 +1311,44 @@ def test_sanitise_facts_refuses_a_credential_named_key_and_a_secret_value():
     assert "NPM_TOKEN=refused: secret-shaped" in lines
     assert "lock=refused: secret-shaped" in lines
     assert not any(l.startswith("bad") for l in lines)
+
+
+# ---------------------------------------------------------------- item 9: records written at delivery, and backfilled
+
+
+def test_record_via_integrate_counts_the_delivering_attempt_as_delivered(tmp_path):
+    """integrate writes the record before its push, in the STATUS commit, so the chain holds no
+    pushed line yet for the attempt that is delivering. That attempt is not a failed one."""
+    chain = CHAIN_M7.rsplit("integrate milestone 7: pushed", 1)[0]
+    root = make_project(tmp_path, chain)
+    runs = m7_runs(tmp_path)
+    assert run(["record", "7", "--project", str(root), "--runs-dir", str(runs),
+                "--accepted", "2026-09-14T11:21:00-05:00", "--via", "integrate"]) == 0
+    [rec] = read_jsonl(root / ".milestones" / "grades.jsonl")
+    assert rec["recorded_via"] == "integrate"
+    assert rec["integrate_attempts"] == 1 and rec["integrate_failures"] == 0
+    assert rec["accepted_at"] == "2026-09-14T11:21:00-05:00"
+
+
+def test_backfill_grades_writes_only_the_missing_pushed_milestones_and_marks_them(tmp_path):
+    chain = CHAIN_M7 + CHAIN_M7.replace(" 7 ", " 8 ").replace("milestone=7", "milestone=8") \
+        .replace("-7-", "-8-").replace("milestone 7", "milestone 8")
+    root = make_project(tmp_path, chain)
+    runs = m7_runs(tmp_path)
+    assert run(["record", "7", "--project", str(root), "--runs-dir", str(runs)]) == 0
+    before = (root / ".milestones" / "grades.jsonl").read_text()
+    # a dry run writes nothing and says what it would write
+    assert run(["backfill-grades", "--project", str(root), "--runs-dir", str(runs), "--dry-run"]) == 0
+    assert (root / ".milestones" / "grades.jsonl").read_text() == before
+    assert run(["backfill-grades", "--project", str(root), "--runs-dir", str(runs)]) == 0
+    recs = {r["change_id"]: r for r in read_jsonl(root / ".milestones" / "grades.jsonl")}
+    assert set(recs) == {"milestone:7", "milestone:8"}
+    assert recs["milestone:7"].get("recorded_via") in (None, "supervisor")   # untouched
+    assert recs["milestone:8"]["recorded_via"] == "backfill"
+    assert recs["milestone:8"]["accepted_at"] is not None
+    # a field compute_record cannot derive stays null rather than invented
+    assert recs["milestone:8"]["units"] is None
+    # running it again writes nothing new
+    again = (root / ".milestones" / "grades.jsonl").read_text()
+    assert run(["backfill-grades", "--project", str(root), "--runs-dir", str(runs)]) == 0
+    assert (root / ".milestones" / "grades.jsonl").read_text() == again

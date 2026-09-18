@@ -17,7 +17,11 @@ Subcommands
 -----------
 record N [--started ISO] [--accepted ISO] [--runs-dir DIR] [--merge REF | --range A..B] [--units N]
 record --change ID --started ISO --accepted ISO [--range A..B | --merge REF] [--units N]
-    Write (or replace) the change's line in .milestones/grades.jsonl.
+    Write (or replace) the change's line in .milestones/grades.jsonl. integrate runs
+    `record N --via integrate` itself before its push; --via names the writer on the line.
+backfill-grades [--runs-dir DIR] [--dry-run]
+    A record, marked recorded_via=backfill, for every milestone chain.log shows pushed and
+    grades.jsonl lacks. Computed as `record N` would; what cannot be derived stays null.
     Owner amendments, on the existing line without recomputing automatic fields:
         --owner-minutes specify=10,intervene=5,review=15,repair=0
         --missed "[stage: ]text"        repeatable, appends
@@ -103,6 +107,9 @@ owner_entered        false until an owner amendment
 owner_minutes_specify, owner_minutes_intervene, owner_minutes_review, owner_minutes_repair
 missed_at_completion, regressions_later   null, or [{"text", "stage"|null, "at"}]
 recorded_at          when automatic fields were last computed
+recorded_via         "integrate" (written by the delivery, in its STATUS commit) | "backfill"
+                     (backfill-grades, after the fact, from what was on disk) | "supervisor"
+                     (a direct `record`). Absent on lines written before the field existed.
 
 events.jsonl line (append only; aligned with the seeded ledger)
 ---------------------------------------------------------------
@@ -963,7 +970,11 @@ def compute_record(root: Path, args) -> dict:
         else:
             path = "single"
         verdicts = [g for g in chain.gates.get(n, []) if not g["integrate"]]
-        integ = chain.integrates.get(n, [])
+        integ = list(chain.integrates.get(n, []))
+        # integrate writes this record before its push, inside the STATUS commit, so the attempt
+        # that is delivering has no pushed line yet. It is the delivered attempt, not a failed one.
+        if getattr(args, "via", None) == "integrate" and integ and not integ[-1]["pushed"]:
+            integ[-1] = dict(integ[-1], pushed=True)
         known = bool(chain.times.get(n))
         gates = {"gate_attempts": len(verdicts) if known else None,
                  "gate_failures": sum(1 for g in verdicts if g["result"] == "FAIL") if known else None,
@@ -995,7 +1006,44 @@ def compute_record(root: Path, args) -> dict:
     rec["integrate_where"] = integrate_where
     rec.update(owner_defaults())
     rec["recorded_at"] = now_iso()
+    rec["recorded_via"] = getattr(args, "via", None) or "supervisor"
     return rec
+
+
+def cmd_backfill_grades(root: Path, args) -> int:
+    """A grade record for every milestone chain.log shows pushed and grades.jsonl lacks.
+
+    Computed by compute_record from what is already on disk (chain.log, the run records, git),
+    exactly as `record N` would, and marked recorded_via=backfill. A field that cannot be derived
+    stays null. A milestone that already has a record is left as it is, so a re-run adds nothing.
+    """
+    gpath = milestones_dir(root) / "grades.jsonl"
+    records = read_ledger(gpath, "grades")
+    have = {r.get("change_id") for r in records}
+    chain = read_chain(root)
+    wrote = 0
+    for n in sorted(chain.pushes, key=lambda x: (len(x), x)):
+        cid = "milestone:%s" % n
+        if cid in have:
+            continue
+        ns = argparse.Namespace(change=None, milestone=n, started=None, accepted=None,
+                                runs_dir=args.runs_dir, merge=None, range=None, units=None, via="backfill")
+        try:
+            rec = compute_record(root, ns)
+        except UsageError as exc:
+            print("backfill-grades: %s skipped: %s" % (cid, exc))
+            continue
+        nulls = sorted(k for k, v in rec.items() if v is None and k not in owner_defaults())
+        print("backfill-grades: %s %s (accepted %s, elapsed %s min; null: %s)" % (
+            cid, "would write" if args.dry_run else "written", rec.get("accepted_at"),
+            rec.get("elapsed_minutes"), ", ".join(nulls) or "none"))
+        records.append(rec)
+        wrote += 1
+    if wrote and not args.dry_run:
+        write_grades(gpath, records)
+    print("backfill-grades: %d record(s) %s" % (wrote, "to write (dry run, nothing written)" if args.dry_run
+                                                   else "written to %s" % gpath))
+    return 0
 
 
 def split_stage(text: str) -> dict:
@@ -3564,6 +3612,17 @@ def parser() -> argparse.ArgumentParser:
     r.add_argument("--missed", action="append", help="'[stage: ]text', repeatable, appends")
     r.add_argument("--regression", action="append", help="'[stage: ]text', repeatable, appends")
     r.add_argument("--refresh", action="store_true", help="recompute automatic fields, keep owner fields")
+    r.add_argument("--via", choices=("supervisor", "integrate", "backfill"), default="supervisor",
+                   help="who is writing the record (default supervisor); integrate writes it before its push, "
+                        "so its own in-flight attempt counts as the delivered one")
+
+    bg = sub.add_parser(
+        "backfill-grades", parents=[common],
+        help="a grade record for every pushed milestone that has none, from what is on disk",
+        epilog="examples:\n  grade.py backfill-grades --dry-run\n  grade.py backfill-grades --project ~/projects/app",
+        formatter_class=argparse.RawDescriptionHelpFormatter)
+    bg.add_argument("--runs-dir", help="agent-sandbox runs dir (default $AGENT_SANDBOX_HOME/runs or ~/agent-sandbox/runs)")
+    bg.add_argument("--dry-run", action="store_true", help="print what would be written; write nothing")
 
     e = sub.add_parser("event", parents=[common], help="append a typed event",
                        epilog="examples:\n  grade.py event finding --change milestone:10 stage=code-review "
@@ -3661,6 +3720,8 @@ def main(argv: list[str] | None = None) -> int:
             return cmd_plan_review(root, args)
         if args.cmd == "compare":
             return cmd_compare(root, args)
+        if args.cmd == "backfill-grades":
+            return cmd_backfill_grades(root, args)
         if args.cmd == "sanitise":
             return cmd_sanitise(args)
         return cmd_report(root, args)
