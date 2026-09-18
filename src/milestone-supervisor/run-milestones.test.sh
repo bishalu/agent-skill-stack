@@ -2386,6 +2386,10 @@ assert_grep 'ce-work mode:return-to-caller' "$NR_/.milestones/standing-rules.md"
 assert_grep 'nobody to ask' "$NR_/.milestones/standing-rules.md" "standing rules say there is nobody to ask"
 assert_grep 'Owner actions needed' "$NR_/.milestones/standing-rules.md" "standing rules carry the report contract"
 assert_grep '[Ii]nline' "$NR_/.milestones/standing-rules.md" "standing rules carry the inline-work rule"
+assert_grep 'ce-code-review apply:local plan:' "$NR_/.milestones/standing-rules.md" "standing rules name the valid review invocation"
+if grep -Eq 'ce-code-review mode:agent|mode:agent apply:local' "$NR_/.milestones/standing-rules.md"; then fail "standing rules pair mode:agent with apply:local"; else pass "standing rules never pair mode:agent with apply:local"; fi
+assert_grep 'correctness, security and adversarial on your own model' "$NR_/.milestones/standing-rules.md" "standing rules put the three strong lenses on the agent's model"
+assert_grep 'Implement inline: do each implementation unit' "$NR_/.milestones/standing-rules.md" "the inline rule names implementation only"
 set +e; (cd "$NR_" && "$DRIVER" config 1) > "$T/init.cfg" 2>&1; rc=$?; set -e
 assert_eq "$rc" 0 "config 1 exits 0 after init"
 assert_grep '^MODEL=opus$' "$T/init.cfg" "config 1 prints MODEL=opus from the template"

@@ -4,3 +4,6 @@
 # docs/ is owned by something else.
 packs:
   - source: compound-packs/milestones
+# cross_model_model is left unset on purpose. ce-code-review checks a pinned model against the
+# peer route it resolves, and a model from another family stops the cross-model pass. A Claude
+# peer defaults to Opus, which is within the supervisor's Opus ceiling.
