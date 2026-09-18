@@ -883,3 +883,189 @@ def test_lines_written_before_seq_existed_still_parse_and_order(tmp_path):
     ordered = grade.ledger_order(grade.read_ledger(p, "events"))
     assert ordered[0]["stage"] == "earlier" and ordered[-1]["stage"] == "new"
     assert grade.build_report(root, last=5)["window"]["changes"] == ["milestone:7"]
+
+
+# ---------------------------------------------------------------- U3: the capture fixes
+
+
+def events_of(root: Path) -> list[dict]:
+    return read_jsonl(root / ".milestones" / "events.jsonl")
+
+
+def test_failure_class_source_is_named_on_every_failure_path(tmp_path):
+    """R11/R12. Every integrate failure says where its class came from, including the case that is
+    simply absent on four of the live ledger's failures: absent reads as the named third state."""
+    import types
+
+    root = make_project(tmp_path, "")
+    assert ev(root, "integrate", "--change", "milestone:11", "where=host-integrate", "result=fail",
+              "failure_class=parity", "at=2026-09-17T10:00:00-05:00") == 0
+    assert ev(root, "integrate", "--change", "milestone:11", "where=host-integrate", "result=fail",
+              "failed_step=engine", "at=2026-09-17T10:01:00-05:00") == 0
+    assert [e["failure_class_source"] for e in events_of(root)] == ["given", "rule"]
+    # The third case: neither given nor derivable. It is named, not absent.
+    third = grade.build_event(types.SimpleNamespace(type="integrate", change="milestone:11", json=None,
+                                                    fields=["where=host-integrate", "result=fail"]))
+    assert third["failure_class_source"] == "unclassified"
+    assert set(grade.FAILURE_CLASS_SOURCES) == {"given", "rule", "unclassified"}
+    # A line written before the field existed (the four live ones) reads as the same third state.
+    assert grade.failure_class_source({"type": "integrate", "result": "fail", "failure_class": "report"}) == "unclassified"
+    assert grade.failure_class_source({"type": "integrate", "result": "fail", "failure_class": "report",
+                                       "failure_class_source": "given"}) == "given"
+    # R12: naming the third state moves no existing counter. The failure-class counter is unmoved,
+    # and a failure with no class and nothing to derive one from is still refused, as before.
+    assert grade.build_report(root, last=20)["integration"]["failure_classes"] == {"parity": 1, "code": 1}
+    assert ev(root, "integrate", "--change", "milestone:11", "where=host-integrate", "result=fail",
+              "at=2026-09-17T10:02:00-05:00") == 2
+    assert len(events_of(root)) == 2
+
+
+def test_a_finding_cites_the_learning_it_reused_which_is_not_evidence_it_worked(tmp_path):
+    """R8/R8a. A learning reference records reuse. Reuse is never effectiveness."""
+    root = make_project(tmp_path, "")
+    assert ev(root, "finding", "--change", "milestone:12", "stage=code-review", "title=Race in the lock",
+              "confirmation=reviewer", "learning=docs/solutions/locking.md",
+              "learning_recurrence=gate FAIL milestone 9 at rec") == 0
+    # Where no recurrence opportunity is identifiable it stays unknown.
+    assert ev(root, "finding", "--change", "milestone:12", "stage=code-review", "title=Second",
+              "confirmation=reviewer", "learning=docs/solutions/locking.md",
+              "learning_recurrence=unknown") == 0
+    first, second = events_of(root)
+    assert first["learning"] == "docs/solutions/locking.md"
+    assert first["learning_recurrence"] == "gate FAIL milestone 9 at rec"
+    assert second["learning_recurrence"] == "unknown"
+    # The reference is a typed field of the schema, not an unknown key that happens to survive.
+    assert grade.EVENT_SPECS["finding"]["optional"]["learning"] == "str"
+    assert grade.EVENT_SPECS["finding"]["optional"]["learning_recurrence"] == "str"
+    # Nothing in the schema turns a reuse into a claim that the learning worked.
+    assert grade.LEARNING_REUSE_NOTE in grade.__doc__
+    assert "reuse" in grade.LEARNING_REUSE_NOTE and "never that it worked" in grade.LEARNING_REUSE_NOTE
+    assert "learning_worked" not in grade.EVENT_SPECS["finding"]["optional"]
+    # R12: the per-stage statistics read (change_id, title, raised_stage or stage, confirmation).
+    # A learning reference is none of those, so the stage rows are unmoved.
+    stages = grade.build_report(root, last=20)["stages"]
+    assert stages["code-review"]["findings"] == 2 and stages["code-review"]["caught"] == 0
+
+
+def test_a_finding_carries_the_stage_that_raised_it_and_is_valid_without_one(tmp_path):
+    """R8/fix 6. Containment is computed from stage against raised_stage, so the capture has to
+    exist before any analysis can. The analysis waits; the capture does not."""
+    root = make_project(tmp_path, "")
+    assert ev(root, "finding", "--change", "milestone:12", "stage=integrate", "title=Bad merge",
+              "confirmation=executable", "raised_stage=code-review") == 0
+    assert ev(root, "finding", "--change", "milestone:12", "stage=integrate", "title=No raiser",
+              "confirmation=executable") == 0
+    assert ev(root, "finding", "--change", "milestone:12", "stage=integrate", "title=Nonsense",
+              "confirmation=executable", "raised_stage=not-a-stage") == 2
+    assert grade.EVENT_SPECS["finding"]["optional"]["raised_stage"] == ("enum", grade.STAGES)
+    raised, plain = events_of(root)
+    assert raised["raised_stage"] == "code-review"
+    assert "raised_stage" not in plain
+
+
+def test_a_findings_causes_are_a_list_that_may_be_empty_or_unknown(tmp_path):
+    """R8. Causes are a list, may be empty, may hold unknown, and each entry is suspected or
+    confirmed. A finding is never forced to a single cause."""
+    root = make_project(tmp_path, "")
+    assert ev(root, "finding", "--change", "milestone:12", "stage=gate", "title=Flaky step",
+              "confirmation=executable",
+              'causes=[{"cause": "clock skew in the image", "status": "suspected"}, '
+              '{"cause": "unknown", "status": "confirmed"}]') == 0
+    assert ev(root, "finding", "--change", "milestone:12", "stage=gate", "title=No cause yet",
+              "confirmation=executable", "causes=[]") == 0
+    # Every entry says suspected or confirmed; a bare string or a missing status is refused.
+    assert ev(root, "finding", "--change", "milestone:12", "stage=gate", "title=x",
+              "confirmation=executable", 'causes=[{"cause": "a"}]') == 2
+    assert ev(root, "finding", "--change", "milestone:12", "stage=gate", "title=x",
+              "confirmation=executable", 'causes=[{"cause": "a", "status": "likely"}]') == 2
+    assert ev(root, "finding", "--change", "milestone:12", "stage=gate", "title=x",
+              "confirmation=executable", 'causes=["a"]') == 2
+    many, empty = events_of(root)
+    assert many["causes"] == [{"cause": "clock skew in the image", "status": "suspected"},
+                              {"cause": "unknown", "status": "confirmed"}]
+    assert empty["causes"] == []
+    # The classification fields exist but are left unset at capture rather than guessed.
+    for k in ("valid", "uniqueness", "actionable", "consequential"):
+        assert k in grade.EVENT_SPECS["finding"]["optional"]
+        assert k not in many and k not in empty
+    assert ev(root, "finding", "--change", "milestone:12", "stage=gate", "title=Flaky step",
+              "confirmation=reviewer", "valid=true", "uniqueness=duplicate", "actionable=false",
+              "consequential=true") == 0
+    classified = events_of(root)[-1]
+    assert (classified["valid"], classified["uniqueness"]) == (True, "duplicate")
+    assert (classified["actionable"], classified["consequential"]) == (False, True)
+
+
+def test_a_finding_records_expectation_observation_trigger_and_consequence(tmp_path):
+    """R8. What was expected, what was seen, what triggered it and what it cost."""
+    root = make_project(tmp_path, "")
+    assert ev(root, "finding", "--change", "milestone:12", "stage=gate", "title=Upload drops rows",
+              "confirmation=executable", "expectation=a twelve-row CSV lands twelve rows",
+              "observed=eleven rows landed", "trigger=a trailing newline in the upload",
+              "consequence=the library screen under-counts") == 0
+    for k in ("expectation", "observed", "trigger", "consequence"):
+        assert grade.EVENT_SPECS["finding"]["optional"][k] == "str", k
+    [e] = events_of(root)
+    assert e["expectation"] == "a twelve-row CSV lands twelve rows"
+    assert e["observed"] == "eleven rows landed"
+    assert e["trigger"] == "a trailing newline in the upload"
+    assert e["consequence"] == "the library screen under-counts"
+
+
+def test_acceptance_status_deviation_and_no_longer_applicable_are_additive(tmp_path):
+    """R7. The richer status vocabulary rides beside the verdict enum, which does not move (R12),
+    and an earlier acceptance is marked no-longer-applicable rather than rewritten or deleted."""
+    root = make_project(tmp_path, "")
+    assert ev(root, "acceptance", "--change", "milestone:12", "criterion=12.c1", "verdict=evidence",
+              "evidence_kind=bundle-step", "bundle=logs/milestones/evidence/b", "step=rec",
+              "test_ids=tests/test_a.py::test_one", "status=verified", "spec_blob=" + "a" * 40,
+              "tree=" + "b" * 40, "at=2026-09-17T10:00:00-05:00") == 0
+    before = (root / ".milestones" / "events.jsonl").read_text()
+    assert ev(root, "acceptance", "--change", "milestone:12", "criterion=12.c1", "verdict=unmet",
+              "status=contradicted", "applicability=no-longer-applicable", "supersedes_seq=1",
+              "applicability_reason=the rec step it rested on was replaced",
+              "at=2026-09-17T11:00:00-05:00") == 0
+    after = (root / ".milestones" / "events.jsonl").read_text()
+    assert after.startswith(before), "the earlier acceptance row is preserved byte for byte"
+    old, new = events_of(root)
+    assert old["status"] == "verified" and old["spec_blob"] == "a" * 40
+    assert new["applicability"] == "no-longer-applicable" and new["supersedes_seq"] == old["seq"]
+    assert new["applicability_reason"] == "the rec step it rested on was replaced"
+    # The six-value status vocabulary, and a deviation with its rationale and approving approval.
+    for s in ("unaddressed", "partial", "implemented-unverified", "verified", "contradicted", "waived"):
+        assert ev(root, "acceptance", "--change", "milestone:12", "criterion=12.c2", "verdict=unmet",
+                  "status=" + s) == 0
+    assert ev(root, "acceptance", "--change", "milestone:12", "criterion=12.c2", "verdict=unmet",
+              "status=nearly") == 2
+    assert ev(root, "acceptance", "--change", "milestone:12", "criterion=12.c2", "verdict=waived",
+              "evidence_kind=owner-approval", "approval=.milestones/approvals/12.md#2",
+              "deviation=the dock shows no reset time", "deviation_rationale=the clock source is out of scope",
+              "deviation_approval=.milestones/approvals/12.md#2") == 0
+    # R12: the verdict enum every existing count reads is untouched, and the new status is not it.
+    assert grade.EVENT_SPECS["acceptance"]["required"]["verdict"] == ("enum", ("evidence", "waived", "unmet"))
+    assert ev(root, "acceptance", "--change", "milestone:12", "criterion=12.c2", "verdict=partial") == 2
+
+
+def test_rerunning_record_rebuilds_the_summary_and_leaves_the_ledger_untouched(tmp_path):
+    """R7a. grades.jsonl is a derived current summary rebuilt from the ledgers, not a versioned
+    history: re-grading replaces the milestone's line and erases no acceptance, finding or budget."""
+    root = make_project(tmp_path, CHAIN_M7)
+    runs = m7_runs(tmp_path)
+    assert ev(root, "acceptance", "--change", "milestone:7", "criterion=7.c1", "verdict=evidence",
+              "evidence_kind=bundle-step", "bundle=logs/milestones/evidence/b", "step=rec",
+              "test_ids=tests/test_a.py::test_one") == 0
+    assert ev(root, "finding", "--change", "milestone:7", "stage=code-review", "title=Race",
+              "confirmation=reviewer") == 0
+    assert ev(root, "budget", "--change", "milestone:7", "budget=failed_gates", "limit=3", "count=3",
+              "action=exhausted") == 0
+    before = (root / ".milestones" / "events.jsonl").read_text()
+    assert run(["record", "7", "--project", str(root), "--runs-dir", str(runs), "--no-mlflow"]) == 0
+    [first] = read_jsonl(root / ".milestones" / "grades.jsonl")
+    assert run(["record", "7", "--project", str(root), "--runs-dir", str(runs), "--no-mlflow"]) == 0
+    grades = read_jsonl(root / ".milestones" / "grades.jsonl")
+    assert len(grades) == 1, "the milestone's line is replaced, never appended beside itself"
+    assert grades[0]["change_id"] == first["change_id"]
+    assert (root / ".milestones" / "events.jsonl").read_text() == before, \
+        "the append-only ledger is what preserves the history, so rewriting the summary is safe"
+    assert grade.GRADES_IS_DERIVED in grade.__doc__
+    assert grade.GRADES_IS_DERIVED in (grade.write_grades.__doc__ or "")

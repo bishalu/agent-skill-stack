@@ -413,6 +413,12 @@ reset; config_with 'GATE="echo gate"'
 set +e; (cd "$PROJ" && FAKE_ENTER_RC=1 "$DRIVER" --inside 6 --sandbox proj-1a2b3c4d --unit u --gate) > /dev/null 2>&1; rc=$?; set -e
 [[ "$rc" != 0 ]] && pass "unit exits non-zero ($rc)" || fail "failed gate exited 0"
 assert_grep "^gate FAIL exit=1 milestone=6 sha=[0-9a-f]{12} $EVLINE dirty=no where=sandbox setup=none " "$CHAIN" "FAIL evidence line"
+# R10: the sandbox post-turn gate is the one route no integrate event records, so it is the one
+# route that writes the gate FAIL finding budget_state counts. The integrate routes are below.
+PEVJ="$PROJ/.milestones/events.jsonl"
+assert_eq "$(jq -c 'select(.type == "finding" and .stage == "gate")' "$PEVJ" 2>/dev/null | wc -l)" 1 "the sandbox route records the failure once, as a gate FAIL finding"
+assert_eq "$(jq -c 'select(.type == "finding" and .stage == "gate")' "$PEVJ" 2>/dev/null | jq -r '[.raised_stage, .confirmation, (.title | startswith("gate FAIL"))] | map(tostring) | join(" ")')" "gate executable true" "  naming the stage that raised it"
+assert_eq "$(jq -c 'select(.type == "integrate")' "$PEVJ" 2>/dev/null | wc -l)" 0 "  and no integrate event records the same failure"
 reset; config_with 'GATE_SETUP="exit 4"' 'GATE="echo gate"'
 gate_inside
 assert_eq "$GRC" 1 "a setup failure fails the unit"
@@ -1810,10 +1816,18 @@ assert_eq "$DRC" 2 "an unknown criterion id is refused"
 idrv accept 7 --criterion 7.c2 --context "evaluator:met; the report file exists"
 assert_eq "$DRC" 0 "evaluator context is recorded ($(tail -n 1 "$T/drv.out"))"
 assert_eq "$(acc '.criteria[1] | [(.evidence | tostring), .context[0].source, .context[0].text] | join("|")')" "null|evaluator|met; the report file exists" "context appended, evidence still null"
+aev() { jq -c 'select(.type == "acceptance")' "$EVJ" 2>/dev/null | tail -n "${1:-1}" | head -n 1; }   # the acceptance events the accept verb wrote
+assert_eq "$(aev | jq -r '[.criterion, .verdict, (.status // "-"), .evaluator] | join(" ")')" "7.c2 unmet - met; the report file exists" "evaluator context alone appends an acceptance event with verdict unmet and no status guessed"
 idrv accept 7 --criterion 7.c1 --evidence "bundle:$REL#rec:$TID,tests/test_app.py::test_report"
 assert_eq "$DRC" 0 "a sealed integrate bundle with a passed step and logged test ids is accepted ($(tail -n 1 "$T/drv.out"))"
 assert_eq "$(acc '.criteria[0].evidence | [.kind, .bundle, .step, (.tests | join(","))] | join(" ")')" "bundle $REL rec $TID,tests/test_app.py::test_report" "the evidence names bundle, step and tests"
 assert_eq "$(acc '.criteria[0].evidence | [.tree, .definition_hash] | join(" ")')" "$(jq -r '[.tree, .definition_hash] | join(" ")' "$B/evidence.json")" "the evidence carries the bundle's tree and definition hash"
+# R7: the verb that performs the binding records it as an event, and the event's criterion is the
+# acceptance record's. Nothing reads this event for a decision; it is the record of who bound what.
+assert_eq "$(aev | jq -r '[.criterion, .verdict, .evidence_kind, .status, .step, (.test_ids | join(",")), .bundle] | join(" ")')" "7.c1 evidence bundle-step verified rec $TID,tests/test_app.py::test_report $REL" "accept appends an acceptance event naming the criterion, its evidence and its status"
+assert_eq "$(aev | jq -r .criterion)" "$(acc '.criteria[0].id')" "  the event's criterion matches the acceptance record"
+assert_eq "$(aev | jq -r '[.tree, .seal, .spec_blob, .evaluator] | map(tostring) | join(" ")')" "$(acc '.criteria[0].evidence | [.tree, .seal] | join(" ")') $(jq -r .source.blob "$ACC") null" "  with the candidate revision, the seal and the spec version it was judged against, and no evaluator context"
+assert_eq "$(aev | jq -r '[.written_by, .where, (.gate_hash | length)] | map(tostring) | join(" ")')" "driver host-integrate 64" "  written by the driver channel, naming the gate the evidence was produced under"
 echo '{"more": 1}' >> "$IR/.milestones/mutations/7.jsonl"
 run_int irepo-0000000a
 assert_eq "$IRC" 2 "an evaluator context alone leaves 7.c2 unmet"
@@ -1856,6 +1870,7 @@ assert_grep "patched bundle .* does not match the seal the record holds" "$T/drv
 idrv accept 7 --criterion 7.c1 --evidence "mutation:$(sed -n 1p "$MREC" | jq -r .patched_seal)"
 assert_eq "$DRC" 0 "the caught record, named by its patched seal, is accepted ($(tail -n 1 "$T/drv.out"))"
 assert_eq "$(acc '.criteria[0].evidence | [.kind, .tree, .definition_hash] | join(" ")')" "mutation $(sed -n 1p "$MREC" | jq -r '[.tree, .definition_hash] | join(" ")')" "the evidence carries the record's tree and definition hash"
+assert_eq "$(jq -c 'select(.type == "acceptance")' "$EVJ" 2>/dev/null | tail -n 1 | jq -r '[.criterion, .verdict, .evidence_kind, .status, (.mutation | length > 0)] | map(tostring) | join(" ")')" "7.c1 evidence mutation verified true" "a caught mutation accepted for a criterion appends its acceptance event too"
 run_int irepo-0000000a
 assert_eq "$IRC" 0 "a caught mutation plus a waiver complete acceptance ($(tail -n 2 "$T/int.out" | tr '\n' ' '))"
 
@@ -2263,6 +2278,54 @@ idrv 5 --sandbox irepo-0000000b --continue "late, approved"
 assert_eq "$DRC" 0 "  one more attempt launches"
 idrv 5 --sandbox irepo-0000000b --continue "late again"
 assert_eq "$DRC" 2 "  the next refuses"
+
+scenario "R10: an integrate-route gate failure is recorded once, so four failures count as four, not eight"
+# Milestone 11's shape: four integrate-route gate failures. budget_state's failed_gates is a union of
+# "integrate result=fail with a failed_step" and "a finding stage=gate titled gate FAIL", so a finding
+# emitted beside the integrate event would count each failure twice.
+mk_irepo; istatus irepo-0000000a:7; iconfig 'GATE="false"' 'MAX_FAILED_GATES=4'
+sb_do irepo-0000000a "echo 'app v2' > app.txt" "milestone 7 work"; sb_report irepo-0000000a 7
+for i in 1 2 3 4; do run_int irepo-0000000a; assert_eq "$IRC" 1 "host-route gate failure $i exits 1"; done
+assert_eq "$(ev '.type == "integrate" and .result == "fail"' | wc -l)" 4 "four integrate fail events, each with a failed step"
+assert_eq "$(ev '.type == "finding" and .stage == "gate" and (.title | startswith("gate FAIL"))' | wc -l)" 0 "and no gate FAIL finding beside them: the integrate event already records the failure"
+assert_eq "$(grep -c '^gate FAIL exit=' "$ICHAIN")" 4 "chain.log records four too"
+run_int irepo-0000000a
+assert_eq "$IRC" 2 "the fifth attempt refuses"
+assert_grep 'budget failed_gates exhausted for milestone 7 \(4/4\)' "$T/int.out" "  failed_gates counts 4, not 8"
+
+scenario "budgets: an extra attempt allowed by a recorded supervisor approval says granted_by=supervisor; an old-format extra-attempt event is not duplicated"
+mk_irepo; istatus irepo-0000000a:7
+# GATE fails once, MAX_FAILED_GATES=1: the budget is spent by one real failure, and the approval below
+# is recorded before anything consumes it, so the next guarded verb takes the extra-attempt path.
+printf '%s\n' 'REPORT_DIR=docs/reports' 'GATE="false"' 'APPROVAL_MODE=supervisor' 'MAX_FAILED_GATES=1' > "$IR/.milestones/config"; approve_def "$IR"
+sb_do irepo-0000000a "echo 'app v2' > app.txt" "milestone 7 work"; sb_report irepo-0000000a 7
+run_int irepo-0000000a
+assert_eq "$IRC" 1 "the one allowed gate fails: failed_gates is spent"
+idrv approve 7 budget failed_gates --as supervisor
+assert_eq "$DRC" 0 "the supervisor records the budget approval itself ($(tail -n 1 "$T/drv.out"))"
+assert_grep '^- approved .* milestone=7 kind=budget .* budget=failed_gates confirm="-" by=supervisor reason="[^"]*"$' "$APPR" "  the entry is marked by=supervisor"
+idrv 7 --sandbox irepo-0000000a --continue "one more look"
+assert_eq "$DRC" 0 "the extra attempt that approval allows goes through"
+assert_eq "$(ev '.type == "budget" and .action == "extra-attempt"' | wc -l)" 1 "one extra-attempt event"
+assert_eq "$(ev '.type == "budget" and .action == "extra-attempt"' | tail -n 1 | jq -r '[.budget, .granted_by, (.approval | test(" by=supervisor$"))] | map(tostring) | join(" ")')" "failed_gates supervisor true" "  granted by the supervisor, as the approval entry says"
+# The reference format changed with this fix. A ledger holding the old form must not gain a duplicate.
+python3 - "$EVJ" <<'PY'
+import json, sys
+out = []
+for l in open(sys.argv[1]):
+    if not l.strip():
+        continue
+    e = json.loads(l)
+    if e.get("type") == "budget" and e.get("action") == "extra-attempt" and isinstance(e.get("approval"), str):
+        e["approval"] = e["approval"].split(" by=")[0]
+    out.append(json.dumps(e))
+open(sys.argv[1], "w").write("".join(x + "\n" for x in out))
+PY
+assert_eq "$(ev '.type == "budget" and .action == "extra-attempt"' | jq -r .approval | grep -c ' by=' || true)" 0 "the ledger now holds the old reference format"
+idrv 7 --sandbox irepo-0000000a --continue "and another look"
+assert_eq "$DRC" 0 "a second guarded verb runs under the same approval"
+assert_eq "$(ev '.type == "budget" and .action == "extra-attempt"' | wc -l)" 1 "  and the old-format event is not duplicated"
+
 
 # ================================================================ U8 init
 NR_="$T/newrepo"

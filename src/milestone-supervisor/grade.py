@@ -40,6 +40,15 @@ config.local (a key=value parse, never sourced), <runs-dir>/<sandbox>/run.json a
 included), <root>/.milestones/evaluation-N.md, mutations/N.jsonl, acceptance/N.json.
 runs-dir defaults to $AGENT_SANDBOX_HOME/runs, else ~/agent-sandbox/runs.
 
+grades.jsonl: what it is (R7a)
+------------------------------
+It is a derived current summary rebuilt from the ledgers, not a versioned history. `record` and
+`--refresh` recompute a change's fields and write_grades writes the whole file to a temp file and
+renames it, replacing that change's line in place. Re-grading a milestone therefore erases nothing:
+its acceptance, finding and budget events live in events.jsonl, which is append-only, and that is
+why rewriting this summary is safe. Owner fields (minutes, missed, regressions) are amended on the
+existing line and survive a --refresh; nothing else on the line is history.
+
 grades.jsonl line (one per change; null means unknown, never estimated)
 -----------------------------------------------------------------------
 change_id            "milestone:<N>" | "host:<id>"
@@ -92,6 +101,19 @@ finding        stage (one of STAGES), title, confirmation (executable|reviewer|o
                optional reviewer, severity, outcome, raised_stage, step, bundle, detail, minutes, tokens,
                and kind (conflict|reinterpretation|uncovered-appendix) on a spec-clarification
                finding only.
+               What it says happened (R8), each optional: expectation (what was violated),
+               observed, trigger (the conditions), consequence, and raised_stage (the stage that
+               raised it, against stage, the one that found it). causes is a list, may be empty,
+               may hold the cause "unknown", and every entry is {"cause", "status"} with status
+               suspected or confirmed: a finding is never forced to a single cause.
+               learning: the learning this finding came from (a path, e.g. docs/solutions/x.md).
+               a learning reference records reuse, never that it worked, and nothing may present
+               reuse as effectiveness. learning_recurrence names the earlier
+               occurrence this one recurs from where that is identifiable, so a later analysis can
+               ask whether the learning prevented a recurrence or moved its detection earlier, and
+               is the literal "unknown" where it is not.
+               valid, uniqueness (unique|duplicate), actionable and consequential are for a later
+               classification pass: left unset at capture rather than guessed.
                Findings with the same change_id and title are one issue: its raising stage
                is the earliest event's (or raised_stage), and it is executable only when
                some event says executable. Reviewer agreement never upgrades it.
@@ -100,7 +122,10 @@ integrate      where, result (pass|fail); failure_class (code|report|environment
                signal (setup-failed|missing-tool|screenshot|scan-refusal|merge-abort|
                regenerated) / sandbox_gate_passed_sha. A given failure_class is the
                supervisor's override. signal=regenerated carries `regenerated`, the paths
-               integrate rebuilt after a conflict.
+               integrate rebuilt after a conflict. failure_class_source is on every failure:
+               given (the supervisor's), rule (derived), or unclassified (no class and none
+               derivable). There is no absent state; a line written before the field existed
+               reads as unclassified (failure_class_source()).
 intervention   actor (supervisor|owner|agent), intervention_class (environment|context|
                reconciliation|spec), detail, minutes (required unless actor=owner).
 push           sha; optional first_failed_integrate, recovery_minutes, branch, remote.
@@ -109,6 +134,15 @@ acceptance     criterion, verdict (evidence|waived|unmet); evidence_kind (bundle
                mutation|owner-approval) unless unmet; bundle-step needs bundle, step,
                test_ids; mutation needs mutation; owner-approval needs approval.
                Optional criterion_text, evaluator (reviewer-grade context, never evidence).
+               R7, all optional and all beside the verdict, which does not move: status
+               (unaddressed|partial|implemented-unverified|verified|contradicted|waived),
+               spec_blob (the blob of the milestones file the criterion was judged against),
+               deviation with deviation_rationale and deviation_approval (the approvals entry that
+               allowed it), and applicability (applies|no-longer-applicable) with supersedes_seq
+               (the seq of the earlier acceptance line this one marks) and applicability_reason.
+               Nothing is ever deleted or rewritten: a row saying no-longer-applicable is a new
+               line about an earlier one, which is how a later reader learns the old row no longer
+               applies when the spec, the code or the checks it rested on moved.
 approval       item_kind (criterion-waiver|weakening|gate-config|gate-definition|budget),
                approval (the approvals entry); optional path, blob, hash, criterion,
                granted_by (owner|supervisor: who allowed it, under APPROVAL_MODE).
@@ -781,6 +815,12 @@ def append_ledger(root: Path, path: Path, records: list[dict], written_by: str) 
 
 
 def write_grades(path: Path, records: list[dict]) -> None:
+    """Write grades.jsonl whole, replacing it (R7a).
+
+    grades.jsonl is a derived current summary rebuilt from the ledgers, not a versioned history.
+    Re-grading a change replaces its line and erases nothing, because its acceptance, finding and
+    budget events stay in the append-only events.jsonl.
+    """
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".jsonl.tmp")
     tmp.write_text("".join(json.dumps(r) + "\n" for r in records))
@@ -990,6 +1030,40 @@ def cmd_record(root: Path, args) -> int:
 
 CONFIRMATIONS = ("executable", "reviewer", "owner")
 FAILURE_CLASSES = ("code", "report", "environment", "parity", "conflict")
+# Where a failed integrate's failure_class came from. There is no fourth, absent state: a line with
+# no failure_class_source at all was written before the field existed and reads as "unclassified"
+# (see failure_class_source), which is what the four such lines in the live ledger are.
+#   given         the supervisor supplied the class at capture; it overrides the rule table
+#   rule          classify_integrate_failure derived it from failed_step / signal
+#   unclassified  neither: the event carries no class and none could be derived. Unknown, not
+#                 guessed -- nothing may read it as a class.
+FAILURE_CLASS_SOURCES = ("given", "rule", "unclassified")
+# How a cause is held on a finding (R8). A finding is never forced to a single cause: causes are a
+# list, may be empty, may hold the cause "unknown", and every entry says which of these it is.
+CAUSE_STATUSES = ("suspected", "confirmed")
+# R7's status vocabulary for a criterion, recorded beside (never instead of) the verdict enum.
+ACCEPTANCE_STATUSES = ("unaddressed", "partial", "implemented-unverified", "verified", "contradicted",
+                       "waived")
+# Historical acceptance is preserved and marked, never deleted: an acceptance row saying
+# no-longer-applicable is a new line about an earlier one, which stays exactly as it was written.
+APPLICABILITY = ("applies", "no-longer-applicable")
+# Left unset at capture rather than guessed; a later pass decides.
+UNIQUENESS = ("unique", "duplicate")
+LEARNING_REUSE_NOTE = "a learning reference records reuse, never that it worked"
+GRADES_IS_DERIVED = "a derived current summary rebuilt from the ledgers, not a versioned history"
+
+
+def failure_class_source(ev: dict) -> str:
+    """Where this integrate event's failure_class came from, for a reader of any ledger line.
+
+    The field is absent on lines written before it existed (four of the live ledger's failures).
+    Absent is not a fourth state: it reads as "unclassified", the same as a line that carries no
+    class the rule table could derive.
+    """
+    src = ev.get("failure_class_source")
+    return src if src in FAILURE_CLASS_SOURCES else "unclassified"
+
+
 # What a spec-clarification finding says was lost between the spec and the build: an appendix that
 # contradicts another, wording the builder read its own way, an appendix contract no criterion covers.
 SPEC_CLARIFICATION_KINDS = ("conflict", "reinterpretation", "uncovered-appendix")
@@ -1004,7 +1078,15 @@ EVENT_SPECS: dict[str, dict] = {
         "required": {"stage": ("enum", STAGES), "title": "str", "confirmation": ("enum", CONFIRMATIONS)},
         "optional": {"reviewer": "str", "severity": "str", "outcome": "str", "raised_stage": ("enum", STAGES),
                      "step": "str", "bundle": "str", "detail": "str", "minutes": "num?", "tokens": "int?",
-                     "kind": ("enum", SPEC_CLARIFICATION_KINDS)},
+                     "kind": ("enum", SPEC_CLARIFICATION_KINDS),
+                     # R8: what the finding says happened.
+                     "expectation": "str", "observed": "str", "trigger": "str", "consequence": "str",
+                     "causes": "causes",
+                     # R8/R8a: the learning this finding came from. LEARNING_REUSE_NOTE.
+                     "learning": "str", "learning_recurrence": "str",
+                     # R8: classification a later pass decides; left unset at capture, never guessed.
+                     "valid": "bool", "uniqueness": ("enum", UNIQUENESS), "actionable": "bool",
+                     "consequential": "bool"},
     },
     "integrate": {
         "required": {"where": "str", "result": ("enum", ("pass", "fail"))},
@@ -1012,7 +1094,8 @@ EVENT_SPECS: dict[str, dict] = {
                      "signal": ("enum", ("setup-failed", "missing-tool", "screenshot", "scan-refusal", "merge-abort",
                                          "regenerated")),
                      "regenerated": "list",
-                     "sandbox_gate_passed_sha": "str", "detail": "str", "failure_class_source": "str", **IDENTITY},
+                     "sandbox_gate_passed_sha": "str", "detail": "str",
+                     "failure_class_source": ("enum", FAILURE_CLASS_SOURCES), **IDENTITY},
     },
     "intervention": {
         "required": {"actor": ("enum", ("supervisor", "owner", "agent")),
@@ -1033,6 +1116,11 @@ EVENT_SPECS: dict[str, dict] = {
         "required": {"criterion": "id", "verdict": ("enum", ("evidence", "waived", "unmet"))},
         "optional": {"evidence_kind": ("enum", ("bundle-step", "mutation", "owner-approval")), "criterion_text": "str",
                      "step": "str", "test_ids": "list", "mutation": "str", "approval": "str", "evaluator": "str",
+                     # R7, added beside the verdict enum, never instead of it.
+                     "status": ("enum", ACCEPTANCE_STATUSES), "spec_blob": "str",
+                     "deviation": "str", "deviation_rationale": "str", "deviation_approval": "str",
+                     "applicability": ("enum", APPLICABILITY), "supersedes_seq": "int",
+                     "applicability_reason": "str",
                      **IDENTITY},
     },
     "approval": {
@@ -1082,6 +1170,10 @@ def _coerce(spec, raw):
         if raw.startswith("["):
             return json.loads(raw)
         return [x.strip() for x in raw.split(",") if x.strip()]
+    if kind == "causes":
+        # Always JSON: every entry carries its own suspected/confirmed mark, so there is no
+        # comma-separated shorthand that would have to guess one.
+        return json.loads(raw)
     if kind == "id":
         return int(raw) if re.fullmatch(r"\d+", raw) else raw
     return raw
@@ -1094,6 +1186,16 @@ def _check(spec, value) -> str | None:
         return None if nullable else "must not be null"
     if isinstance(kind, tuple):
         return None if value in kind[1] else f"must be one of {', '.join(kind[1])}"
+    if kind == "causes":
+        # A list, possibly empty; an entry may name the cause "unknown"; every entry is marked.
+        if not isinstance(value, list):
+            return "must be a list of causes (it may be empty)"
+        for c in value:
+            if not isinstance(c, dict) or not isinstance(c.get("cause"), str) or not c["cause"]:
+                return 'each cause must be an object with a non-empty "cause" (which may be "unknown")'
+            if c.get("status") not in CAUSE_STATUSES:
+                return f"each cause must be marked {' or '.join(CAUSE_STATUSES)}"
+        return None
     ok = {
         "str": isinstance(value, str) and value != "",
         "iso": parse_iso(value) is not None,
@@ -1205,11 +1307,15 @@ def build_event(args) -> dict:
         except (ValueError, TypeError) as e:
             raise UsageError(f"field {k}: {e}") from None
     if t == "integrate" and ev.get("result") == "fail":
+        # Every failure says where its class came from, including the case where it has none:
+        # "unclassified" is a named value, so no reader has to interpret an absent field.
         if "failure_class" in ev:
             ev.setdefault("failure_class_source", "given")
         elif ev.get("failed_step") or ev.get("signal"):
             ev["failure_class"] = classify_integrate_failure(ev)
             ev["failure_class_source"] = "rule"
+        else:
+            ev.setdefault("failure_class_source", "unclassified")
     ev.setdefault("at", now_iso())
     at = ev.pop("at")
     ev["at"] = at

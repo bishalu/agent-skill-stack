@@ -97,8 +97,8 @@ The step list, `GATE_SETUP`, `GATE_ENV`, both config files, the driver and the `
 | `.milestones/acceptance/N.json` | one entry per exit criterion with its evidence, written by `run-milestones.sh accept` |
 | `.milestones/approvals/N.md` | the owner's approvals, written and committed only by `run-milestones.sh approve` at a terminal. Every line in another form is ignored |
 | `.milestones/mutations/N.jsonl` | one line per planted defect run by `mutate`: the patch, the criterion it cites with its `criterion_kind` (`exit-criterion` or `appendix`), the verdict and both bundles. The patches themselves live beside it as `N-<slug>.patch` |
-| `.milestones/events.jsonl` | the typed events, appended by the driver and by `grade.py event` |
-| `.milestones/grades.jsonl` | one grade record per change, written by `grade.py record` |
+| `.milestones/events.jsonl` | the typed events, appended by the driver and by `grade.py event`. Append-only: this is where the history lives |
+| `.milestones/grades.jsonl` | one grade record per change, written by `grade.py record`. A derived current summary rebuilt from the ledgers, not a versioned history: `record` writes the file whole and replaces the change's line, so re-grading a milestone erases none of its acceptance, findings or effort — those are events in `events.jsonl` |
 
 `.milestones/STATUS.md`, `events.jsonl`, `grades.jsonl`, `acceptance/`, `approvals/` and `mutations/` are the metadata allowlist: `integrate` ignores changes to them in its clean-tree checks, commits the first three with its STATUS row, and accepts a delivered tree that differs from the gated one only in those paths. Everything else, `evaluation-N.md` and `notes-N.md` included, has to be committed before the gate runs.
 

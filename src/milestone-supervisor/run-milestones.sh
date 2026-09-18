@@ -248,7 +248,9 @@
 # Next action to "ESCALATED: ...", left uncommitted, and appends a budget event; sandboxes and bundles
 # stay. `approve N budget <name>`, accepted only while that budget is exhausted, allows one more attempt.
 # A sandbox gate failure appends a finding (stage gate, "gate FAIL ...") and a --continue launch a
-# stage event (finishing-turn), so both ledgers count them.
+# stage event (finishing-turn), so both ledgers count them. Only the sandbox route appends that
+# finding: an integrate-route failure is already recorded by its integrate event, and budget_state
+# counts the union of the two, so a finding beside it would count the failure twice (R10).
 #
 # A milestone launch (not --gate or --continue) writes .milestones/acceptance/N.json when it is
 # absent, as `accept N --init` does, and refuses (exit 2, nothing launched) when the record's
@@ -1448,6 +1450,29 @@ sandbox_gate_selection() {
   echo "${names[*]}"
 }
 
+# R10. The one route that records a gate failure as a finding. budget_state counts failed_gates as a
+# UNION of two events:
+#     integrate result=fail with a failed_step   OR   finding stage=gate titled "gate FAIL ..."
+# so a route that already writes an integrate event must not also write the finding: the same failure
+# would be counted twice. On milestone 11 that would have made its four failures read as eight against
+# a limit of three and escalated it after its second real failure. The sandbox post-turn gate writes no
+# integrate event, so there the finding is the only record of the failure and must be written.
+#
+# This is a guard, not a filter to relax: adding GATE_FINDING_ROUTE members, or calling this from
+# do_integrate's gate, is what doubles the count. Read budget_state (grep for fg_ev) before changing it.
+GATE_FINDING_ROUTE=sandbox
+emit_gate_failure_finding() {
+  # emit_gate_failure_finding <n> <route> <step> <bundle-relative-path> <detail>
+  local n="$1" route="$2" step="$3" bundle="$4" detail="$5"
+  if [[ "$route" != "$GATE_FINDING_ROUTE" ]]; then
+    log "  no gate FAIL finding on the $route route: its integrate event already records this failure (R10)"
+    return 0
+  fi
+  [[ -n "$bundle" ]] || return 0
+  emit_event finding "$n" "$(json_obj stage=gate raised_stage=gate confirmation=executable step="$step" bundle="$bundle" \
+    title="gate FAIL milestone $n at ${step:-gate} ($bundle)" detail="$detail")"
+}
+
 run_gate() {
   # A milestone's own sandbox: identity, dirt and the report read on the host from its
   # worktree, each step through its own enter. <select> (step names, space separated) limits the
@@ -1466,10 +1491,8 @@ run_gate() {
   if (( GATE_ADMISSION )); then log "milestone $n: gate not admitted; unit stops"; return 3; fi
   if (( rc == 0 )); then log "milestone $n: gate passed $(date -Is)"; return 0; fi
   log "milestone $n: gate FAILED (exit $rc${GATE_FAILED_STEP:+, at $GATE_FAILED_STEP}), see ${GATE_BUNDLE:-$LOGS} and the sandbox transcript; unit stops"
-  if [[ -n "$GATE_BUNDLE" ]]; then
-    emit_event finding "$n" "$(json_obj stage=gate confirmation=executable step="$GATE_FAILED_STEP" bundle="${GATE_BUNDLE#"$REPO"/}" \
-      title="gate FAIL milestone $n at ${GATE_FAILED_STEP:-gate} (${GATE_BUNDLE#"$REPO"/})" detail="sandbox gate exit $rc; counted by the failed_gates budget")"
-  fi
+  emit_gate_failure_finding "$n" sandbox "$GATE_FAILED_STEP" "${GATE_BUNDLE#"$REPO"/}" \
+    "sandbox gate exit $rc; counted by the failed_gates budget"
   return 1
 }
 
@@ -3173,6 +3196,52 @@ PY
 )" || { log "accept milestone $n refused for $ACCEPT_CRITERION: $why"; exit 2; }
   [[ -z "$ev" ]] || log "accept milestone $n: $ACCEPT_CRITERION evidence $ACCEPT_EVIDENCE"
   [[ -z "$ACCEPT_CONTEXT" ]] || log "accept milestone $n: $ACCEPT_CRITERION evaluator context recorded (context, not evidence)"
+  # R7: the verb that performs the binding records it, so the ledger says which criterion was bound,
+  # against which spec version, on which candidate revision, with what evidence. The record in
+  # .milestones/acceptance/N.json stays the thing acceptance_complete reads; this event decides
+  # nothing and is read by nothing that decides (R11). Its criterion is the record's.
+  local aev=""
+  aev="$(python3 - "$f" "$ACCEPT_CRITERION" "$ev" "${ACCEPT_CONTEXT#evaluator:}" <<'PY'
+import json, sys
+f, cid, ev, ctx = sys.argv[1:]
+try:
+    doc = json.load(open(f))
+except Exception:
+    sys.exit(1)
+crit = [c for c in doc.get("criteria") or [] if isinstance(c, dict) and c.get("id") == cid]
+e = json.loads(ev) if ev else None
+out = {"criterion": cid, "verdict": "evidence" if e else "unmet"}
+if crit and crit[0].get("text"):
+    out["criterion_text"] = crit[0]["text"]
+blob = (doc.get("source") or {}).get("blob")
+if blob:
+    out["spec_blob"] = blob            # the spec version the criterion was judged against
+if ctx:
+    out["evaluator"] = ctx             # reviewer-grade context, never evidence: no status is claimed
+if e:
+    out["status"] = "verified"         # a criterion bound to evidence that a gate produced
+    for k, v in (("tree", e.get("tree")), ("sha", e.get("sha")),
+                 ("gate_hash", e.get("definition_hash")), ("where", e.get("where"))):
+        if v:
+            out[k] = v
+    if e.get("kind") == "bundle":
+        out["evidence_kind"] = "bundle-step"
+        out["bundle"], out["step"] = e.get("bundle"), e.get("step")
+        out["test_ids"] = e.get("tests") or []
+        out["produced_by"] = "integrate"
+        if e.get("seal"):
+            out["seal"] = e["seal"]
+    elif e.get("kind") == "mutation":
+        out["evidence_kind"] = "mutation"
+        out["mutation"] = e.get("patched_seal") or str(e.get("record"))
+        out["bundle"] = e.get("patched_bundle")
+        out["produced_by"] = "mutate"
+        if e.get("patched_seal"):
+            out["seal"] = e["patched_seal"]
+print(json.dumps(out))
+PY
+)" || aev=""
+  [[ -z "$aev" ]] || emit_event acceptance "$n" "$aev"
 }
 
 ACC_CRIT_STATE=""; ACC_CRIT_WHY=""; ACC_CRIT_FRESH=""
@@ -3863,7 +3932,9 @@ PY
 # hours since the milestone's first launch in chain.log. A count is the larger of the events.jsonl count
 # and the chain.log count, so neither ledger alone resets it:
 #   failed_gates     chain.log "gate FAIL ... milestone=N ... where=sandbox|host-integrate|sandbox-integration";
-#                    events: integrate result=fail with a failed_step, and finding stage=gate "gate FAIL ..."
+#                    events: integrate result=fail with a failed_step, OR finding stage=gate "gate FAIL ...".
+#                    The two never describe the same failure: only the sandbox route writes the finding
+#                    (emit_gate_failure_finding, R10), so this union counts each failure once.
 #   finishing_turns  chain.log "=== launch continue N ..."; events: stage stage=finishing-turn
 # A budget is exhausted at count >= limit. A launch, --continue, --gate, integrate or mutate of N then
 # refuses (exit 2) naming the budget, count and limit, logs "budget exhausted milestone=N budget=..." in
@@ -3875,7 +3946,8 @@ PY
 # budget is exhausted, so every approval is newer than an exhaustion; each allows exactly one more
 # attempt: one more failed gate or finishing turn (the limit rises by one per approval), or for
 # wall_hours one more guarded command after the approval. When an approval lets an attempt through,
-# a budget event action=extra-attempt names the approval; when the ledgers disagree, action=warning
+# a budget event action=extra-attempt names the approval and, in granted_by, the granter the approval
+# entry records (owner or supervisor); when the ledgers disagree, action=warning
 # records both counts. Exhaustion never runs a gate, so it never yields a pass or a Merged cell.
 BUDGET_NAMES="failed_gates finishing_turns wall_hours"
 
@@ -3889,8 +3961,10 @@ budget_state() {
     return 1
   fi
   appr="$(approval_entries "$n" HEAD 2> /dev/null)" || readable=0
+  # Columns 7, 8 and 9 of approval_entries: budget, time and the granter. The granter is carried
+  # through so the reference says who allowed the extra attempt; budget_guard reads it back.
   python3 - "$n" "$CHAIN" "$REPO/.milestones/events.jsonl" "$fg" "$ft" "$wh" "$readable" \
-      "$(awk -F'\t' '$1 == "budget" { print $7 "\t" $8 }' <<< "$appr")" <<'PY'
+      "$(awk -F'\t' '$1 == "budget" { print $7 "\t" $8 "\t" $9 }' <<< "$appr")" <<'PY'
 import datetime as dt, json, re, sys
 n, chain, events, fg, ft, wh, readable, appr = sys.argv[1:]
 ISO = r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})"
@@ -3931,7 +4005,23 @@ approvals = [a.split("\t") for a in appr.split("\n") if a.strip()]
 def has_event(**kv):
     return any(e.get("type") == "budget" and all(e.get(k) == v for k, v in kv.items()) for e in evs)
 def approval_ref(name, ks):
-    return ".milestones/approvals/%s.md budget=%s approval %d of %d (%s)" % (n, name, len(ks), len(ks), ks[-1][1]) if ks else "-"
+    # The reference names the granter, so budget_guard can attribute the extra attempt to the
+    # owner or to the supervisor instead of assuming the owner. A supervisor entry is one
+    # `approve --as supervisor` wrote under APPROVAL_MODE=supervisor.
+    if not ks:
+        return "-"
+    last = ks[-1]
+    by = last[2] if len(last) > 2 and last[2] else "owner"
+    return ".milestones/approvals/%s.md budget=%s approval %d of %d (%s) by=%s" % (
+        n, name, len(ks), len(ks), last[1], by)
+def ref_base(r):
+    # The reference gained its " by=<granter>" suffix when granted_by was fixed. An extra-attempt
+    # event recorded under the old format names the same approval, so a milestone already in the
+    # extra state must not emit a second one: both forms compare equal here.
+    return re.sub(r" by=(owner|supervisor)$", "", r or "")
+def has_extra_attempt(name, ref):
+    return any(e.get("type") == "budget" and e.get("budget") == name and e.get("action") == "extra-attempt"
+               and ref_base(e.get("approval")) == ref_base(ref) for e in evs)
 out = []
 for name, evc, chc, limit in (("failed_gates", fg_ev, fg_chain, int(fg)), ("finishing_turns", ft_ev, ft_chain, int(ft))):
     count, ks = max(evc, chc), [a for a in approvals if a[0] == name]
@@ -3939,7 +4029,7 @@ for name, evc, chc, limit in (("failed_gates", fg_ev, fg_chain, int(fg)), ("fini
     state = "ok" if count < limit else ("extra" if count < limit + extra else "exhausted")
     ref = approval_ref(name, ks)
     warn = evc != chc and not has_event(budget=name, action="warning", events_count=evc, chain_count=chc)
-    extra_new = state == "extra" and not has_event(budget=name, action="extra-attempt", approval=ref)
+    extra_new = state == "extra" and not has_extra_attempt(name, ref)
     out.append([name, state, count, limit + extra, evc, chc, "%d/%d" % (count, limit + extra), int(warn), int(extra_new), ref])
 limit = float(wh)
 now = dt.datetime.now().astimezone()
@@ -3953,7 +4043,7 @@ if launches and hours >= limit:
         attempts = sum(1 for l in lines for r in attempt_res for m in [r.match(l)] if m and ts(m.group(1)) and ts(m.group(1)) >= since)
         state = "extra" if attempts == 0 else "exhausted"
 ref = approval_ref("wall_hours", ks)
-extra_new = state == "extra" and not has_event(budget="wall_hours", action="extra-attempt", approval=ref)
+extra_new = state == "extra" and not has_extra_attempt("wall_hours", ref)
 out.append(["wall_hours", state, round(hours, 2), wh, "-", "-", "%.1f/%s" % (hours, wh), 0, int(extra_new), ref])
 for row in out:
     print("\t".join(str(x) for x in row))
@@ -4003,8 +4093,12 @@ budget_guard() {
     fi
     if [[ "$state" == extra && "$extra" == 1 ]]; then
       log "  budget $name of milestone $n is at its limit; an owner approval allows one more attempt: $ref"
+      # The granter comes from the approval entry itself, carried in the reference by budget_state.
+      # A reference with no by= suffix is one written before this field existed: an owner approval.
+      local by=owner
+      [[ "$ref" != *" by=supervisor" ]] || by=supervisor
       emit_event budget "$n" "$(json_obj budget="$name" action=extra-attempt limit:="$limit" count:="$count" approval="$ref" \
-        granted_by="$(grep -q 'by=supervisor' <<< "$ref" && echo supervisor || echo owner)" detail="$verb allowed by the approval")"
+        granted_by="$by" detail="$verb allowed by the approval")"
     fi
     [[ "$state" != exhausted || -n "$hit" ]] || hit="$name"$'\t'"$count"$'\t'"$limit"$'\t'"$evc"$'\t'"$chc"$'\t'"$display"
   done <<< "$out"
