@@ -3264,3 +3264,26 @@ assert_eq "$U10_N" "$A_N" "  the same number of budget approvals"
 assert_eq "$U10_EV" "$A_EV" "  the same extra-attempt event, count, limit and granter"
 assert_eq "$A_CMP" "unknown" "  the unanswered consult is recorded as unknown"
 assert_eq "$U10_CMP" "environment-associated" "  the answered one is recorded, and read by nothing that decides"
+
+# ================================================================ R3a GATE_ENV and step commands carry no secret
+scenario "R3a: a secret-shaped GATE_ENV value and a credential inlined in a step command reach no bundle, log or STATUS row"
+mk_irepo; istatus irepo-0000000a:7
+R3TOK="ghp_$(printf 'Ab1%.0s' {1..8})"
+iconfig "GATE_ENV=\"echo $R3TOK\"" 'GATE="API_TOKEN=plainvalue42 git --version > /dev/null && echo https://bot:hunter2pass@example.invalid/x > /dev/null"'
+sb_do irepo-0000000a "echo 'app v2' > app.txt" "milestone 7 work"; sb_report irepo-0000000a 7
+run_int irepo-0000000a
+assert_eq "$IRC" 0 "the gate passes and delivers ($(tail -n 2 "$T/int.out" | tr '\n' ' '))"
+R3B="$(bundle_of "$ICHAIN")"
+assert_eq "$(jq -r '.env' "$IR/$R3B/evidence.json")" "refused: secret-shaped" "evidence.json records the refusal sentinel in place of GATE_ENV's value"
+assert_eq "$(cat "$IR/$R3B/steps/env.log")" "refused: secret-shaped" "  and steps/env.log holds the same sentinel, not the raw line"
+for f in "$IR/$R3B/evidence.json" "$ICHAIN" "$IR/logs/milestones/milestone-7.gate.log" "$IR/.milestones/STATUS.md" "$IR/$R3B/steps/env.log"; do
+  assert_not_grep "$R3TOK|plainvalue42|hunter2pass" "$f" "  no secret in ${f#"$IR"/}"
+done
+assert_eq "$(g log -p --all | grep -cE "$R3TOK|plainvalue42|hunter2pass" || true)" 0 "  and none in any committed object"
+assert_grep 'API_TOKEN=\[redacted\] git --version' "$IR/$R3B/evidence.json" "  the step command keeps its shape, with the credential redacted"
+assert_grep 'https://\[redacted\]@example\.invalid' "$IR/$R3B/evidence.json" "  a URL credential is redacted too"
+mk_irepo; istatus irepo-0000000a:7; iconfig 'GATE_ENV="echo 3f2a9c1b77e0"'
+sb_do irepo-0000000a "echo 'app v2' > app.txt" "milestone 7 work"; sb_report irepo-0000000a 7
+run_int irepo-0000000a
+assert_eq "$IRC" 0 "a gate with an ordinary GATE_ENV delivers ($(tail -n 2 "$T/int.out" | tr '\n' ' '))"
+assert_eq "$(jq -r '.env' "$IR/$(bundle_of "$ICHAIN")/evidence.json")" "3f2a9c1b77e0" "an ordinary GATE_ENV value is still recorded as it is"

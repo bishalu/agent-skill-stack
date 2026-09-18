@@ -71,7 +71,12 @@
 #                                                from committed recordings in the worktree before the gate
 #                                                reads it (steps share the worktree, not a shell or /tmp)
 #   GATE_ENV="sha256sum data/catalog.db | cut -c1-12"   a probe; its first stdout line goes
-#                                                into the gate's evidence line as env="..."
+#                                                into the gate's evidence line as env="...",
+#                                                or "refused: secret-shaped" (or too long, or
+#                                                unprintable) in its place: the line reaches
+#                                                chain.log and STATUS.md, so it is never raw.
+#                                                A step command is recorded in evidence.json with
+#                                                every secret-shaped substring redacted
 #   GATE_ENV_PROBE="node -v | sed s/^/node=/; pnpm -v | sed s/^/pnpm=/"
 #                                                a second probe, run immediately before every gate
 #                                                step that runs (not once per run: a toolchain that
@@ -721,100 +726,11 @@ PY
 gate_record() {
   # gate_record facts <file>      line 1: recorded|truncated|unavailable; then name=value lines
   # gate_record signature <file>  one line: a failing step log's short signature, or empty
-  python3 - "$@" <<'PY'
-import re, sys
-mode, path = sys.argv[1], sys.argv[2]
-MAX_FACTS, MAX_VALUE, MAX_SIG = 16, 120, 160
-NAME_OK = re.compile(r"^[A-Za-z_][A-Za-z0-9_.+-]{0,39}$")
-SECRET_NAME = re.compile(
-    r"token|secret|key|password|passwd|credential|auth|session|cookie|bearer|private", re.I)
-SECRET_VALUE = [re.compile(p) for p in (
-    r"gh[pousr]_[A-Za-z0-9]{8,}",
-    r"xox[baprs]-[A-Za-z0-9-]{8,}",
-    r"\bsk-[A-Za-z0-9_-]{12,}",
-    r"-----BEGIN ",
-    r"://[^/\s:@]+:[^/\s@]+@",
-    r"\bAKIA[0-9A-Z]{12,}",
-    r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}",
-)]
-
-
-def secret_shaped(v):
-    if any(p.search(v) for p in SECRET_VALUE):
-        return True
-    # A long unbroken run mixing case and digits: a token, not a version or a git sha.
-    for tok in re.findall(r"[A-Za-z0-9+/=_-]{24,}", v):
-        if sum(bool(re.search(p, tok)) for p in (r"[a-z]", r"[A-Z]", r"[0-9]")) >= 3:
-            return True
-    return False
-
-
-try:
-    text = open(path, "r", errors="replace").read()
-except OSError:
-    text = ""
-
-if mode == "facts":
-    out, over = [], False
-    for line in text.splitlines():
-        line = line.strip()
-        if "=" not in line:
-            continue
-        name, value = line.split("=", 1)
-        name, value = name.strip(), value.strip()
-        if not NAME_OK.match(name):
-            continue
-        if len(out) >= MAX_FACTS:
-            over = True
-            continue
-        if not value:
-            v = "refused: empty"
-        elif any(ord(c) < 32 or ord(c) == 127 for c in value):
-            v = "refused: unprintable"
-        elif len(value) > MAX_VALUE:
-            v = "refused: too long"
-        elif SECRET_NAME.search(name) or secret_shaped(value):
-            v = "refused: secret-shaped"
-        else:
-            v = value
-        out.append((name, v))
-    print("truncated" if over else ("recorded" if out else "unavailable"))
-    for name, v in out:
-        print("%s=%s" % (name, v))
-else:
-    lines = [l.strip() for l in text.splitlines() if l.strip()]
-    # A moving upstream should be nameable from the record, without re-reading the log: the
-    # 2026-09-17 incident's line was ERR_PNPM_BAD_PM_VERSION, and a signature has to name that class.
-    TOOLY = re.compile(r"VERSION|ENGINE|_PM|PM_|NODE|PYTHON|RUBY|JAVA|TOOLCHAIN|COMPAT", re.I)
-    PHRASE = re.compile(
-        r"(version mismatch|mismatched version|unsupported engine|unsupported version|"
-        r"incompatible version|expected version|wrong version|EBADENGINE|unsupported node|"
-        r"does not satisfy|is not compatible with|"
-        r"requires (?:node|python|pnpm|npm|yarn|ruby|go|java|rust|deno)[^,;]{0,40})", re.I)
-    sig = ""
-    for l in lines:
-        m = re.search(r"\b(ERR_[A-Z][A-Z0-9_]{3,})\b", l)
-        if m and TOOLY.search(m.group(1)):
-            sig = "toolchain-mismatch: " + m.group(1)
-            break
-        m2 = re.search(r"([^\s:]+): (?:command not found|not found)\b", l)
-        if m2:
-            sig = "missing-tool: " + m2.group(1)
-            break
-        m3 = PHRASE.search(l)
-        if m3:
-            sig = "toolchain-mismatch: " + m3.group(1)
-            break
-        if m:
-            sig = "error-code: " + m.group(1)
-            break
-    if not sig and lines:
-        sig = "log: " + lines[-1]
-    sig = re.sub(r"\s+", " ", sig).strip()[:MAX_SIG]
-    if sig and secret_shaped(sig):
-        sig = "refused: secret-shaped"
-    print(sig)
-PY
+  # gate_record value <file>      GATE_ENV's first stdout line, or a refusal sentinel in its place
+  # grade.py owns the rule, so the driver, the comparison and spend read one definition of a
+  # secret shape and a signature. A failure here prints nothing, and every caller reads nothing
+  # as unavailable: the raw value is never the fallback.
+  python3 "$(dirname "$SELF")/grade.py" sanitise "$@"
 }
 
 # ---- the resource envelope: what the run was given, and what it was observed to need
@@ -1095,6 +1011,18 @@ cut = a.index("--")
 h = dict(x.split("=", 1) for x in a[:cut])
 r = a[cut + 1:]
 W = 11
+# A step command is recorded verbatim because its shape matters, so a credential inlined in one
+# would reach the bundle: grade.py's rule redacts every secret-shaped substring first (R3a). When
+# the rule cannot load, the command is withheld whole rather than recorded unfiltered.
+try:
+    import importlib.util
+    _spec = importlib.util.spec_from_file_location("grade_for_evidence", h.get("grade", ""))
+    _grade = importlib.util.module_from_spec(_spec)
+    _spec.loader.exec_module(_grade)
+    redact = _grade.redact_secrets
+except Exception:
+    def redact(cmd):
+        return "withheld: the redaction rule in grade.py could not be loaded"
 steps = []
 for i in range(0, len(r), W):
     kind, name, cmd, flag, status, ex, ms, log, envst, envfacts, sig = r[i:i + W]
@@ -1110,12 +1038,13 @@ for i in range(0, len(r), W):
         kk, _, vv = ln.partition("=")
         if kk:
             facts[kk] = vv
-    steps.append({"index": i // W + 1, "name": name, "kind": kind, "command": cmd,
+    steps.append({"index": i // W + 1, "name": name, "kind": kind, "command": redact(cmd),
                   "sandbox_only": flag == "sandbox-only", "status": status,
                   "exit": int(ex) if ex else None, "duration_ms": int(ms) if ms else None,
                   "log": log or None, "log_sha256": lsha,
                   "environment": facts, "environment_status": envst or "unknown",
                   "failure_signature": sig or None})
+named_text = "\n".join(redact(c) for c in [st["command"] for st in steps] + [h.get("env_cmd", ""), h.get("probe_cmd", "")])
 counts = {}
 for k in ("integration", "replay", "static"):
     mine = [s for s in steps if s["kind"] == k]
@@ -1130,7 +1059,9 @@ doc = {
     "gate_content_hash": h["content_hash"] or None,
     "gate_content_paths": {
         "resolved": [p for p in h["content_resolved"].split("\n") if p],
-        "unresolved": [p for p in h["content_unresolved"].split("\n") if p],
+        # A word that resolved to no file is recorded only where it survives redaction of the
+        # command it came from: an unresolved word can be a credential's value, split off at "=".
+        "unresolved": [p for p in h["content_unresolved"].split("\n") if p and p in named_text and redact(p) == p],
     },
     "dirty": h["dirty"] == "yes", "dirty_tracked": h["dirty_tracked"] == "1",
     "dirty_untracked": h["dirty_untracked"] == "1",
@@ -1493,8 +1424,15 @@ gate_run() {
       probed=1; rem=$(( deadline - SECONDS ))
       if (( rem > 0 )); then
         ADMISSION_REFUSED=0
-        gate_invoke "$route" "$target" "$(printf '{\n%s\n} 2>/dev/null | head -n 1' "$GATE_ENV")" "$b/steps/env.log" "$rem" || true
-        (( ADMISSION_REFUSED )) || env="$(head -n 1 "$b/steps/env.log" 2> /dev/null || true)"
+        # The probe's raw stdout stays out of every record: evidence.json, chain.log, the gate log
+        # and STATUS.md (committed) all carry this value, so only its sanitised form reaches them,
+        # and steps/env.log holds that same form (R3a).
+        gate_invoke "$route" "$target" "$(printf '{\n%s\n} 2>/dev/null | head -n 1' "$GATE_ENV")" "$GATE_TMP/env.raw" "$rem" || true
+        if (( ! ADMISSION_REFUSED )); then
+          env="$(gate_record value "$GATE_TMP/env.raw" 2> /dev/null || true)"; env="${env:-unavailable}"
+        fi
+        printf '%s\n' "$env" > "$b/steps/env.log"
+        rm -f "$GATE_TMP/env.raw" "$GATE_TMP/env.raw.enter.json"
         if [[ "$route" == sandbox && "$seed_read" == 0 ]]; then seed_read=1; seed_kept="$(seed_kept_of "$SB_RUNDIR/run.json")"; fi
       fi
     fi
@@ -1581,7 +1519,7 @@ gate_run() {
       content_hash="$GATE_CONTENT" content_resolved="$GATE_CONTENT_RESOLVED" \
       content_unresolved="$GATE_CONTENT_UNRESOLVED" \
       env_probe="${GATE_ENV_PROBE:+configured}" image="$img" mem_configured="$mem_cfg" mem_peak="$mem_peak" \
-      cpus_configured="$cpus_cfg" cpus_peak="$cpus_peak" \
+      cpus_configured="$cpus_cfg" cpus_peak="$cpus_peak" grade="$(dirname "$SELF")/grade.py" env_cmd="$GATE_ENV" probe_cmd="$GATE_ENV_PROBE" \
       started_at="$started" finished_at="$(date -Is)" -- "${args[@]}")" || [[ ! -s "$b/evidence.json" ]]; then
     log "milestone $n: could not write $b/evidence.json (python3); the gate counts as failed"
     (( GATE_RC )) || GATE_RC=1

@@ -1272,3 +1272,42 @@ def test_failure_signature_names_the_pnpm_mismatch_and_refuses_a_secret():
     assert grade.failure_signature("x\nERR_PNPM_BAD_PM_VERSION blah\n") == "toolchain-mismatch: ERR_PNPM_BAD_PM_VERSION"
     assert grade.failure_signature("just: command not found\n") == "missing-tool: just"
     assert grade.failure_signature("boom ghp_abcdefghijklmnop1234\n") == "refused: secret-shaped"
+
+
+# ---------------------------------------------------------------- R3a: what a record may hold
+
+
+def test_redact_secrets_keeps_a_commands_shape_and_drops_only_the_credential():
+    tok = "ghp_" + "Ab1" * 8
+    cmd = ("API_TOKEN=plainvalue42 DEBUG=1 just gate && curl https://bot:hunter2@example.invalid/x "
+           "-H 'x: %s' && echo %s" % (tok, "3f2a9c1b77e0"))
+    out = grade.redact_secrets(cmd)
+    assert "plainvalue42" not in out and "hunter2" not in out and tok not in out
+    assert "API_TOKEN=[redacted]" in out and "DEBUG=1" in out
+    assert "https://[redacted]@example.invalid/x" in out
+    assert "just gate" in out and "3f2a9c1b77e0" in out
+    assert grade.redact_secrets("pnpm -C web test --reporter=dot") == "pnpm -C web test --reporter=dot"
+
+
+def test_sanitise_value_records_an_ordinary_line_and_refuses_a_secret(tmp_path):
+    def value(text):
+        f = tmp_path / "env.raw"
+        f.write_text(text)
+        out = subprocess.run([sys.executable, str(GRADE), "sanitise", "value", str(f)], capture_output=True, text=True)
+        assert out.returncode == 0, out.stderr
+        return out.stdout.strip()
+
+    assert value("3f2a9c1b77e0\nsecond line\n") == "3f2a9c1b77e0"
+    assert value("ghp_" + "Ab1" * 8 + "\n") == "refused: secret-shaped"
+    assert value("https://u:p4ss@host/x\n") == "refused: secret-shaped"
+    assert value("x" * 300 + "\n") == "refused: too long"
+    assert value("") == "unavailable"
+
+
+def test_sanitise_facts_refuses_a_credential_named_key_and_a_secret_value():
+    lines = grade.sanitise_facts("node=20.11.0\nNPM_TOKEN=abc\nlock=" + "Ab1" * 10 + "\nbad name=1\n")
+    assert lines[0] == "recorded"
+    assert "node=20.11.0" in lines
+    assert "NPM_TOKEN=refused: secret-shaped" in lines
+    assert "lock=refused: secret-shaped" in lines
+    assert not any(l.startswith("bad") for l in lines)

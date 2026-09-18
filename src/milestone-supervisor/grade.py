@@ -3120,6 +3120,88 @@ def failure_signature(text: str) -> str:
     return sig
 
 
+REDACTED = "[redacted]"
+# NAME=value where NAME reads as a credential: the value goes, the name stays so the reader still
+# sees that a credential was passed.
+RE_SECRET_ASSIGN = re.compile(r"\b([A-Za-z_][A-Za-z0-9_]*)=(\"[^\"]*\"|'[^']*'|\S+)")
+RE_URL_CREDENTIAL = re.compile(r"(://)[^/\s:@]+:[^/\s@]+@")
+
+
+def redact_secrets(text: str) -> str:
+    """Text with every secret-shaped substring replaced, and nothing else changed.
+
+    For a string recorded verbatim because its shape matters (a step command): the rest of it
+    stays readable, only the credential goes. A credential inlined in a step command would
+    otherwise reach every bundle, and a bundle is written to be read and shared (R3a).
+    """
+    out = RE_URL_CREDENTIAL.sub(r"\1" + REDACTED + "@", text or "")
+
+    def assign(m):
+        return "%s=%s" % (m.group(1), REDACTED) if SECRET_NAME.search(m.group(1)) else m.group(0)
+
+    out = RE_SECRET_ASSIGN.sub(assign, out)
+    for pat in SECRET_VALUE:
+        out = pat.sub(REDACTED, out)
+    return RE_LONG_TOKEN.sub(lambda m: REDACTED if _mixed_token(m.group(0)) else m.group(0), out)
+
+
+MAX_FACTS, MAX_FACT_VALUE, MAX_ENV_VALUE = 16, 120, 200
+RE_FACT_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_.+-]{0,39}$")
+
+
+def sanitise_value(value: str, limit: int) -> str:
+    """One recorded value, or the refusal sentinel that stands in for it. Never the raw value
+    when it is unprintable, too long or secret-shaped."""
+    if not value:
+        return "refused: empty"
+    if any(ord(c) < 32 or ord(c) == 127 for c in value):
+        return "refused: unprintable"
+    if len(value) > limit:
+        return "refused: too long"
+    if secret_shaped(value):
+        return "refused: secret-shaped"
+    return value
+
+
+def sanitise_facts(text: str) -> list[str]:
+    """GATE_ENV_PROBE's `name=value` lines as the facts a step record carries: line 1 is
+    recorded|truncated|unavailable, then name=value lines. Only identifier-shaped names survive,
+    and a credential-named key records a refusal, never its value."""
+    out, over = [], False
+    for line in (text or "").splitlines():
+        line = line.strip()
+        if "=" not in line:
+            continue
+        name, value = (x.strip() for x in line.split("=", 1))
+        if not RE_FACT_NAME.match(name):
+            continue
+        if len(out) >= MAX_FACTS:
+            over = True
+            continue
+        v = "refused: secret-shaped" if value and SECRET_NAME.search(name) else sanitise_value(value, MAX_FACT_VALUE)
+        out.append("%s=%s" % (name, v))
+    return ["truncated" if over else ("recorded" if out else "unavailable")] + out
+
+
+def cmd_sanitise(args) -> int:
+    """The driver's one door for anything a probe, a log or a config string puts in a record."""
+    if args.mode == "command":
+        sys.stdout.write(redact_secrets(sys.stdin.read()))
+        return 0
+    try:
+        text = Path(args.file).read_text(errors="replace") if args.file else sys.stdin.read()
+    except OSError:
+        text = ""
+    if args.mode == "facts":
+        print("\n".join(sanitise_facts(text)))
+    elif args.mode == "signature":
+        print(failure_signature(text))
+    else:  # value: GATE_ENV's first stdout line, recorded whole or refused whole
+        first = next((l.strip() for l in text.splitlines() if l.strip()), "")
+        print(sanitise_value(first, MAX_ENV_VALUE) if first else "unavailable")
+    return 0
+
+
 # ---------------------------------------------------------------- the comparison verb (U8)
 # One question, answered read-only: for one gate step of one run, what does the recorded
 # evidence say about running it again? The answer names its layer, its verdict, the reach count
@@ -3530,6 +3612,16 @@ def parser() -> argparse.ArgumentParser:
     cp.add_argument("--bundle", help="the bundle to ask about (default: the milestone's latest)")
     cp.add_argument("--step", help="the step to ask about (default: the bundle's failed step)")
     cp.add_argument("--json", action="store_true", help="the whole answer as JSON")
+
+    sp = sub.add_parser(
+        "sanitise", parents=[common], help="(driver) what a record may hold of a probe, a log or a command",
+        epilog="modes:\n  facts FILE      GATE_ENV_PROBE output -> status line, then allowed name=value lines\n"
+               "  signature FILE  a failing step log -> one short signature line\n"
+               "  value FILE      GATE_ENV output -> its first line, or a refusal sentinel\n"
+               "  command         stdin -> the same text with secret-shaped substrings redacted",
+        formatter_class=argparse.RawDescriptionHelpFormatter)
+    sp.add_argument("mode", choices=("facts", "signature", "value", "command"))
+    sp.add_argument("file", nargs="?")
     return p
 
 
@@ -3553,6 +3645,8 @@ def main(argv: list[str] | None = None) -> int:
             return cmd_plan_review(root, args)
         if args.cmd == "compare":
             return cmd_compare(root, args)
+        if args.cmd == "sanitise":
+            return cmd_sanitise(args)
         return cmd_report(root, args)
     except UsageError as e:
         print(f"grade.py: {e}", file=sys.stderr)
