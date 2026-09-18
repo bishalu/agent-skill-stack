@@ -15,6 +15,9 @@
 #   run-milestones.sh status                     # this project's sandboxes, with the milestone meaning
 #   run-milestones.sh resume [--issue]           # the finishing command per unfinished sandbox
 #   run-milestones.sh config 6                   # the keys milestone 6 resolves to, KEY=value per line
+#   run-milestones.sh spend 6                    # read-only: the attempt counts budget_guard acts on, each
+#                                                # source's count, the self-extensions used, and the failed
+#                                                # gates split into environment and code failures
 #   run-milestones.sh prompt 6                   # build milestone 6's prompt without launching: print it and
 #                                                # write logs/milestones/milestone-6.prompt
 #   run-milestones.sh init                       # set up a repository: .milestones/, CE config, a starter pack
@@ -1668,7 +1671,7 @@ VERB=""; INTEGRATE_ID=""; SANDBOX=""; DEPLOY=0; NOTE=""; CONTINUE=""; INSIDE="";
 MILESTONES=(); RES=(); TAGS=(); AGENT_OPTS=()
 while (($#)); do
   case "$1" in
-    status|resume|config|prompt|audit|backfill) VERB="$1"; shift ;;
+    status|resume|config|prompt|audit|backfill|spend) VERB="$1"; shift ;;
     init) die "init takes no other arguments: run-milestones.sh init" ;;
     integrate) VERB=integrate; shift; INTEGRATE_ID="${1-}"; if (($#)); then shift; fi ;;   # the next argument is the id
     accept) VERB=accept; shift
@@ -4712,6 +4715,119 @@ budget_guard() {
   exit 2
 }
 
+# ---------------------------------------------------------------- spend (U9)
+do_spend() {
+  # spend <n>: read-only, and exit 0 on every answer (R23). What budget_guard will act on for
+  # milestone <n> -- budget_state's count in force and limit, with both source counts and whether
+  # they disagree (R24) -- the extensions granted and by whom, read from the committed approvals
+  # where budget_guard reads them, and the failed gates split by class. The split reads the failing
+  # step's own failure signature (recorded, else derived from the sealed step log): a failure whose
+  # signature names a version or toolchain mismatch, or a missing tool, is an environment failure
+  # even where the integrate event's rule class says code. It informs; budget_guard never reads it.
+  local n="$1" out selfmax appr
+  echo "spend milestone $n"
+  if ! out="$(budget_state "$n" 2>&1)"; then
+    echo "  unknown: the attempt budgets cannot be read: $out"
+    return 0
+  fi
+  selfmax="$(resolve_override MAX_SELF_EXTENSIONS "$n")"
+  [[ "$selfmax" =~ ^[0-9]+$ ]] || selfmax=2
+  appr="$(approval_entries "$n" HEAD 2> /dev/null)" || appr="unreadable"
+  python3 - "$n" "$REPO" "$(dirname "$SELF")/grade.py" "$selfmax" "$out" "$appr" <<'PY'
+import importlib.util, json, os, sys
+n, repo, grade_path, selfmax, state, appr = sys.argv[1:]
+try:
+    spec = importlib.util.spec_from_file_location("grade_for_spend", grade_path)
+    grade = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(grade)
+except Exception:
+    grade = None
+for line in state.splitlines():
+    f = line.split("\t")
+    if len(f) < 10:
+        continue
+    name, st, count, limit, evc, chc, display = f[:7]
+    src = "events.jsonl %s, chain.log %s" % (evc, chc)
+    if evc == "-":
+        src = "chain.log launches"
+    elif evc != chc:
+        src += "; they disagree, and the larger is in force"
+    else:
+        src += "; they agree"
+    print("  %-16s in force %s (%s)  %s" % (name, display, st, src))
+if appr == "unreadable":
+    print("  %-16s unknown: .milestones/approvals/%s.md cannot be read at HEAD" % ("extensions", n))
+else:
+    rows = [a.split("\t") for a in appr.splitlines() if a.strip()]
+    bud = [r for r in rows if r[0] == "budget"]
+    for name in ("failed_gates", "finishing_turns", "wall_hours"):
+        mine = [r for r in bud if r[6] == name]
+        sup = sum(1 for r in mine if len(r) > 8 and r[8] == "supervisor")
+        if mine:
+            print("  %-16s %s: %d by the supervisor of MAX_SELF_EXTENSIONS=%s, %d by the owner"
+                  % ("extensions", name, sup, selfmax, len(mine) - sup))
+    if not bud:
+        print("  %-16s none granted" % "extensions")
+# The failed gates, by the predicate budget_state counts for events.jsonl, so the split's total
+# is that source's count.
+evs = []
+try:
+    for l in open(os.path.join(repo, ".milestones", "events.jsonl"), errors="replace"):
+        try:
+            e = json.loads(l)
+        except ValueError:
+            continue
+        if isinstance(e, dict) and e.get("change_id") == "milestone:" + n:
+            evs.append(e)
+except OSError:
+    pass
+fails = [e for e in evs if (e.get("type") == "integrate" and e.get("result") == "fail" and e.get("failed_step"))
+         or (e.get("type") == "finding" and e.get("stage") == "gate" and str(e.get("title", "")).startswith("gate FAIL"))]
+
+def signature(e):
+    b, stepname = e.get("bundle"), e.get("failed_step") or e.get("step")
+    if not b:
+        return None, None
+    try:
+        ev = json.load(open(os.path.join(repo, b, "evidence.json")))
+    except (OSError, ValueError):
+        return None, None
+    stepname = stepname or ev.get("failed_step")
+    for s in ev.get("steps") or []:
+        if s.get("name") != stepname:
+            continue
+        if s.get("failure_signature"):
+            return s["failure_signature"], "recorded"
+        if grade is not None and s.get("log"):
+            try:
+                txt = open(os.path.join(repo, b, s["log"]), errors="replace").read()
+            except OSError:
+                return None, None
+            sig = grade.failure_signature(txt)
+            return (sig or None), ("log-derived" if sig else None)
+    return None, None
+
+ENV_PREFIXES = ("toolchain-mismatch: ", "missing-tool: ")
+by_class, lines = {}, []
+for e in fails:
+    sig, src = signature(e)
+    recorded = e.get("failure_class") or ("gate finding" if e.get("type") == "finding" else "unclassified")
+    cls = "environment" if (recorded == "environment" or (sig or "").startswith(ENV_PREFIXES)) else \
+        ("code" if recorded in ("code", "gate finding", "unclassified") else recorded)
+    by_class[cls] = by_class.get(cls, 0) + 1
+    lines.append("    %s  %-20s %-12s recorded %s; signature %s" % (
+        e.get("at") or "-", e.get("failed_step") or e.get("step") or "-", cls, recorded,
+        ("%s (%s)" % (sig, src)) if sig else "none"))
+split = ", ".join("%s %d" % kv for kv in sorted(by_class.items())) or "none"
+print("  %-16s %d in events.jsonl: %s" % ("failed gates", len(fails), split))
+for l in lines:
+    print(l)
+if grade is None:
+    print("  %-16s grade.py beside the driver could not be loaded; no signature was derived from a log" % "note")
+PY
+  return 0
+}
+
 # ---------------------------------------------------------------- config
 do_config() {
   # What milestone <n> resolves to, one KEY=value per line, so a launch can be checked
@@ -4776,6 +4892,10 @@ fi
 if [[ "$VERB" == config ]]; then
   [[ -z "$INSIDE" && -z "$CONTINUE" && ${#MILESTONES[@]} -eq 1 ]] || die "config takes one milestone, e.g. config 6"
   do_config "${MILESTONES[0]}"; exit 0
+fi
+if [[ "$VERB" == spend ]]; then
+  [[ -z "$INSIDE" && -z "$CONTINUE" && -z "$SANDBOX" && ${#MILESTONES[@]} -eq 1 ]] || die "spend takes one milestone, e.g. spend 11"
+  do_spend "${MILESTONES[0]}"; exit 0
 fi
 if [[ "$VERB" == prompt ]]; then
   [[ -z "$INSIDE" && -z "$CONTINUE" && -z "$SANDBOX" && ${#MILESTONES[@]} -eq 1 ]] || die "prompt takes one milestone, e.g. prompt 6"

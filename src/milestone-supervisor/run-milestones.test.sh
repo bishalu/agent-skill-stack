@@ -3119,3 +3119,51 @@ U5HITS="$({ find "$HERE" \( -name .pytest_cache -o -name __pycache__ -o -name .g
   -type f \( -name '*.md' -o -name '*.py' -o -name '*.sh' \) -print0 \
   | xargs -0 -r grep -l -i -- "$U5DEP" 2>/dev/null || true; } | wc -l)"
 assert_eq "$U5HITS" "0" "no document or script under the skill source names the removed dependency"
+
+# ================================================================ U9 spend: what budget_guard acts on, split by class
+spend_sums() { { sha256sum "$IR/.milestones/events.jsonl" "$ICHAIN" "$IR/.milestones/STATUS.md" 2>/dev/null || true; } | cut -d' ' -f1 | tr '\n' ' '; }
+
+scenario "spend: an environment failure and a code failure are told apart, the count in force is budget_guard's, and nothing is written"
+mk_irepo; istatus irepo-0000000a:7
+sb_do irepo-0000000a "echo 'app v2' > app.txt" "milestone 7 work"; sb_report irepo-0000000a 7
+# The pnpm incident's shape: the failing step's log names a toolchain mismatch.
+iconfig 'GATE="echo ERR_PNPM_BAD_PM_VERSION This project is configured to use 12.4.1; false"' 'MAX_FAILED_GATES=2'
+run_int irepo-0000000a
+assert_eq "$IRC" 1 "the toolchain-mismatch gate fails"
+iconfig 'GATE="echo 3 tests failed; false"' 'MAX_FAILED_GATES=2'
+run_int irepo-0000000a
+assert_eq "$IRC" 1 "the code gate fails"
+SP0="$(spend_sums)"
+idrv spend 7
+assert_eq "$DRC" 0 "spend exits 0"
+assert_grep '^  failed gates +2 in events.jsonl: code 1, environment 1$' "$T/drv.out" "  the two failures are split: one environment, one code"
+assert_grep 'environment +recorded code; signature toolchain-mismatch: ERR_PNPM_BAD_PM_VERSION \(recorded\)' "$T/drv.out" "  the environment one is named by its recorded signature, over the rule class"
+assert_grep '^  failed_gates +in force 2/2 \(exhausted\)  events.jsonl 2, chain.log 2; they agree$' "$T/drv.out" "  the count in force, both sources, their agreement"
+assert_eq "$(spend_sums)" "$SP0" "  spend wrote nothing: events.jsonl, chain.log and STATUS.md are byte-identical"
+run_int irepo-0000000a
+assert_eq "$IRC" 2 "budget_guard refuses the next attempt"
+assert_grep 'budget failed_gates exhausted for milestone 7 \(2/2\)' "$T/int.out" "  at the same 2/2 spend reported"
+
+scenario "spend: a source disagreement is reported, never hidden, and an unreadable budget still exits 0"
+g add -f .milestones/events.jsonl; g commit -q -m "events so far"
+python3 - "$IR/.milestones/events.jsonl" <<'PY'
+import json, sys
+p = sys.argv[1]
+lines = [l for l in open(p) if l.strip()]
+keep, dropped = [], False
+for l in reversed(lines):
+    e = json.loads(l)
+    if not dropped and e.get("type") == "integrate" and e.get("result") == "fail":
+        dropped = True
+        continue
+    keep.append(l)
+open(p, "w").write("".join(reversed(keep)))
+PY
+idrv spend 7
+assert_grep '^  failed_gates +in force 2/2 \(exhausted\)  events.jsonl 1, chain.log 2; they disagree, and the larger is in force$' "$T/drv.out" "  the disagreement is named, with both counts"
+g checkout -q -- .milestones/events.jsonl
+echo 'MAX_FAILED_GATES=lots' > "$IR/.milestones/config.local"
+idrv spend 7
+assert_eq "$DRC" 0 "  an unreadable budget is an answer, exit 0"
+assert_grep '^  unknown: the attempt budgets cannot be read' "$T/drv.out" "  and it says unknown"
+rm -f "$IR/.milestones/config.local"
