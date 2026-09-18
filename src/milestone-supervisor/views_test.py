@@ -347,9 +347,17 @@ def test_a_disagreement_is_not_buried_by_an_agreeing_pair_at_a_tighter_layer(tmp
     seal_bundles(root, [s[0] for s in spec])
     out = view(root, "compare")
     row = compare_row(out, "component-suite")
-    # KTD2's tightest-layer rule is unchanged: the identical layer has an agreeing pair
-    assert row["layer"] == "identical"
-    assert row["verdict"] == "repeat"
+    # A group row reports its most severe finding, with a count. Tightest-layer answers one pair
+    # and is wrong for summarising a group: it made this row read `repeat` while the one
+    # disagreement that mattered sat only in a side list.
+    assert row["layer"] == "same code, environment moved"
+    assert row["verdict"] == "environment-associated"
+    assert row["verdict_count"] == 1
+    assert row["verdict_counts"]["repeat"] == 1
+    assert row["verdict_counts"]["environment-associated"] == 1
+    # KTD2's tightest-layer answer is still carried, under its own name
+    assert row["tightest"]["layer"] == "identical"
+    assert row["tightest"]["verdict"] == "repeat"
     # and the disagreement one layer out is still reported, named for what it is
     assert len(row["disagreements"]) == 1
     d = row["disagreements"][0]
@@ -361,6 +369,33 @@ def test_a_disagreement_is_not_buried_by_an_agreeing_pair_at_a_tighter_layer(tmp
     # an agreeing pair is never listed as a disagreement
     assert all(p["verdict"] == "repeat" for p in row["pairs"]
                if p["agree"] and p["layer"] == "identical")
+
+
+def test_a_group_row_carries_its_most_severe_finding_in_the_stated_order(tmp_path):
+    """Severity: suspected-nondeterminism, environment-associated, step-history, repeat, then the
+    no-data answers. A cross-tree pair outranks an identical-layer repeat; a same-environment
+    disagreement outranks everything."""
+    root = make_project(tmp_path)
+    env = {"node": "20.11.0"}
+    spec = (("937-synthetic-a", "pass", "a" * 40), ("937-synthetic-b", "pass", "a" * 40),
+            ("937-synthetic-c", "pass", "c" * 40))
+    for name, status, tree in spec:
+        bundle(root, name, tree=tree, steps=[step(1, "setup"), step(2, "engine-suite", status=status,
+                                                                      environment=env, environment_status="recorded")])
+    seal_bundles(root, [s[0] for s in spec])
+    row = compare_row(view(root, "compare"), "engine-suite")
+    assert row["verdict"] == "step-history" and row["layer"] == "same gate, different code"
+    assert row["verdict_count"] == 2
+    assert row["tightest"]["verdict"] == "repeat"
+    # a same-environment disagreement on the repeated tree now outranks the history
+    bundle(root, "937-synthetic-d", tree="a" * 40, verdict="fail", exit_code=1,
+           steps=[step(1, "setup"), step(2, "engine-suite", status="fail", exit_code=1,
+                                         environment=env, environment_status="recorded")])
+    seal_bundles(root, [s[0] for s in spec] + ["937-synthetic-d"])
+    row = compare_row(view(root, "compare"), "engine-suite")
+    assert row["verdict"] == "suspected-nondeterminism" and row["layer"] == "identical"
+    assert row["verdict_count"] == 2
+    assert row["disagreeing_pairs_at_layer"] == 2
 
 
 def test_the_content_hash_wins_whenever_both_sides_carry_one(tmp_path):

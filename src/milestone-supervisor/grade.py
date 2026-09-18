@@ -1,9 +1,17 @@
 #!/usr/bin/env python3
+# /// script
+# requires-python = ">=3.11"
+# dependencies = ["duckdb>=1.0"]
+# ///
 """Grade records, typed events and a decision report for supervised changes.
 
 It imports only the standard library, so the interpreter on PATH is all it needs:
 
     python3 grade.py <subcommand> [--project ROOT] ...
+
+The one exception is `compare`, whose answer comes from views.py and so from duckdb. The inline
+metadata above declares it, so `uv run grade.py compare ...` resolves it with no --with flag. A
+bare python3 still answers, as `unknown`, which is why the driver calls compare through uv.
 
 Subcommands
 -----------
@@ -40,6 +48,12 @@ report --html [--out PATH] [--views-json PATH] [--runs DIR] [--observation-gap-m
     outside the standard library. Every asset the file needs is written into it; nothing in
     it is a reference a browser could fetch. Its theme is read from .milestones/config
     (REPORT_THEME_*) with a neutral default, so the shared mechanism carries no brand.
+compare [N | --change ID] [--bundle REL] [--step NAME] [--json]
+    Read-only. For one gate step of one run (default: milestone N's latest bundle and its failed
+    step), the layer, verdict, reach count and both sides' hashes at the tightest layer that has
+    data (KTD2), plus the retry row of U10's table read against COMPARE_MIN_PASS_RATE (default
+    0.5) and COMPARE_MIN_REACH (default 3) in .milestones/config. Writes nothing; exits 0 on every
+    answer, `unknown` included.
 Every subcommand takes --project ROOT (default: cwd).
 
 Inputs (read only): <root>/logs/milestones/chain.log, <root>/.milestones/config and
@@ -2150,6 +2164,11 @@ def views_error(verb: str, reason: str) -> dict:
     return body
 
 
+def _has_duckdb() -> bool:
+    import importlib.util as _iu
+    return _iu.find_spec("duckdb") is not None
+
+
 def run_views(root: Path, runs=None, gap=None, verb: str = "all", timeout: float = 900) -> dict:
     """views.py, run rather than imported, so grade.py keeps its empty dependency list.
 
@@ -2164,8 +2183,11 @@ def run_views(root: Path, runs=None, gap=None, verb: str = "all", timeout: float
         tail += ["--observation-gap-minutes", str(gap)]
     tail += ["--indent", "0", verb]
     uv = shutil.which("uv")
-    tries = ([[uv, "run", "--quiet", str(VIEWS_SCRIPT)] + tail] if uv else []) \
-        + [[sys.executable, str(VIEWS_SCRIPT)] + tail]
+    here = [[sys.executable, str(VIEWS_SCRIPT)] + tail]
+    via_uv = [[uv, "run", "--quiet", str(VIEWS_SCRIPT)] + tail] if uv else []
+    # Under `uv run grade.py`, this interpreter already has duckdb from the inline metadata, so it
+    # goes first and no second uv resolves the same dependency again.
+    tries = here + via_uv if _has_duckdb() else via_uv + here
     reason = "views.py was not run"
     for cmd in tries:
         try:
@@ -2180,6 +2202,9 @@ def run_views(root: Path, runs=None, gap=None, verb: str = "all", timeout: float
                 reason = "views.py printed something that is not JSON: %s" % exc
                 continue
             if isinstance(out, dict):
+                # Which path answered: this interpreter (it had duckdb, as under `uv run grade.py`)
+                # or a nested uv. A test holds the driver's path to the first.
+                out["views_via"] = "interpreter" if cmd[0] == sys.executable else "uv"
                 return out
             reason = "views.py printed a %s, not an object" % type(out).__name__
             continue
@@ -2998,6 +3023,405 @@ class UsageError(Exception):
     pass
 
 
+# ---------------------------------------------------------------- secret shapes and failure signatures
+# One implementation, used by this file and by the driver's gate_record: a rule kept in two
+# places drifts, and this one decides what reaches a bundle written to be read and shared (R3a).
+
+SECRET_NAME = re.compile(
+    r"token|secret|key|password|passwd|credential|auth|session|cookie|bearer|private", re.I)
+SECRET_VALUE = [re.compile(p) for p in (
+    r"gh[pousr]_[A-Za-z0-9]{8,}",
+    r"xox[baprs]-[A-Za-z0-9-]{8,}",
+    r"\bsk-[A-Za-z0-9_-]{12,}",
+    r"-----BEGIN ",
+    r"://[^/\s:@]+:[^/\s@]+@",
+    r"\bAKIA[0-9A-Z]{12,}",
+    r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}",
+)]
+RE_LONG_TOKEN = re.compile(r"[A-Za-z0-9+/=_-]{24,}")
+
+
+def _mixed_token(tok: str) -> bool:
+    """A long unbroken run mixing case and digits: a token, not a version or a git sha."""
+    return sum(bool(re.search(p, tok)) for p in (r"[a-z]", r"[A-Z]", r"[0-9]")) >= 3
+
+
+def secret_shaped(v: str) -> bool:
+    if any(p.search(v) for p in SECRET_VALUE):
+        return True
+    return any(_mixed_token(t) for t in RE_LONG_TOKEN.findall(v))
+
+
+RE_FS_TOOLY = re.compile(r"VERSION|ENGINE|_PM|PM_|NODE|PYTHON|RUBY|JAVA|TOOLCHAIN|COMPAT", re.I)
+RE_FS_PHRASE = re.compile(
+    r"(version mismatch|mismatched version|unsupported engine|unsupported version|"
+    r"incompatible version|expected version|wrong version|EBADENGINE|unsupported node|"
+    r"does not satisfy|is not compatible with|"
+    r"requires (?:node|python|pnpm|npm|yarn|ruby|go|java|rust|deno)[^,;]{0,40})", re.I)
+MAX_SIGNATURE = 160
+# The prefix a signature carries when it names a version or toolchain mismatch. The retry rule
+# reads exactly this: an environment-associated verdict is declined only when the failing step's
+# own signature starts with it.
+TOOLCHAIN_MISMATCH = "toolchain-mismatch: "
+
+
+def failure_signature(text: str) -> str:
+    """A failing step log's short, single-line signature, or empty (R3).
+
+    A moving upstream should be nameable from the record without re-reading the log: the
+    2026-09-17 incident's line was ERR_PNPM_BAD_PM_VERSION, and a signature has to name that class.
+    """
+    lines = [l.strip() for l in (text or "").splitlines() if l.strip()]
+    sig = ""
+    for l in lines:
+        m = re.search(r"\b(ERR_[A-Z][A-Z0-9_]{3,})\b", l)
+        if m and RE_FS_TOOLY.search(m.group(1)):
+            sig = TOOLCHAIN_MISMATCH + m.group(1)
+            break
+        m2 = re.search(r"([^\s:]+): (?:command not found|not found)\b", l)
+        if m2:
+            sig = "missing-tool: " + m2.group(1)
+            break
+        m3 = RE_FS_PHRASE.search(l)
+        if m3:
+            sig = TOOLCHAIN_MISMATCH + m3.group(1)
+            break
+        if m:
+            sig = "error-code: " + m.group(1)
+            break
+    if not sig and lines:
+        sig = "log: " + lines[-1]
+    sig = re.sub(r"\s+", " ", sig).strip()[:MAX_SIGNATURE]
+    if sig and secret_shaped(sig):
+        sig = "refused: secret-shaped"
+    return sig
+
+
+# ---------------------------------------------------------------- the comparison verb (U8)
+# One question, answered read-only: for one gate step of one run, what does the recorded
+# evidence say about running it again? The answer names its layer, its verdict, the reach count
+# and both sides' hashes, per KTD2's tightest-layer rule, which is the right rule for one
+# observation (a group summary uses the most severe finding instead; see views.py). It writes
+# nothing, exits 0 on every answer including `unknown`, and is safe in a loop (R23).
+#
+# The retry advice is U10's table, computed here so the supervisor reads one field instead of
+# re-deriving it. It informs the supervisor's decision to invoke again; it never refuses a gate,
+# grants an attempt, or moves a number budget_guard or .milestones/approvals/N.md reads.
+
+COMPARE_VERDICTS = ("suspected-nondeterminism", "environment-associated", "step-history", "repeat",
+                    "first-observation", "unknown", "insufficient-reach")
+RETRY_ADVICE = ("retry-once", "decline", "unchanged")
+COMPARE_LAYERS = ("identical", "same code, environment moved", "same gate, different code")
+# Mechanism defaults; .milestones/config overrides both (thresholds live in project config).
+COMPARE_DEFAULTS = {"COMPARE_MIN_PASS_RATE": 0.5, "COMPARE_MIN_REACH": 3}
+
+
+def compare_config(root: Path) -> dict:
+    cfg, _ = project_config(root)
+    out = {}
+    for key, default in COMPARE_DEFAULTS.items():
+        raw = cfg.get(key)
+        try:
+            v = float(raw) if key == "COMPARE_MIN_PASS_RATE" else int(raw)
+            ok = 0 <= v <= 1 if key == "COMPARE_MIN_PASS_RATE" else v >= 1
+        except (TypeError, ValueError):
+            v, ok = default, False
+        out[key] = v if ok else default
+        out[key + "_source"] = "config" if ok else "default"
+    return out
+
+
+def read_bundle_records(root: Path) -> list[dict]:
+    out = []
+    d = root / "logs" / "milestones" / "evidence"
+    if not d.is_dir():
+        return out
+    for b in sorted(p for p in d.iterdir() if p.is_dir()):
+        try:
+            j = json.loads((b / "evidence.json").read_text(errors="replace"))
+        except (OSError, ValueError):
+            continue
+        if isinstance(j, dict):
+            j["_bundle"] = "logs/milestones/evidence/" + b.name
+            out.append(j)
+    return out
+
+
+def _selected_key(selected) -> str:
+    """views.selected_key, restated: grade.py imports nothing from views.py."""
+    if selected is None:
+        return "all"
+    if isinstance(selected, (list, tuple)):
+        return ",".join(sorted(str(s) for s in selected)) or "none"
+    return str(selected)
+
+
+def _known(v) -> bool:
+    return v is not None and str(v).strip() != "" and str(v).strip().lower() != "unknown"
+
+
+def moved_keys(a: dict, b: dict) -> list[str]:
+    a, b = a or {}, b or {}
+    return sorted(k for k in set(a) | set(b)
+                  if _known(a.get(k)) and _known(b.get(k)) and str(a[k]).strip() != str(b[k]).strip())
+
+
+def _side(o: dict | None) -> dict | None:
+    if not o:
+        return None
+    return {k: o.get(k) for k in ("bundle", "tree", "gate_content_hash", "definition_hash", "status",
+                                  "run_started_at", "environment_source")}
+
+
+def observation_answer(row: dict, obs_id: str, min_reach: int) -> dict:
+    """KTD2's tightest layer for one observation against every other in its group."""
+    obs = {o["id"]: o for o in row.get("observations") or []}
+    me = obs[obs_id]
+    mine = [p for p in row.get("pairs") or [] if obs_id in (p.get("a"), p.get("b"))]
+
+    def other(p):
+        return obs.get(p["b"] if p["a"] == obs_id else p["a"])
+
+    for layer in COMPARE_LAYERS:
+        here = [p for p in mine if p.get("layer") == layer]
+        if not here:
+            continue
+        ans = {"layer": layer, "pairs_at_layer": len(here),
+               "disagreeing_pairs_at_layer": sum(1 for p in here if not p.get("agree"))}
+        if layer == "same gate, different code":
+            # The step's own history under this gate: every observation this one pairs with at a
+            # same-gate layer, plus itself. Below the minimum reach there is no rate to act on.
+            peers = {o["id"]: o for p in mine if p.get("layer") in COMPARE_LAYERS
+                     for o in [other(p)] if o}
+            peers[obs_id] = me
+            passed = sum(1 for o in peers.values() if o.get("outcome") == "pass")
+            ans["pass_rate"] = {"passed": passed, "executed": len(peers),
+                                "rate": round(passed / len(peers), 4)}
+            deciding = max(here, key=lambda p: str((other(p) or {}).get("run_started_at") or ""))
+            if len(peers) < min_reach:
+                ans.update({"verdict": "insufficient-reach",
+                            "reason": "the step's history under this gate has %d executed observation(s); "
+                                      "COMPARE_MIN_REACH is %d" % (len(peers), min_reach)})
+            else:
+                ans.update({"verdict": "step-history",
+                            "reason": "same gate, different code: %d of %d passed" % (passed, len(peers))})
+        else:
+            dis = [p for p in here if not p.get("agree")]
+            deciding = dis[0] if dis else max(
+                here, key=lambda p: str((other(p) or {}).get("run_started_at") or ""))
+            if dis:
+                ans["verdict"] = "suspected-nondeterminism" if layer == "identical" else "environment-associated"
+                ans["reason"] = ("same tree, gate content and recorded environment, different outcome"
+                                 if layer == "identical" else
+                                 "same tree and gate content, the recorded environment moved, different outcome")
+            else:
+                ans.update({"verdict": "repeat", "reason": "the same outcome at the %s layer" % layer})
+        o = other(deciding)
+        ans["other"] = _side(o)
+        ans["gate_identity"] = deciding.get("gate_identity")
+        if layer == "same code, environment moved":
+            ans["environment_moved"] = moved_keys(me.get("environment_digest"), (o or {}).get("environment_digest"))
+        return ans
+
+    ans = {"layer": "no data", "pairs_at_layer": 0, "disagreeing_pairs_at_layer": 0, "other": None,
+           "gate_identity": None}
+    reach = row.get("reach") or {}
+    unreached = (reach.get("censored") or 0) + (reach.get("deadline_not_run") or 0) \
+        + (reach.get("not_run_unclassified") or 0)
+    reasons = sorted({p.get("reason") for p in mine if p.get("reason")})
+    if len(obs) == 1 and unreached:
+        ans.update({"verdict": "insufficient-reach", "reason": "rarely-reached"})
+    elif len(obs) == 1:
+        ans.update({"verdict": "first-observation", "reason": "seen-once"})
+    else:
+        ans.update({"verdict": "unknown", "reason": ", ".join(reasons) or "missing-identity"})
+    return ans
+
+
+def retry_advice(ans: dict, cfg: dict, prior_retries: list[dict]) -> dict:
+    """U10's decision table. Exactly one row per verdict; a broken verb lands on `unchanged`."""
+    v, sig = ans.get("verdict"), (ans.get("this") or {}).get("failure_signature") or ""
+    if v == "suspected-nondeterminism":
+        if prior_retries:
+            return {"retry": "decline", "row": "suspected-nondeterminism, retry already spent",
+                    "why": "the one retry this verdict allows was spent at %s; the same code, gate and "
+                           "environment have now failed again" % (prior_retries[-1].get("at") or "an earlier attempt")}
+        return {"retry": "retry-once", "row": "suspected-nondeterminism",
+                "why": "the same code, gate and environment already disagreed, so one more run may pass"}
+    if v == "environment-associated":
+        if sig.startswith(TOOLCHAIN_MISMATCH):
+            moved = ", ".join(ans.get("environment_moved") or []) or "a probed key"
+            return {"retry": "decline", "row": "environment-associated with a toolchain-mismatch signature",
+                    "why": "the environment moved (%s) and the failure names it: %s. Another run reproduces it "
+                           "at full cost" % (moved, sig)}
+        return {"retry": "unchanged", "row": "environment-associated without a toolchain-mismatch signature",
+                "why": "a digest difference alone is not enough: the component that moved may not be one this "
+                       "step used"}
+    if v == "step-history":
+        rate = (ans.get("pass_rate") or {}).get("rate")
+        floor = cfg["COMPARE_MIN_PASS_RATE"]
+        if rate is not None and rate < floor:
+            return {"retry": "decline", "row": "step-history below COMPARE_MIN_PASS_RATE",
+                    "why": "the step passes %.2f of the time across trees, under COMPARE_MIN_PASS_RATE=%s: a "
+                           "defect to fix, not an attempt to spend" % (rate, floor)}
+        return {"retry": "unchanged", "row": "step-history at or above COMPARE_MIN_PASS_RATE",
+                "why": "the step usually passes, so its history does not explain this failure"}
+    return {"retry": "unchanged", "row": v or "unknown", "why": "no evidence either way; the existing behaviour stands"}
+
+
+def prior_retries(root: Path, change: str, step: str, tree: str | None) -> list[dict]:
+    """The retry events already spent on this step of this tree under a retry-once answer."""
+    evs, _ = read_ledger_lenient(milestones_dir(root) / "events.jsonl")
+    return [e for e in evs if e.get("type") == "retry" and e.get("change_id") == change
+            and e.get("step") == step and e.get("tree") == tree and e.get("advice") == "retry-once"]
+
+
+def read_ledger_lenient(path: Path) -> tuple[list[dict], int]:
+    rows, skipped = [], 0
+    try:
+        text = path.read_text(errors="replace")
+    except OSError:
+        return rows, 0
+    for line in text.splitlines():
+        if not line.strip():
+            continue
+        try:
+            d = json.loads(line)
+        except ValueError:
+            skipped += 1
+            continue
+        if isinstance(d, dict):
+            rows.append(d)
+        else:
+            skipped += 1
+    return rows, skipped
+
+
+def _log_signature(root: Path, bundle: str | None, log: str | None) -> str:
+    if not bundle or not log:
+        return ""
+    try:
+        return failure_signature((root / bundle / log).read_text(errors="replace"))
+    except OSError:
+        return ""
+
+
+def compare_answer(root: Path, change: str, bundle: str | None, step: str | None, views: dict | None = None) -> dict:
+    cfg = compare_config(root)
+    ans = {"question": {"change": change, "bundle": bundle, "step": step}, "writes": "nothing",
+           "config": cfg, "latest_failed": None, "layer": "no data", "verdict": "unknown", "reason": None,
+           "reach": None, "this": None, "other": None}
+
+    def done(verdict, reason, **kw):
+        ans.update(kw)
+        ans.update({"verdict": verdict, "reason": reason})
+        ans["advice"] = retry_advice(ans, cfg, [])
+        return ans
+
+    bundles = read_bundle_records(root)
+    m = re.match(r"^milestone:(.+)$", change)
+    if bundle:
+        rel = bundle.rstrip("/")
+        rel = rel[len(str(root)) + 1:] if rel.startswith(str(root) + "/") else rel
+        b = next((x for x in bundles if x["_bundle"] == rel), None)
+        if b is None:
+            return done("unknown", "no readable evidence.json at %s" % rel)
+    else:
+        if not m:
+            return done("unknown", "no-gate-steps: %s is not a milestone, and a host change runs no gate" % change)
+        mine = [x for x in bundles if str(x.get("milestone")) == m.group(1)]
+        if not mine:
+            return done("unknown", "no-gate-steps: milestone %s has no evidence bundle" % m.group(1))
+        b = max(mine, key=lambda x: (str(x.get("started_at") or ""), x["_bundle"]))
+    ans["question"]["bundle"] = b["_bundle"]
+    ans["latest_failed"] = b.get("verdict") == "fail"
+    if not step:
+        step = b.get("failed_step")
+        if not step:
+            return done("unknown", "the bundle's gate passed and no --step was named; nothing to retry")
+    ans["question"]["step"] = step
+    if b.get("produced_by") not in ("gate", "integrate") or b.get("dirty") is not False:
+        return done("unknown", "not-comparable: only clean gate and integrate bundles are compared (R15); "
+                               "this one is produced_by=%s dirty=%s" % (b.get("produced_by"), b.get("dirty")))
+
+    views = views if views is not None else run_views(root, verb="compare", timeout=300)
+    ans["engine"] = views.get("engine")
+    ans["views_via"] = views.get("views_via")
+    if views.get("engine") in ("unavailable", "error") or not isinstance(views.get("rows"), list):
+        return done("unknown", "the comparison view gave no answer: %s" % (views.get("reason") or "no rows"))
+    sel = _selected_key(b.get("selected"))
+    row = next((r for r in views["rows"] if r.get("step") == step and r.get("selected") == sel), None)
+    if row is None:
+        return done("first-observation", "step %s has no comparable observation under selection %s" % (step, sel))
+    ans["reach"] = row.get("reach")
+    obs = next((o for o in row.get("observations") or [] if o.get("bundle") == b["_bundle"]), None)
+    if obs is None:
+        un = next((u for u in row.get("unreached") or [] if u.get("bundle") == b["_bundle"]), None)
+        if un is not None:
+            return done("insufficient-reach", "step %s did not run in this bundle (%s)" % (step, un.get("status")))
+        return done("unknown", "step %s of this bundle is not in the comparison view" % step)
+    sig, src = obs.get("failure_signature") or "", "recorded"
+    if not sig and obs.get("outcome") == "fail":
+        sig, src = _log_signature(root, b["_bundle"], obs.get("log")), "log-derived"
+    this = _side(obs)
+    this.update({"failure_signature": sig or None, "signature_source": src if sig else None})
+    ans["this"] = this
+    one = observation_answer(row, obs["id"], cfg["COMPARE_MIN_REACH"])
+    ans.update({k: v for k, v in one.items()})
+    ans["advice"] = retry_advice(ans, cfg, prior_retries(root, change, step, obs.get("tree"))
+                                 if ans["verdict"] == "suspected-nondeterminism" else [])
+    return ans
+
+
+def format_compare(a: dict) -> str:
+    q, adv = a["question"], a.get("advice") or {}
+    lines = ["compare %s step %s in %s" % (q["change"], q.get("step") or "-", q.get("bundle") or "-"),
+             "  verdict  %s (layer: %s)" % (a["verdict"], a["layer"]),
+             "  reason   %s" % (a.get("reason") or "-")]
+    r = a.get("reach") or {}
+    if r:
+        lines.append("  reach    %s of %s executed" % (r.get("executed"), r.get("total")))
+    for side in ("this", "other"):
+        s = a.get(side)
+        if s:
+            gate = ("gate " + s["gate_content_hash"][:12]) if s.get("gate_content_hash") else \
+                ("defn " + str(s.get("definition_hash") or "-")[:12])
+            lines.append("  %-8s tree %s %s %s" % (side, str(s.get("tree") or "-")[:12], gate, s.get("status")))
+    if a.get("this") and a["this"].get("failure_signature"):
+        lines.append("  signature %s (%s)" % (a["this"]["failure_signature"], a["this"]["signature_source"]))
+    if a.get("pass_rate"):
+        p = a["pass_rate"]
+        lines.append("  history  %d of %d passed" % (p["passed"], p["executed"]))
+    lines.append("  retry    %s: %s" % (adv.get("retry"), adv.get("why")))
+    return "\n".join(lines)
+
+
+def cmd_compare(root: Path, args) -> int:
+    change = args.change or ("milestone:%s" % args.milestone if args.milestone else None)
+    if not change and args.bundle:
+        # The bundle names its own milestone; asking about a bundle needs nothing else.
+        rel = args.bundle.rstrip("/")
+        try:
+            got = json.loads((root / rel / "evidence.json").read_text(errors="replace")).get("milestone")
+        except (OSError, ValueError, AttributeError):
+            got = None
+        change = "milestone:%s" % got if got not in (None, "") else None
+    if not change:
+        raise UsageError("compare needs a milestone, --change ID, or a readable --bundle")
+    if not CHANGE_ID_RE.match(change):
+        raise UsageError("compare: %r is not milestone:<N> or host:<id>" % change)
+    try:
+        ans = compare_answer(root, change, args.bundle, args.step)
+    except Exception as exc:  # R23: an answer, never a traceback
+        ans = {"question": {"change": change, "bundle": args.bundle, "step": args.step}, "writes": "nothing",
+               "layer": "no data", "verdict": "unknown", "reason": "compare failed: %s: %s" % (type(exc).__name__, exc),
+               "advice": {"retry": "unchanged", "row": "unknown", "why": "no evidence either way"}}
+    print(json.dumps(ans, indent=2, default=str) if args.json else format_compare(ans))
+    return 0
+
+
+
+
 def parser() -> argparse.ArgumentParser:
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--project", default=".", help="project root (default: cwd)")
@@ -3069,6 +3493,23 @@ def parser() -> argparse.ArgumentParser:
                                    "intervals the journey panel reports")
     rp.add_argument("--observation-gap-minutes", type=float, default=None,
                     help="passed to views.py: a gap wider than this ends an observed interval")
+
+    cp = sub.add_parser(
+        "compare", parents=[common],
+        help="read-only: what the evidence says about running one gate step again",
+        epilog="The answer names its layer, verdict, reach count and both sides' hashes (KTD2), and the\n"
+               "retry row of U10's table. It writes nothing and exits 0 on every answer, including unknown.\n"
+               "Run it through uv so its duckdb dependency resolves; a bare python3 answers unknown.\n\n"
+               "examples:\n  uv run grade.py compare 11\n"
+               "  uv run grade.py compare 11 --step component-suite --json\n"
+               "  uv run grade.py compare --bundle logs/milestones/evidence/11-sandbox-integration-20260917T171920\n"
+               "  uv run grade.py compare --change host:tidy-flags",
+        formatter_class=argparse.RawDescriptionHelpFormatter)
+    cp.add_argument("milestone", nargs="?", help="the milestone; its latest evidence bundle is the question")
+    cp.add_argument("--change", help="milestone:<N> or host:<id>, instead of the milestone number")
+    cp.add_argument("--bundle", help="the bundle to ask about (default: the milestone's latest)")
+    cp.add_argument("--step", help="the step to ask about (default: the bundle's failed step)")
+    cp.add_argument("--json", action="store_true", help="the whole answer as JSON")
     return p
 
 
@@ -3090,6 +3531,8 @@ def main(argv: list[str] | None = None) -> int:
             return cmd_event(root, args)
         if args.cmd == "plan-review":
             return cmd_plan_review(root, args)
+        if args.cmd == "compare":
+            return cmd_compare(root, args)
         return cmd_report(root, args)
     except UsageError as e:
         print(f"grade.py: {e}", file=sys.stderr)

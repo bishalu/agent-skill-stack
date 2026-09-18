@@ -113,6 +113,9 @@ LAYER_ENV_MOVED = "same code, environment moved"
 LAYER_STEP_HISTORY = "same gate, different code"
 LAYER_NO_DATA = "no data"
 LAYER_ORDER = (LAYER_IDENTICAL, LAYER_ENV_MOVED, LAYER_STEP_HISTORY)
+# What a group row reports: its most severe finding, most severe first. The no-data answers
+# (first-observation, unknown, insufficient-reach) rank below every one of these.
+GROUP_SEVERITY = ("suspected-nondeterminism", "environment-associated", "step-history", "repeat")
 
 # R15: only bundles that tested the same bytes are compared.
 COMPARABLE_PRODUCED_BY = ("gate", "integrate")
@@ -723,8 +726,10 @@ def compare_group(step_name: str, selected: str, members: list[dict]) -> dict:
              unknown -> no data (an unknown key is no evidence either way)
          same gate content, different tree -> same gate, different code
          different gate content           -> not comparable, no layer
-      4. the tightest layer holding at least one pair wins;
-      5. within it, any disagreement names what was observed; otherwise `repeat`.
+      4. each pair's verdict names what it observed (pair_verdict);
+      5. the row reports the most severe pair verdict in GROUP_SEVERITY's order, with how many
+         pairs said it; KTD2's tightest-layer answer is kept beside it as `tightest`, because it
+         answers one pair and would let an agreeing pair bury a disagreement in a group summary.
     """
     reach = {kk: 0 for kk in REACH_KEYS}
     executed, unreached = [], []
@@ -750,6 +755,10 @@ def compare_group(step_name: str, selected: str, members: list[dict]) -> dict:
         "environment_digest": env_digest(m.get("environment")),
         "status": m.get("status"), "exit": m.get("exit"),
         "outcome": "pass" if m.get("status") == "pass" else "fail",
+        # What the failing step's own record says went wrong, and where its log is: the retry
+        # rule declines an environment-associated retry only when this names a version or
+        # toolchain mismatch.
+        "failure_signature": m.get("failure_signature"), "log": m.get("log"),
     } for m in sorted(executed, key=lambda x: x["id"])]
 
     # The members the run never produced an outcome for, listed rather than only counted. `reach`
@@ -794,14 +803,19 @@ def compare_group(step_name: str, selected: str, members: list[dict]) -> dict:
         p["verdict"] = pair_verdict(p)
     answer["pairs"] = pairs
     # A disagreement at the identical or environment-moved layer is the finding this view exists
-    # to surface, and the tightest-layer rule can bury one: a group holding an agreeing pair at
-    # the identical layer answers `repeat` even when a second pair disagreed one layer out. So
-    # every such pair is listed here as well, with its own layer and verdict, and the same list
-    # is collected view-wide. The row's `layer` and `verdict` still follow KTD2's tightest-layer
-    # rule unchanged; this adds what that rule does not say, it does not replace it.
+    # to surface. Every such pair is listed here with its own layer and verdict, and the same list
+    # is collected view-wide.
     answer["disagreements"] = [p for p in pairs
                                if p["layer"] in (LAYER_IDENTICAL, LAYER_ENV_MOVED) and not p["agree"]]
+    counts: dict[str, int] = defaultdict(int)
+    for p in pairs:
+        counts[p["verdict"]] += 1
+    answer["verdict_counts"] = dict(sorted(counts.items()))
 
+    # KTD2's tightest-layer answer, kept under its own name. It is the right answer for one pair
+    # and the wrong one for a group: a group holding an agreeing pair at the identical layer
+    # reads `repeat` there even when a second pair disagreed one layer out.
+    tightest = None
     for layer in LAYER_ORDER:
         here = [p for p in pairs if p["layer"] == layer]
         if not here:
@@ -813,12 +827,28 @@ def compare_group(step_name: str, selected: str, members: list[dict]) -> dict:
             verdict = "suspected-nondeterminism" if layer == LAYER_IDENTICAL else "environment-associated"
         else:
             verdict = "repeat"
-        answer.update({"layer": layer, "verdict": verdict,
-                       "pairs_at_layer": len(here), "disagreeing_pairs_at_layer": len(disagreeing),
-                       "gate_identity": one_identity(here)})
+        tightest = {"layer": layer, "verdict": verdict, "pairs_at_layer": len(here),
+                    "disagreeing_pairs_at_layer": len(disagreeing)}
+        break
+
+    # The group row carries its most severe finding and how many pairs said it. Severity is
+    # GROUP_SEVERITY's order; the no-data answers rank below all of it and are decided below.
+    for verdict in GROUP_SEVERITY:
+        said = [p for p in pairs if p["verdict"] == verdict]
+        if not said:
+            continue
+        layer = said[0]["layer"] if verdict != "repeat" else next(
+            lay for lay in LAYER_ORDER if any(p["layer"] == lay for p in said))
+        here = [p for p in pairs if p["layer"] == layer]
+        answer.update({"layer": layer, "verdict": verdict, "verdict_count": len(said),
+                       "pairs_at_layer": len(here),
+                       "disagreeing_pairs_at_layer": sum(1 for p in here if not p["agree"]),
+                       "gate_identity": one_identity(said), "tightest": tightest})
         return answer
 
     # No layer has a pair. Say which kind of nothing it is.
+    answer["tightest"] = None
+    answer["verdict_count"] = 0
     answer["layer"] = LAYER_NO_DATA
     answer["pairs_at_layer"] = 0
     answer["disagreeing_pairs_at_layer"] = 0

@@ -11,6 +11,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import shutil
 import subprocess
 import sys
 import time
@@ -1039,3 +1040,234 @@ def test_rerunning_record_rebuilds_the_summary_and_leaves_the_ledger_untouched(t
         "the append-only ledger is what preserves the history, so rewriting the summary is safe"
     assert grade.GRADES_IS_DERIVED in grade.__doc__
     assert grade.GRADES_IS_DERIVED in (grade.write_grades.__doc__ or "")
+
+
+# ---------------------------------------------------------------- compare (U8) and its retry row (U10)
+
+
+def _cmp_step(index, name, status="pass", env=None, sig=None, log=None):
+    return {"index": index, "name": name, "kind": "static", "command": "true", "sandbox_only": False,
+            "status": status, "exit": 0 if status == "pass" else 1, "duration_ms": 1000, "log": log,
+            "log_sha256": None, "environment": env or {}, "environment_status": "recorded" if env else "unknown",
+            "failure_signature": sig}
+
+
+def _cmp_bundle(root: Path, name: str, *, milestone="950", tree="t" * 40, gch="g" * 64, status="pass",
+                env=None, sig=None, step="component-suite", produced_by="integrate", dirty=False,
+                started="2026-09-17T10:00:00-05:00", log_text=None, selected=None):
+    d = root / "logs" / "milestones" / "evidence" / name
+    (d / "steps").mkdir(parents=True, exist_ok=True)
+    log = None
+    if log_text is not None:
+        log = "steps/2-%s.log" % step
+        (d / log).write_text(log_text)
+    ev = {"schema": 1, "milestone": milestone, "where": "sandbox-integration", "produced_by": produced_by,
+          "dirty": dirty, "tree": tree, "sha": "s" * 40, "gate_content_hash": gch, "definition_hash": "d" * 64,
+          "verdict": status, "exit": 0 if status == "pass" else 1,
+          "failed_step": None if status == "pass" else step, "selected": selected,
+          "started_at": started, "finished_at": started, "counts": {},
+          "steps": [_cmp_step(1, "setup"), _cmp_step(2, step, status, env, sig, log)]}
+    (d / "evidence.json").write_text(json.dumps(ev))
+    return "logs/milestones/evidence/" + name
+
+
+def _cmp_project(tmp_path: Path, config: str = "") -> Path:
+    root = make_project(tmp_path, "", config)
+    (root / "logs" / "milestones" / "evidence").mkdir(parents=True, exist_ok=True)
+    return root
+
+
+def _ask(root: Path, *args: str) -> dict:
+    pytest.importorskip("duckdb", reason="compare answers from views.py, which needs duckdb")
+    out = subprocess.run([sys.executable, str(GRADE), "compare", "--project", str(root), "--json", *args],
+                         capture_output=True, text=True)
+    assert out.returncode == 0, out.stderr
+    return json.loads(out.stdout)
+
+
+def test_compare_the_pnpm_pair_is_environment_associated_and_declined(tmp_path):
+    """The incident's shape: same tree and gate, pnpm moved, the failing log names the mismatch."""
+    root = _cmp_project(tmp_path)
+    _cmp_bundle(root, "950-synthetic-a", env={"pnpm": "12.4.1"}, started="2026-09-17T10:00:00-05:00")
+    rel = _cmp_bundle(root, "950-synthetic-b", status="fail", env={"pnpm": "12.4.2"},
+                      started="2026-09-17T10:10:00-05:00",
+                      log_text="ERR_PNPM_BAD_PM_VERSION This project is configured to use 12.4.1\n")
+    a = _ask(root, "950")
+    assert a["question"]["bundle"] == rel and a["question"]["step"] == "component-suite"
+    assert a["layer"] == "same code, environment moved"
+    assert a["verdict"] == "environment-associated"
+    assert a["environment_moved"] == ["pnpm"]
+    # both hashes, both sides
+    assert a["this"]["tree"] == "t" * 40 and a["other"]["tree"] == "t" * 40
+    assert a["this"]["gate_content_hash"] == "g" * 64 and a["other"]["gate_content_hash"] == "g" * 64
+    assert a["reach"]["executed"] == 2
+    # the recorded signature was absent, so it came from the sealed log, and says so
+    assert a["this"]["failure_signature"] == "toolchain-mismatch: ERR_PNPM_BAD_PM_VERSION"
+    assert a["this"]["signature_source"] == "log-derived"
+    assert a["advice"]["retry"] == "decline"
+
+
+def test_compare_environment_associated_without_a_mismatch_signature_is_unchanged(tmp_path):
+    root = _cmp_project(tmp_path)
+    _cmp_bundle(root, "951-synthetic-a", milestone="951", env={"pnpm": "12.4.1"})
+    _cmp_bundle(root, "951-synthetic-b", milestone="951", status="fail", env={"pnpm": "12.4.2"},
+                sig="log: 3 tests failed", started="2026-09-17T10:10:00-05:00")
+    a = _ask(root, "951")
+    assert a["verdict"] == "environment-associated"
+    assert a["this"]["signature_source"] == "recorded"
+    assert a["advice"]["retry"] == "unchanged"
+
+
+def test_compare_same_environment_disagreement_retries_once_and_no_more(tmp_path):
+    root = _cmp_project(tmp_path)
+    _cmp_bundle(root, "952-synthetic-a", milestone="952", env={"node": "20"})
+    _cmp_bundle(root, "952-synthetic-b", milestone="952", status="fail", env={"node": "20"},
+                started="2026-09-17T10:10:00-05:00")
+    a = _ask(root, "952")
+    assert a["layer"] == "identical" and a["verdict"] == "suspected-nondeterminism"
+    assert a["advice"]["retry"] == "retry-once"
+    # the driver records the retry it consulted for; a second ask on the same tree and step declines
+    (root / ".milestones" / "events.jsonl").write_text(json.dumps({
+        "type": "retry", "change_id": "milestone:952", "at": "2026-09-17T10:11:00-05:00",
+        "step": "component-suite", "tree": "t" * 40, "verdict": "suspected-nondeterminism",
+        "advice": "retry-once"}) + "\n")
+    b = _ask(root, "952")
+    assert b["verdict"] == "suspected-nondeterminism"
+    assert b["advice"]["retry"] == "decline"
+
+
+def test_compare_a_repeat_changes_nothing(tmp_path):
+    root = _cmp_project(tmp_path)
+    for i, name in enumerate(("953-synthetic-a", "953-synthetic-b")):
+        _cmp_bundle(root, name, milestone="953", status="fail", env={"node": "20"},
+                    started="2026-09-17T10:%02d:00-05:00" % i)
+    a = _ask(root, "953")
+    assert a["layer"] == "identical" and a["verdict"] == "repeat"
+    assert a["advice"]["retry"] == "unchanged"
+
+
+def test_compare_step_history_reads_the_pass_rate_against_the_config_floor(tmp_path):
+    root = _cmp_project(tmp_path)
+    for i, st in enumerate(("fail", "fail", "pass")):
+        _cmp_bundle(root, "954-synthetic-%d" % i, milestone="954", tree=str(i) * 40, status=st,
+                    started="2026-09-17T09:%02d:00-05:00" % i)
+    rel = _cmp_bundle(root, "954-synthetic-z", milestone="954", tree="z" * 40, status="fail",
+                      started="2026-09-17T10:00:00-05:00")
+    a = _ask(root, "--bundle", rel)
+    assert a["verdict"] == "step-history"
+    assert a["pass_rate"] == {"passed": 1, "executed": 4, "rate": 0.25}
+    assert a["config"]["COMPARE_MIN_PASS_RATE"] == 0.5
+    assert a["config"]["COMPARE_MIN_PASS_RATE_source"] == "default"
+    assert a["advice"]["retry"] == "decline"
+    (root / ".milestones" / "config").write_text("COMPARE_MIN_PASS_RATE=0.2\n")
+    b = _ask(root, "--bundle", rel)
+    assert b["config"]["COMPARE_MIN_PASS_RATE_source"] == "config"
+    assert b["advice"]["retry"] == "unchanged"
+
+
+def test_compare_step_history_below_the_minimum_reach_is_insufficient(tmp_path):
+    root = _cmp_project(tmp_path)
+    _cmp_bundle(root, "955-synthetic-a", milestone="955", tree="a" * 40)
+    rel = _cmp_bundle(root, "955-synthetic-b", milestone="955", tree="b" * 40, status="fail",
+                      started="2026-09-17T10:10:00-05:00")
+    a = _ask(root, "--bundle", rel)
+    assert a["layer"] == "same gate, different code"
+    assert a["verdict"] == "insufficient-reach"
+    assert a["advice"]["retry"] == "unchanged"
+
+
+def test_compare_a_step_never_seen_is_a_first_observation(tmp_path):
+    root = _cmp_project(tmp_path)
+    _cmp_bundle(root, "956-synthetic-a", milestone="956", status="fail", step="brand-new-suite")
+    a = _ask(root, "956")
+    assert a["verdict"] == "first-observation"
+    assert a["advice"]["retry"] == "unchanged"
+
+
+def test_compare_a_host_change_with_no_gate_steps_answers_unknown(tmp_path):
+    root = _cmp_project(tmp_path)
+    a = _ask(root, "--change", "host:tidy-flags")
+    assert a["verdict"] == "unknown" and a["reason"].startswith("no-gate-steps")
+    assert a["advice"]["retry"] == "unchanged"
+
+
+def test_compare_a_dirty_bundle_is_not_compared(tmp_path):
+    root = _cmp_project(tmp_path)
+    _cmp_bundle(root, "957-synthetic-a", milestone="957", status="fail", dirty=True)
+    a = _ask(root, "957")
+    assert a["verdict"] == "unknown" and "not-comparable" in a["reason"]
+
+
+def test_compare_writes_nothing_on_repeated_invocation(tmp_path):
+    root = _cmp_project(tmp_path)
+    _cmp_bundle(root, "958-synthetic-a", milestone="958", env={"node": "20"})
+    _cmp_bundle(root, "958-synthetic-b", milestone="958", status="fail", env={"node": "21"},
+                started="2026-09-17T10:10:00-05:00")
+    (root / ".milestones" / "events.jsonl").write_text('{"type": "stage", "change_id": "milestone:958"}\n')
+
+    def snapshot():
+        return {str(p.relative_to(root)): p.read_bytes() for p in sorted(root.rglob("*")) if p.is_file()}
+
+    before = snapshot()
+    for _ in range(3):
+        _ask(root, "958")
+    assert snapshot() == before
+
+
+def test_compare_without_duckdb_answers_unknown_and_exits_0(tmp_path):
+    """The bare-python3 path: no duckdb here and no uv on PATH, so the answer is unknown, never a
+    traceback and never a guess."""
+    root = _cmp_project(tmp_path)
+    _cmp_bundle(root, "959-synthetic-a", milestone="959", status="fail")
+    env = {"PATH": "/usr/bin:/bin", "HOME": str(tmp_path)}
+    py = "/usr/bin/python3"
+    if not Path(py).exists() or subprocess.run([py, "-c", "import duckdb"], capture_output=True).returncode == 0:
+        pytest.skip("needs a system python3 without duckdb")
+    out = subprocess.run([py, str(GRADE), "compare", "959", "--project", str(root), "--json"],
+                         capture_output=True, text=True, env=env)
+    assert out.returncode == 0, out.stderr
+    a = json.loads(out.stdout)
+    assert a["verdict"] == "unknown"
+    assert a["advice"]["retry"] == "unchanged"
+
+
+def test_compare_resolves_duckdb_through_uv_with_no_with_flag(tmp_path):
+    """The driver's real call path: `uv run grade.py compare`, no --with. Without the inline
+    metadata this takes the exit-0 fallback and every recorded reason reads `unknown`."""
+    uv = shutil.which("uv")
+    if not uv:
+        pytest.skip("uv is not on PATH")
+    root = _cmp_project(tmp_path)
+    _cmp_bundle(root, "960-synthetic-a", milestone="960", env={"node": "20"})
+    _cmp_bundle(root, "960-synthetic-b", milestone="960", status="fail", env={"node": "20"},
+                started="2026-09-17T10:10:00-05:00")
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("VIRTUAL_ENV", "PYTHONPATH", "UV_PROJECT"))}
+    # Drop every virtual environment from PATH: pytest itself may be running under a uv
+    # environment that has duckdb, and uv would otherwise reuse that interpreter.
+    env["PATH"] = os.pathsep.join(p for p in os.environ.get("PATH", "").split(os.pathsep)
+                                  if p and not (Path(p).parent / "pyvenv.cfg").exists())
+    env.pop("UV", None)
+    env.pop("UV_RUN_RECURSION_DEPTH", None)
+    out = subprocess.run([uv, "run", "--quiet", "--no-project", str(GRADE), "compare", "960",
+                          "--project", str(root), "--json"], capture_output=True, text=True, env=env, cwd=tmp_path)
+    assert out.returncode == 0, out.stderr
+    a = json.loads(out.stdout)
+    assert a["engine"].startswith("duckdb"), a
+    # answered by the interpreter uv built from grade.py's own inline metadata, not a nested uv
+    assert a["views_via"] == "interpreter", a
+    assert a["verdict"] == "suspected-nondeterminism"
+
+
+def test_every_verdict_has_exactly_one_retry_row():
+    cfg = dict(grade.COMPARE_DEFAULTS)
+    for v in grade.COMPARE_VERDICTS:
+        adv = grade.retry_advice({"verdict": v, "pass_rate": {"rate": 0.9}, "this": {}}, cfg, [])
+        assert adv["retry"] in grade.RETRY_ADVICE
+        if v != "suspected-nondeterminism":
+            assert adv["retry"] in ("unchanged", "decline")
+
+
+def test_failure_signature_names_the_pnpm_mismatch_and_refuses_a_secret():
+    assert grade.failure_signature("x\nERR_PNPM_BAD_PM_VERSION blah\n") == "toolchain-mismatch: ERR_PNPM_BAD_PM_VERSION"
+    assert grade.failure_signature("just: command not found\n") == "missing-tool: just"
+    assert grade.failure_signature("boom ghp_abcdefghijklmnop1234\n") == "refused: secret-shaped"
