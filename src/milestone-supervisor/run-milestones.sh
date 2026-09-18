@@ -353,6 +353,22 @@ do_init() {
     echo "$line" >> "$gi"; added=1
   done < "$tpl/gitignore-lines"
   if (( added )); then echo "wrote .gitignore lines"; else echo "kept .gitignore"; fi
+  # The pre-commit hook refuses a commit while a gate is running, which is otherwise a rule the
+  # supervisor has to remember: a gate checks at the end that HEAD and the tracked tree are what it
+  # gated, so a commit landing mid-run spends the whole gate after it has already passed. An
+  # existing hook is left alone -- a project's own hook is not this driver's to replace.
+  local hookdir hook
+  hookdir="$(git -C "$REPO" rev-parse --git-path hooks 2> /dev/null)" || hookdir=""
+  if [[ -n "$hookdir" ]]; then
+    [[ "$hookdir" = /* ]] || hookdir="$REPO/$hookdir"
+    mkdir -p "$hookdir"
+    hook="$hookdir/pre-commit"
+    if [[ -e "$hook" ]]; then
+      echo "kept the existing pre-commit hook (this skill's is templates/pre-commit)"
+    else
+      cp "$tpl/pre-commit" "$hook" && chmod +x "$hook" && echo "wrote $(realpath --relative-to="$REPO" "$hook" 2> /dev/null || echo "$hook")"
+    fi
+  fi
   cat <<'EOF'
 
 Still to fill in before the first launch:

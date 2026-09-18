@@ -258,7 +258,47 @@ def build_local():
                               domain=meta["domain"],
                               install="local skill -> ~/.claude/skills", modified=False))
 
+def containers_mounting_build():
+    """Running containers with a bind mount under BUILD, as [(name, source), ...].
+
+    main() removes BUILD and rebuilds it. Sandboxes bind-mount build/skills/<skill> directly --
+    28 of them in one observed container -- so removing it pulls the directory out from under a
+    live mount while an agent is working in it. Docker being absent or unreachable is not a
+    licence to proceed blind, so it is reported as unknown and refuses too.
+    """
+    try:
+        names = subprocess.run(["docker", "ps", "--format", "{{.Names}}"],
+                               capture_output=True, text=True, timeout=20)
+    except Exception as e:
+        return [("<docker unavailable: %s>" % e, "")]
+    if names.returncode != 0:
+        return [("<docker ps failed: %s>" % names.stderr.strip()[:120], "")]
+    hits = []
+    for name in [n for n in names.stdout.split("\n") if n.strip()]:
+        try:
+            out = subprocess.run(
+                ["docker", "inspect", name, "--format",
+                 "{{range .Mounts}}{{.Source}}\n{{end}}"],
+                capture_output=True, text=True, timeout=20)
+        except Exception:
+            continue
+        for src in out.stdout.split("\n"):
+            src = src.strip()
+            if src and (src == BUILD or src.startswith(BUILD + os.sep)):
+                hits.append((name, src))
+                break
+    return hits
+
+
 def main():
+    mounted = containers_mounting_build()
+    if mounted:
+        print("refusing to rebuild: a running container is using build/", file=sys.stderr)
+        for name, src in mounted:
+            print("  %s  %s" % (name, src or ""), file=sys.stderr)
+        print("\nRebuilding removes build/ and recreates it, which would pull these directories out\n"
+              "from under a live mount. Wait until the containers exit, then build.", file=sys.stderr)
+        sys.exit(3)
     if os.path.isdir(BUILD):
         shutil.rmtree(BUILD)
     os.makedirs(os.path.join(BUILD, "skills"))

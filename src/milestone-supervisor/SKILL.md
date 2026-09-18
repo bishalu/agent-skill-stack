@@ -28,7 +28,7 @@ The supervisor does the shipping tail through `run-milestones.sh integrate`: mer
 
 A supervisor session can die under a running milestone; the units keep running, and a VM death ends everything at once. The first acts of a session, in order:
 
-1. Read `.milestones/STATUS.md`: where every milestone stands (merged commit, gate evidence, unmet criteria, blockers, next action). A Next action starting `ESCALATED:` is an exhausted budget waiting on the owner (see "Budgets and escalation").
+1. Read `.milestones/STATUS.md`: where every milestone stands (merged commit, gate evidence, unmet criteria, blockers, next action). A Next action starting `ESCALATED:` is an exhausted budget waiting on the owner (see [`APPROVALS.md`](APPROVALS.md)).
 2. `run-milestones.sh status`: each sandbox's state, derived from Docker, the launcher and the systemd unit.
 3. `run-milestones.sh resume`: for every sandbox that is not running or finished, what happened and the exact finishing command. Read the diagnosis against the log before issuing it with `--issue`, because a wrong finishing turn costs a model run and can double-apply fixes. `agent-sandbox status --reconcile` corrects run records whose containers are gone.
 4. `run-milestones.sh audit`: one line per STATUS row with a Merged commit, `verified`, `stale`, `unverified` or `pre-evidence`. It writes nothing. A `stale` or `unverified` row is a finding for the owner: that commit reached the remote without a delivery record that still holds.
@@ -57,11 +57,11 @@ From the project root:
 
 A launch writes `.milestones/acceptance/N.json` from the milestone's `Exit:` paragraph when it is absent, and refuses (exit 2, nothing launched) when the record and that paragraph disagree or when no criteria extract: the record is the single copy of the exit criteria. The brief carries them as `N.c<i>: <text>` lines with the rule to cite the ids in the plan and report rather than restate them, so the report's measurements line up with the acceptance record without a second copy to drift.
 
-The driver launches one milestone per call as a transient systemd user unit, so the run outlives this session, and returns as soon as systemd accepts the unit, printing the unit name and its log path under `logs/milestones/`. It refuses two milestones in one call: the supervisor reviews each milestone on its own. Fresh sandbox when the milestone opens a new area; `--sandbox` with the previous id when it builds directly on that branch. A deploy milestone needs `--deploy`, and the owner's yes before that flag. A launch of a milestone whose attempt budget is spent refuses (see "Budgets and escalation").
+The driver launches one milestone per call as a transient systemd user unit, so the run outlives this session, and returns as soon as systemd accepts the unit, printing the unit name and its log path under `logs/milestones/`. It refuses two milestones in one call: the supervisor reviews each milestone on its own. Fresh sandbox when the milestone opens a new area; `--sandbox` with the previous id when it builds directly on that branch. A deploy milestone needs `--deploy`, and the owner's yes before that flag. A launch of a milestone whose attempt budget is spent refuses (see [`APPROVALS.md`](APPROVALS.md)).
 
 Resources come from `.milestones/config`: `MEMORY` and `CPUS` for every milestone, `MEMORY_N` and `CPUS_N` for one; likewise `MODEL` and `EFFORT`, with `MODEL_N` and `EFFORT_N`, for the model and effort the agent runs at. Set them from the milestone's shape: a milestone that plans a new subsystem, touches an external boundary or deploys gets the strongest model at high effort; a docs, measurement or follow-up milestone runs a tier down. Unset means the sandbox account's default, which is not necessarily the supervisor's own model, so set `MODEL` explicitly. The cap for everything the supervisor runs, in the sandbox or as its own subagents, is Opus: the supervisor session may run on a stronger model, and the agents and subagents must not inherit it. When dispatching subagents, pass the model on every call: `opus` for the strong tier (correctness, security, adversarial reviewers, validators, fix workers), `sonnet` for the rest. Write the reason next to the key. Size them to the job: a milestone that runs onnxruntime or a full test suite gets more memory than a documentation milestone, and the host's admission budget bounds the total. Admission inside `agent-sandbox` refuses a launch when the memory budget, the memory floor, the disk floor or the memory log's freshness says no, with exit code 3 and the reasons; the driver writes them to `chain.log`. A refusal is information, not a retry.
 
-Every edit to `.milestones/config` or `config.local` changes the gate definition hash, so the owner has to approve the new definition before the next delivery (see "Owner approvals"). Batch config changes and ask once.
+Every edit to `.milestones/config` or `config.local` changes the gate definition hash, so the owner has to approve the new definition before the next delivery (see [`APPROVALS.md`](APPROVALS.md)). Batch config changes and ask once.
 
 `run-milestones.sh config N` prints what milestone N resolves to (resources, model, lane, evaluation, gate setup, each gate step, where integrate gates, budgets); read it before a launch you have not run before.
 
@@ -116,41 +116,14 @@ Read the report, then the CE artifacts, then the evidence, then the tree. In ord
 
 Write the Unmet criteria, Open blockers and Next action cells of the milestone's `STATUS.md` row.
 
-Done when each item has a written verdict in the chain log, pass or the specific gap, every finding is logged as an event (see "Logging"), and the STATUS row says the same.
+Done when each item has a written verdict in the chain log, pass or the specific gap, every finding is logged as an event (see [`LOGGING.md`](LOGGING.md)), and the STATUS row says the same.
 
-#### Acceptance
+#### Acceptance and planted defects
 
-`integrate` accepts a milestone only when every exit criterion has sealed evidence or an owner waiver. Start the record at review:
-
-```
-run-milestones.sh accept N --init
-```
-
-It splits the "Exit:" paragraph of milestone N's section into `.milestones/acceptance/N.json` with ids `N.c1`, `N.c2` and so on, and no evidence. Each criterion is then filled with one of two kinds of evidence:
-
-- A step of a sealed integrate bundle, and the test ids in that step's log that exercise the criterion: `accept N --criterion N.c2 --evidence bundle:<bundle>#<step>:<test id>[,<test id>...]`. Only a bundle `integrate` produced qualifies (clean, milestone N's, the step passed, its log matching its seal and naming every test id as a whole token). Cite the tests that would fail if the promise broke, not every test in the step.
-- A caught mutation: `accept N --criterion N.c3 --evidence mutation:<line of mutations/N.jsonl, or its patched seal>`. Only a `caught` verdict whose patch cites this criterion qualifies.
-
-An evaluator's `met` line is context only: attach it with `--context evaluator:<text>` if it helps the owner, never as evidence. A criterion no check can reach needs the owner's `criterion-waiver` approval.
-
-The integrate bundle exists only once `integrate` has gated, so the order is: mutation evidence at review; then `integrate`, which gates and, with criteria still open, refuses with `refused: acceptance incomplete`, keeps the merge local and prints the sealed bundle and the exact `accept` and `approve` commands; then `accept` against that bundle; then `integrate <id> --evidence <bundle>`, or `integrate` again. Evidence counts only on the gated tree and the current gate definition hash, so a code change or a definition change after it means gating and accepting again.
-
-#### Planted defects
-
-Before `integrate`, find out whether the gate would notice the milestone's riskiest promises breaking. Write one to three defect patches, or take them from the evaluator's "Defect patches" section. Each patch:
-
-- aims at what would hurt most if silently broken: authorization, persistence, the interaction the spec names;
-- is written from the spec section, never from the milestone's tests or report, reading the code only to find where the promise is kept;
-- starts with a `# criterion: <id or text>` line before its first diff, naming the exit criterion it breaks, or `# criterion: appendix <path> §<section>` for a contract only the appendices state, such as a tenancy guard. `mutate` checks that the target tree holds that file and a heading with that section, records `criterion_kind=appendix`, and `accept` refuses such a record as evidence for an exit criterion: it proves the appendix contract, and may be cited as context;
-- touches no gate definition file, no file a gate step or `GATE_SETUP` or `GATE_ENV` names, nothing under `.milestones/` and nothing outside the repository (`mutate` refuses those).
-
-Save each as `.milestones/mutations/N-<slug>.patch` and run:
-
-```
-run-milestones.sh mutate N .milestones/mutations/N-<slug>.patch [--steps name,name]
-```
-
-It gates a temporary merge of the sandbox branch into the integration branch head (the baseline, which must pass), applies the patch, gates again running every step, and appends the verdict to `.milestones/mutations/N.jsonl`. `caught` (an integration or replay step failed) is acceptance evidence for the cited criterion. `missed`, or `caught-static` (only lint or types noticed), becomes a finishing turn: the agent adds the test that fails on that defect. `inconclusive` means the step that would catch it is `sandbox-only` and did not run on the host; re-run it where that step runs with `mutate N <patch> --where sandbox`, which overrides `INTEGRATE_GATE_WHERE` for that run alone. Do not edit the config for it: that changes the gate definition hash and costs the owner a fresh `gate-definition` approval.
+A criterion is met only when a passing gate step proves it. [`EVIDENCE.md`](EVIDENCE.md) carries
+how a criterion is bound to evidence, what `integrate` refuses when it is not, and the planted-defect
+protocol that tests whether the gate would have caught a real one. Read it when reviewing criteria,
+when a delivery refuses as acceptance incomplete, or before running a planted defect.
 
 ### 5. Fix or escalate
 
@@ -214,53 +187,17 @@ When the owner is next present, ask for their minutes and anything the milestone
 
 Done when `chain.log` holds the `delivery milestone=N` line and the push, the milestone's STATUS row shows the merged commit, `run-milestones.sh audit` reads `verified` for it, and `grades.jsonl` has its line.
 
-## Owner approvals
+## Owner approvals, budgets and escalation
 
-Some things the owner decides. Each is given with `run-milestones.sh approve`, and `APPROVAL_MODE` in `.milestones/config` says who may give it:
-
-- `approve N criterion-waiver N.c<i>...`: an exit criterion accepted without evidence.
-- `approve N weakening <hit kind> <path>...`: a weakening-scan hit (`skip-marker`, `removed-assert`, `removed-test`, `deleted-test`, `snapshot`), approved for the path's current blob on the candidate branch, so a later change to the file is unapproved again.
-- `approve N gate-config <path>...`: a change to a file that defines the gate (`GATE_DEFINITION_GLOBS`, or a file a step, `GATE_SETUP` or `GATE_ENV` names).
-- `approve N gate-definition`: the current gate definition hash, over the step list, `GATE_SETUP`, `GATE_ENV`, `.milestones/config`, `config.local`, the driver and the `MAX_*` budget keys. Needed after any change to one of those, and once after installing a new driver: the first delivery after an install refuses until the owner approves the new definition.
-- `approve N budget <failed_gates|finishing_turns|wall_hours>...`: one more attempt once that budget is exhausted.
-
-`approve` appends to `.milestones/approvals/N.md` and commits that file alone. Readers use the committed file and ignore any line not in the exact format. Every entry records who granted it, and every entry written emits an `approval` event carrying the same `granted_by`, so `grade.py report` shows how much of a run went through unreviewed.
-
-**`APPROVAL_MODE=supervisor` (the default) runs the whole spec unattended.** The supervisor records the approvals itself: each entry is written `confirm="-" by=supervisor reason="..."`, the reason names the integrate or delivery that needed it, and the log says so at the moment it happens. It covers weakening hits, gate-config changes, the gate definition and an exhausted budget. Anything the supervisor approves for itself is still in the ledger and still in `approvals/N.md` for the owner to read afterwards.
-
-**`APPROVAL_MODE=owner` asks the owner every time.** `approve` then refuses unless stdin is a terminal, prints the lines it will write, and writes them only when the owner types `approve N <kind>` exactly. The supervisor's tool shell has no terminal, so it cannot give an approval: when `integrate` refuses for want of one, put the printed `approve` command, the diff or hash it covers and your reading of it in front of the owner, and wait.
-
-**A criterion waiver is the owner's in both modes.** It says an exit criterion was met with no evidence, which is the one approval that cannot be checked afterwards, so `approve --as supervisor` refuses it. An unattended run that reaches an unevidenced criterion stops and escalates rather than waiving it. The unattended mode removes the owner from the loop; it does not remove the evidence requirement.
-
-## Budgets and escalation
-
-Each milestone has three attempt budgets: failed gates (`MAX_FAILED_GATES`, default 3), finishing turns (`MAX_FINISHING_TURNS`, default 3) and wall hours since its first launch (`MAX_HOURS`, default 24), each with a `_N` override. Counts are the larger of the `events.jsonl` and `chain.log` counts, so neither ledger alone resets them. When one is spent, a launch, `--continue`, `--gate`, `integrate` or `mutate` of that milestone refuses with exit 2, sets its STATUS Next action to `ESCALATED: ...` (left uncommitted), and keeps the sandboxes and bundles.
-
-An exhausted budget is a stop, not a retry. Write into `chain.log` what the attempts were and why each failed, then put the milestone in front of the owner with a recommendation: one more attempt (`approve N budget <name>`), a spec change, or a cut. Under `APPROVAL_MODE=supervisor` the supervisor grants that one more attempt itself and logs it with `granted_by=supervisor`, up to `MAX_SELF_EXTENSIONS` (default 2) per budget per milestone. Past that the milestone stops and waits for the owner whatever the mode, because a supervisor that always granted itself one more attempt would make the budget a slower loop rather than a stop, and exhaustion would never mean anything. A budget that keeps needing extensions is the signal to read: on milestone 11 it counted five failed gates that were all environment defects, not defects in the milestone's code. A budget key edited in config changes the gate definition, so raising a limit also needs `approve N gate-definition`.
+[`APPROVALS.md`](APPROVALS.md) carries the approval kinds and what each one covers, who may grant
+them under which `APPROVAL_MODE`, the budgets that bound a milestone, and what escalation does. Read
+it when the weakening scan hits, when a gate definition or gate config changes, when a budget is
+exhausted, or when a milestone escalates.
 
 ## Logging
 
-The events ledger, `.milestones/events.jsonl`, is how the process is judged later; write to it as things happen, not from memory at the end. It is append-only, and it is where the history lives: `grades.jsonl` beside it is a derived current summary rebuilt from these ledgers, so re-grading a milestone replaces its line and erases none of its acceptance, findings or effort. The driver writes integrate, push, budget, mutation, acceptance, finishing-turn and gate-failure events itself. A gate failure is recorded once: the sandbox post-turn gate writes the `gate FAIL` finding, and the integrate routes write the integrate event instead, because a finding beside it would count the same failure twice. The supervisor writes two kinds:
-
-```
-python3 ~/.claude/skills/milestone-supervisor/grade.py event finding --change milestone:N \
-  stage=<stage> raised_stage=<stage> title='<one line>' confirmation=<executable|reviewer|owner> [reviewer=<name>] [step=<step>] [bundle=<bundle>] \
-  [expectation='<what was violated>'] [observed='<what happened>'] [trigger='<the conditions>'] [consequence='<what it cost>'] \
-  [causes='[{"cause": "<one cause>", "status": "suspected|confirmed"}]'] [learning=docs/solutions/<file>.md] [learning_recurrence='<the earlier occurrence>|unknown']
-python3 ~/.claude/skills/milestone-supervisor/grade.py event intervention --change milestone:N \
-  actor=<supervisor|owner|agent> intervention_class=<environment|context|reconciliation|spec> minutes=<M> detail='<what>'
-```
-
-- A `spec-clarification` finding also takes `kind=<conflict|reinterpretation|uncovered-appendix>`; no other stage takes a kind.
-- Plan doc-review is logged from its commit, not by hand: `grade.py plan-review N --commit <sha> [--minutes M] [--tokens T]` writes one `plan-doc-review` finding per changed section of the plan file that commit modifies, plus a stage event carrying the minutes and tokens. It refuses a commit that adds the plan rather than modifying it, which is why the standing rules have the plan committed before `ce-doc-review` and its corrections in their own commit. The report shows plan review as corrections applied against the escapes attributed to it, and never lists it as a drop candidate.
-- A finding names the stage it was found at in `stage` (`spec-clarification`, `plan-doc-review`, `code-review`, `supervisor-review`, `evaluator`, `gate`, `mutate`, `integrate`, `owner`) and how it was confirmed: `executable` only when a failing check exposed it, `reviewer` when one or more agents asserted it, `owner` when the owner found it. Agreement between reviewers never makes a finding `executable`. When a check later confirms it, log the same title again with `confirmation=executable`.
-- **Always set `raised_stage`**: the stage that raised the issue, as against `stage`, the stage that found it. They are usually the same and the field is still written, because a finding with no `raised_stage` cannot be told apart from one raised where it was found, and the two answer different questions. Nothing here computes containment from them; the capture comes first.
-- A finding may say what it means as well as what it is: `expectation` (what was violated), `observed`, `trigger` (the conditions), `consequence`. `causes` is a list, may be empty, and may hold the cause `unknown`; every entry says `suspected` or `confirmed`, so a finding is never forced to a single cause. Leave `valid`, `uniqueness`, `actionable` and `consequential` unset at capture — they are a later pass's, not a guess at the moment of writing.
-- `learning=<path>` cites the learning the finding came from, and `learning_recurrence` names the earlier occurrence it recurs from, or `unknown` where none is identifiable. **A learning reference records that a learning was reused, never that it worked.** Do not report reuse as effectiveness, in a report or anywhere else; whether the learning prevented a recurrence or moved its detection earlier is a question a later analysis asks of these two fields, not something this capture answers.
-- `accept` writes an `acceptance` event itself, one per criterion it binds: the criterion, the spec version it was judged against, the candidate revision, the evidence and its kind. `.milestones/acceptance/N.json` stays the record `integrate` reads; the event is the history of who bound what, and nothing reads it for a decision.
-- An intervention is anything the supervisor or owner did so the run could continue: `environment` (a tool installed, a seed fixed), `context` (information the agent lacked), `reconciliation` (ledgers, branches or reports brought back into agreement), `spec` (the spec clarified or changed). Minutes are required unless the actor is the owner.
-
-Every 10 changes, run `python3 ~/.claude/skills/milestone-supervisor/grade.py report --last 10` and act on it: narrow or drop a stage with no confirmed catch in the window, and fix the cause of the top intervention class. Gate failures the driver wrote are listed apart from findings. Write what you changed, or why you changed nothing, into `chain.log`.
+[`LOGGING.md`](LOGGING.md) carries the formats: what belongs in `chain.log`, in a `STATUS.md` row and
+in a milestone report, and how each is read back. Read it when writing one or reading one.
 
 ## Limits of these controls
 
