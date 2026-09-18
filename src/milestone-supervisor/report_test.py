@@ -835,3 +835,47 @@ def test_the_report_over_a_corpus_copy(tmp_path):
     assert meta["panel_state"]["containment"]["producer"] == "finding.raised_stage"
     for p in meta["contrast"]["pairs"]:
         assert grade.contrast_ratio(grade.srgb(p["ink"]), grade.srgb(p["ground"])) >= 4.5, p
+
+
+# ---------------------------------------------------------------- the run records the journey needs
+
+
+def test_without_run_records_the_journey_says_so_instead_of_drawing_zero():
+    tl = envelope("timeline", [
+        {"change_id": "milestone:910", "kind": "milestone", "grade_record": True, "events": 3,
+         "window_start": "2026-09-17T09:00:00-05:00", "window_end": "2026-09-19T12:00:00-05:00",
+         "elapsed_wall_minutes": 3658.0, "container_minutes": 400.0, "container_exceeds_elapsed": False,
+         "observed_minutes": 0.0, "observed_intervals": [], "observation_sources": [],
+         "observation_coverage": "gate runs only",
+         "unattributed_minutes": None, "unattributed_share": None,
+         "unattributed_reason": "run records not supplied; observed time covers gate runs only",
+         "stages": []}], denominators={"milestones": 1, "grade_records": 1}, host_changes=[],
+        run_records={"state": "not supplied", "path": None, "sandboxes": None})
+    html = render(views_all(timeline=tl))
+    assert "run records not supplied; observed time covers gate runs only" in html
+    assert "observed 0 min" not in html
+    assert "a share of" not in html
+    row = report_meta(html)["journey"]["rows"][0]
+    assert row["bands"] == [] and row["state"] == "partial-observation"
+
+
+def test_report_html_reads_the_run_records_from_the_default_place(tmp_path, monkeypatch):
+    home = tmp_path / "ash"
+    (home / "runs").mkdir(parents=True)
+    root = tmp_path / "proj"
+    (root / ".milestones").mkdir(parents=True)
+    monkeypatch.setenv("AGENT_SANDBOX_HOME", str(home))
+    seen = {}
+
+    def fake_run_views(r, runs=None, gap=None, verb="all", timeout=900):
+        seen["runs"] = runs
+        return views_all()
+
+    monkeypatch.setattr(grade, "run_views", fake_run_views)
+    rc = grade.main(["report", "--html", "--project", str(root), "--out", str(tmp_path / "r.html")])
+    assert rc == 0
+    assert str(seen["runs"]) == str(home / "runs")
+    # an absent default is not passed, and the views then say the records were not supplied
+    monkeypatch.setenv("AGENT_SANDBOX_HOME", str(tmp_path / "nowhere"))
+    grade.main(["report", "--html", "--project", str(root), "--out", str(tmp_path / "r.html")])
+    assert seen["runs"] is None

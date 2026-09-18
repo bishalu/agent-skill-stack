@@ -561,7 +561,9 @@ def test_unattributed_remainder_is_stated_with_its_share_and_never_called_idle(t
     bundle(root, "914-synthetic-a", milestone="914", started_at="2026-09-17T11:00:00-05:00",
            finished_at="2026-09-17T12:00:00-05:00")
     seal_bundles(root, ["914-synthetic-a"])
-    out = view(root, "timeline")
+    (tmp_path / "runs").mkdir()
+    out = view(root, "timeline", "--runs", str(tmp_path / "runs"))
+    assert out["run_records"]["state"] == "read"
     row = [r for r in out["rows"] if r["change_id"] == "milestone:914"][0]
     assert row["elapsed_wall_minutes"] == 600.0
     assert row["container_minutes"] == 900.0
@@ -571,6 +573,29 @@ def test_unattributed_remainder_is_stated_with_its_share_and_never_called_idle(t
     blob = json.dumps(out).lower()
     assert "idle" not in blob
     assert "idle" not in VIEWS.read_text().lower()
+
+
+def test_without_run_records_the_remainder_is_not_stated_as_a_finding(tmp_path):
+    """R20: a missing input is not a measured zero. Without the run records only the gate runs
+    are observed, so elapsed minus observed is a residual of a partial observation: the view
+    says so and states no unattributed number or share."""
+    root = make_project(tmp_path)
+    write_jsonl(root / ".milestones" / "grades.jsonl", [
+        {"change_id": "milestone:917", "kind": "milestone", "milestone": "917",
+         "started_at": "2026-09-17T10:00:00-05:00", "accepted_at": "2026-09-17T20:00:00-05:00",
+         "elapsed_minutes": 600.0, "container_minutes": 900.0},
+    ])
+    bundle(root, "917-synthetic-a", milestone="917", started_at="2026-09-17T11:00:00-05:00",
+           finished_at="2026-09-17T12:00:00-05:00")
+    seal_bundles(root, ["917-synthetic-a"])
+    for args, state in (((), "not supplied"), (("--runs", str(tmp_path / "absent")), "missing")):
+        out = view(root, "timeline", *args)
+        assert out["run_records"]["state"] == state
+        row = [r for r in out["rows"] if r["change_id"] == "milestone:917"][0]
+        assert row["observed_minutes"] == 60.0
+        assert row["observation_coverage"] == "gate runs only"
+        assert row["unattributed_minutes"] is None and row["unattributed_share"] is None
+        assert row["unattributed_reason"] == "run records not supplied; observed time covers gate runs only"
 
 
 def test_run_records_add_observed_intervals_and_message_timestamps_are_kept(tmp_path):

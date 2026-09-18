@@ -1781,8 +1781,13 @@ def cmd_report(root: Path, args) -> int:
         except (OSError, ValueError) as exc:
             views = views_error("all", "could not read %s: %s" % (src, exc))
     else:
-        views = run_views(root, getattr(args, "runs", None),
-                          getattr(args, "observation_gap_minutes", None))
+        # The run records default to agent-sandbox's own place (AGENT_SANDBOX_HOME, else
+        # ~/agent-sandbox/runs), the one `record` reads, so the ordinary call sees containers and
+        # agent messages. Absent there, nothing is passed and the journey says so.
+        runs = getattr(args, "runs", None)
+        if runs is None and runs_dir_default().is_dir():
+            runs = runs_dir_default()
+        views = run_views(root, runs, getattr(args, "observation_gap_minutes", None))
     theme, sources = report_theme(root)
     out = Path(args.out) if getattr(args, "out", None) else root / "logs" / "milestones" / "report.html"
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -2645,11 +2650,14 @@ def panel_journey(views, pal, enc, meta):
                               "minutes": observed, "residual": False})
             bands.append({"key": "unattributed", "share": share, "minutes": unattr,
                           "residual": True})
+        partial = r.get("observation_coverage") == "gate runs only"
         model.append({"change_id": r.get("change_id"), "grade_record": r.get("grade_record"),
                       "elapsed_wall_minutes": elapsed, "container_minutes": r.get("container_minutes"),
                       "observed_minutes": observed, "unattributed_minutes": unattr,
                       "unattributed_share": share, "bands": bands,
-                      "state": "ok" if bands else "unknown",
+                      "unattributed_reason": r.get("unattributed_reason"),
+                      "state": "ok" if bands else ("partial-observation" if partial and elapsed is not None
+                                                   else "unknown"),
                       "window_start": r.get("window_start"), "window_end": r.get("window_end")})
     meta["journey"] = {"rows": model}
     if not model:
@@ -2675,6 +2683,14 @@ def panel_journey(views, pal, enc, meta):
                         num(m["observed_minutes"], 3), num(m["unattributed_minutes"], 3),
                         num(m["unattributed_share"], 4)))
             body_html = "".join(inner)
+        elif m["state"] == "partial-observation":
+            why = m["unattributed_reason"] or "run records not supplied; observed time covers gate runs only"
+            body_html = ('<div class="state" style="padding:6px 10px">%s. Nothing is drawn: the time '
+                         'outside the gate runs was not observed, so no unattributed share is '
+                         'stated.</div>' % esc(why[:1].upper() + why[1:]))
+            value = ("elapsed %s min, container %s min; %s (gate runs %s min)"
+                     % (num(m["elapsed_wall_minutes"], 2), num(m["container_minutes"], 2), why,
+                        num(m["observed_minutes"], 3)))
         else:
             body_html = ('<div class="state" style="padding:6px 10px">No grade record for this '
                          'change, so its elapsed time is unknown and nothing is drawn. '

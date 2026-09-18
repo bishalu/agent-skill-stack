@@ -490,6 +490,8 @@ def view_timeline(eng: Engine) -> dict:
             stages[e["change_id"]].append({"stage": e.get("stage"), "at": e.get("at")})
     windows = event_windows(k)
     observed = observed_intervals(k)
+    records = run_records_state(k)
+    partial = records["state"] != "read"
     rows, host = [], []
     for cid in k.change_ids():
         g = grades.get(cid)
@@ -501,7 +503,9 @@ def view_timeline(eng: Engine) -> dict:
         obs_minutes = round(sum((b - a).total_seconds() for a, b in iv) / 60.0, 4)
         elapsed = _num(g.get("elapsed_minutes")) if g else None
         container = _num(g.get("container_minutes")) if g else None
-        unattributed = round(elapsed - obs_minutes, 4) if elapsed is not None else None
+        # Without the run records only the gate runs are observed, and elapsed minus that is the
+        # residual of a partial observation, not a finding: it is stated as unknown, with why (R20).
+        unattributed = round(elapsed - obs_minutes, 4) if (elapsed is not None and not partial) else None
         share = round(unattributed / elapsed, 6) if (elapsed not in (None, 0) and unattributed is not None) else None
         row = {
             "change_id": cid, "kind": change_kind(cid), "grade_record": g is not None,
@@ -515,7 +519,9 @@ def view_timeline(eng: Engine) -> dict:
             "observed_minutes": obs_minutes, "observed_intervals": [
                 {"from": a.isoformat(), "to": b.isoformat()} for a, b in iv],
             "observation_sources": sorted({s for s, _, _ in observed.get(cid, [])}),
+            "observation_coverage": PARTIAL_COVERAGE if partial else FULL_COVERAGE,
             "unattributed_minutes": unattributed, "unattributed_share": share,
+            "unattributed_reason": PARTIAL_REASON if (partial and elapsed is not None) else None,
             "stages": stages.get(cid, []),
         }
         (host if row["kind"] != "milestone" else rows).append(row)
@@ -525,10 +531,27 @@ def view_timeline(eng: Engine) -> dict:
                          "host_changes": len(host), "grade_records": len(grades),
                          "events_parsed": k.src_events["parsed"],
                          "events_skipped": k.src_events["skipped"]},
+        # Whether the sandbox run records were read: without them the observed time covers the
+        # gate runs only, and every row says so rather than presenting a missing input as zero.
+        "run_records": records,
         # host:* changes are not milestones. They keep their own facet and never enter a
         # per-milestone chart.
         "host_changes": host, "rows": rows,
     }
+
+
+FULL_COVERAGE = "gate runs, containers and agent messages"
+PARTIAL_COVERAGE = "gate runs only"
+PARTIAL_REASON = "run records not supplied; observed time covers gate runs only"
+
+
+def run_records_state(k: Corpus) -> dict:
+    if k.runs is None:
+        return {"state": "not supplied", "path": None, "sandboxes": None}
+    if not k.runs.is_dir():
+        return {"state": "missing", "path": str(k.runs), "sandboxes": None}
+    return {"state": "read", "path": str(k.runs),
+            "sandboxes": sum(1 for p in k.runs.iterdir() if p.is_dir())}
 
 
 def event_windows(k: Corpus) -> dict:
