@@ -67,6 +67,18 @@
 #                                                reads it (steps share the worktree, not a shell or /tmp)
 #   GATE_ENV="sha256sum data/catalog.db | cut -c1-12"   a probe; its first stdout line goes
 #                                                into the gate's evidence line as env="..."
+#   GATE_ENV_PROBE="node -v | sed s/^/node=/; pnpm -v | sed s/^/pnpm=/"
+#                                                a second probe, run immediately before every gate
+#                                                step that runs (not once per run: a toolchain that
+#                                                moves between step 1 and step 5 has to be visible).
+#                                                It prints `name=value` lines -- toolchain versions,
+#                                                a lockfile or fixture digest, an image tag -- and
+#                                                each step's evidence record carries them. Only
+#                                                identifier-shaped names and short, single-line,
+#                                                non-secret values are recorded; anything else is
+#                                                recorded as "refused: ..." and never as the value.
+#                                                Never print a credential from it: a bundle is
+#                                                written to be read and shared
 #   SANDBOX_GATE_STEPS="lint replay"             the steps the gate after a milestone's turn runs
 #                                                (names, space or comma separated; unset means every
 #                                                step). --gate always runs every step. Unselected
@@ -341,7 +353,7 @@ if [[ "${1-}" == init ]]; then shift; do_init "$@"; exit 0; fi
 [[ -d "$REPO/.milestones" ]] || { echo "no .milestones/ in $REPO; run from the project root" >&2; exit 2; }
 PROJECT="$(basename "$REPO")"
 MILESTONES_FILE="docs/spec/11-milestones.md"; REPORT_DIR="docs/reports"   # defaults; .milestones/config overrides
-GATE=""; GATE_SETUP=""; GATE_ENV=""; DEPLOY_MILESTONES=""; TIMEOUT="12h"
+GATE=""; GATE_SETUP=""; GATE_ENV=""; GATE_ENV_PROBE=""; DEPLOY_MILESTONES=""; TIMEOUT="12h"
 GATE_TIMEOUT="30m"; GATE_STEPS=(); GATE_PORT_RANGE="20000-29999"; INTEGRATE_GATE_WHERE="host"
 SANDBOX_GATE_STEPS=""; REGENERATE_ON_CONFLICT=""; REGENERATE_COMMAND=""
 # Who approves a weakening, a gate-config or gate-definition change, or a budget extension.
@@ -533,6 +545,256 @@ gate_definition_hash() {
     printf 'driver\0'; cat "$SELF"; printf '\0budgets\0'
     for v in $(compgen -v MAX_ | LC_ALL=C sort); do printf '%s=%s\0' "$v" "${!v}"; done
   } | sha256sum | cut -d' ' -f1
+}
+
+gate_content_hash() {
+  # gate_content_hash <dir>: sha256 over the gate's *content* -- the effective step list,
+  # GATE_SETUP, GATE_ENV, GATE_ENV_PROBE, GATE_TIMEOUT, SEED_PATHS, and the bytes of every
+  # in-repo file a step command names, resolved one level: the named scripts, and the justfile
+  # recipes the commands invoke. One level, deliberately: chasing the whole call graph reaches
+  # the whole repository, which `tree` already records. A step command is mostly a pointer
+  # (scripts/e2e.sh, just gate-web), so hashing the command string alone would let the script it
+  # points at change completely while the hash reported the gate unmoved.
+  #
+  # This is not gate_definition_hash and does not replace it: that one hashes the driver and the
+  # config files whole, for provenance, so it moves on every install and every unrelated config
+  # edit. This one moves only when what the steps execute moves, so two runs can be compared on
+  # the gate they actually ran. Step selection is NOT in it -- it is a grouping key, and the
+  # bundle records it in `selected`.
+  #
+  # Prints the hash, then one "R<TAB><entry>" line per resolved entry and one "U<TAB><word>" line
+  # per candidate that resolves to no repo file, so the hash's own coverage is inspectable.
+  local dir="$1" named
+  named="$(gate_named_paths "${ST_CMD[@]}" "$GATE_ENV" "$GATE_ENV_PROBE")" || return 1
+  local args=() k
+  for k in "${!ST_NAME[@]}"; do args+=("${ST_KIND[k]}" "${ST_NAME[k]}" "${ST_CMD[k]}" "${ST_ONLY[k]}"); done
+  python3 - "$dir" "$GATE_SETUP" "$GATE_ENV" "$GATE_ENV_PROBE" "$GATE_TIMEOUT" "${SEED_PATHS:-}" "$named" -- "${args[@]}" <<'PY'
+import hashlib, os, re, sys
+a = sys.argv[1:]
+cut = a.index("--")
+d, setup, envc, probe, timeout, seed, named = a[:7]
+rest = a[cut + 1:]
+steps = [tuple(rest[i:i + 4]) for i in range(0, len(rest), 4)]
+MAX_FILE = 8 * 1024 * 1024
+root = os.path.realpath(d)
+
+
+def inside(p):
+    rp = os.path.realpath(p)
+    return rp == root or rp.startswith(root + os.sep)
+
+
+resolved, unresolved = {}, set()
+for w in [x for x in named.splitlines() if x.strip()]:
+    p = os.path.join(d, w)
+    if os.path.isfile(p) and inside(p):
+        try:
+            n = os.path.getsize(p)
+            if n > MAX_FILE:
+                # A seeded database or a model file: its identity is the environment probe's
+                # business, not this hash's, and reading it every gate run would not be cheap.
+                resolved[w] = "oversize:%d" % n
+            else:
+                with open(p, "rb") as f:
+                    resolved[w] = hashlib.sha256(f.read()).hexdigest()
+        except OSError:
+            unresolved.add(w)
+    else:
+        unresolved.add(w)
+
+jf, jtext = None, ""
+for cand in ("justfile", "Justfile", ".justfile", "JUSTFILE"):
+    p = os.path.join(d, cand)
+    if os.path.isfile(p) and inside(p):
+        jf = p
+        break
+if jf:
+    try:
+        jtext = open(jf, "r", errors="replace").read()
+    except OSError:
+        jtext = ""
+JUST = re.compile(r"\bjust\s+(?:--?\S+\s+)*([A-Za-z0-9][A-Za-z0-9_-]*)")
+recipes = set()
+for s in steps:
+    recipes.update(JUST.findall(s[2]))
+for c in (setup, envc, probe):
+    recipes.update(JUST.findall(c))
+
+
+def recipe_body(text, name):
+    head = re.compile(r"^" + re.escape(name) + r"\s*(\([^)]*\))?\s*:")
+    out, on = [], False
+    for l in text.splitlines():
+        if on:
+            if l.strip() and not l[:1].isspace():
+                break
+            out.append(l)
+        elif head.match(l):
+            on = True
+            out.append(l)
+    return "\n".join(out) if on else None
+
+
+for r in recipes:
+    body = recipe_body(jtext, r) if jf else None
+    label = "justfile:" + r
+    if body is None:
+        unresolved.add(label)
+    else:
+        resolved[label] = hashlib.sha256(body.encode()).hexdigest()
+
+h = hashlib.sha256()
+
+
+def feed(*xs):
+    for x in xs:
+        h.update(str(x).encode())
+        h.update(b"\0")
+
+
+feed("steps")
+for s in steps:
+    feed("|".join(s))
+feed("setup", setup, "env", envc, "probe", probe, "timeout", timeout, "seed", seed, "files")
+for k in sorted(resolved):
+    feed(k, resolved[k])
+feed("unresolved")
+for k in sorted(unresolved):
+    feed(k)
+print(h.hexdigest())
+for k in sorted(resolved):
+    print("R\t" + k)
+for k in sorted(unresolved):
+    print("U\t" + k)
+PY
+}
+
+# ---- the environment a gate run was tested with (R1, R2, R3, R3a)
+# GATE_ENV_PROBE prints `name=value` lines; gate_record turns them into the facts a step's record
+# carries. Only identifier-shaped names and short, single-line, non-secret values survive: a probe
+# that emits a credential records a refusal sentinel, never the value, and the driver never dumps
+# the ambient environment of its own accord. An evidence bundle is written to be read and shared,
+# so a secret that reached one would reach every later reader of it.
+gate_record() {
+  # gate_record facts <file>      line 1: recorded|truncated|unavailable; then name=value lines
+  # gate_record signature <file>  one line: a failing step log's short signature, or empty
+  python3 - "$@" <<'PY'
+import re, sys
+mode, path = sys.argv[1], sys.argv[2]
+MAX_FACTS, MAX_VALUE, MAX_SIG = 16, 120, 160
+NAME_OK = re.compile(r"^[A-Za-z_][A-Za-z0-9_.+-]{0,39}$")
+SECRET_NAME = re.compile(
+    r"token|secret|key|password|passwd|credential|auth|session|cookie|bearer|private", re.I)
+SECRET_VALUE = [re.compile(p) for p in (
+    r"gh[pousr]_[A-Za-z0-9]{8,}",
+    r"xox[baprs]-[A-Za-z0-9-]{8,}",
+    r"\bsk-[A-Za-z0-9_-]{12,}",
+    r"-----BEGIN ",
+    r"://[^/\s:@]+:[^/\s@]+@",
+    r"\bAKIA[0-9A-Z]{12,}",
+    r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}",
+)]
+
+
+def secret_shaped(v):
+    if any(p.search(v) for p in SECRET_VALUE):
+        return True
+    # A long unbroken run mixing case and digits: a token, not a version or a git sha.
+    for tok in re.findall(r"[A-Za-z0-9+/=_-]{24,}", v):
+        if sum(bool(re.search(p, tok)) for p in (r"[a-z]", r"[A-Z]", r"[0-9]")) >= 3:
+            return True
+    return False
+
+
+try:
+    text = open(path, "r", errors="replace").read()
+except OSError:
+    text = ""
+
+if mode == "facts":
+    out, over = [], False
+    for line in text.splitlines():
+        line = line.strip()
+        if "=" not in line:
+            continue
+        name, value = line.split("=", 1)
+        name, value = name.strip(), value.strip()
+        if not NAME_OK.match(name):
+            continue
+        if len(out) >= MAX_FACTS:
+            over = True
+            continue
+        if not value:
+            v = "refused: empty"
+        elif any(ord(c) < 32 or ord(c) == 127 for c in value):
+            v = "refused: unprintable"
+        elif len(value) > MAX_VALUE:
+            v = "refused: too long"
+        elif SECRET_NAME.search(name) or secret_shaped(value):
+            v = "refused: secret-shaped"
+        else:
+            v = value
+        out.append((name, v))
+    print("truncated" if over else ("recorded" if out else "unavailable"))
+    for name, v in out:
+        print("%s=%s" % (name, v))
+else:
+    lines = [l.strip() for l in text.splitlines() if l.strip()]
+    # A moving upstream should be nameable from the record, without re-reading the log: the
+    # 2026-09-17 incident's line was ERR_PNPM_BAD_PM_VERSION, and a signature has to name that class.
+    TOOLY = re.compile(r"VERSION|ENGINE|_PM|PM_|NODE|PYTHON|RUBY|JAVA|TOOLCHAIN|COMPAT", re.I)
+    PHRASE = re.compile(
+        r"(version mismatch|mismatched version|unsupported engine|unsupported version|"
+        r"incompatible version|expected version|wrong version|EBADENGINE|unsupported node|"
+        r"does not satisfy|is not compatible with|"
+        r"requires (?:node|python|pnpm|npm|yarn|ruby|go|java|rust|deno)[^,;]{0,40})", re.I)
+    sig = ""
+    for l in lines:
+        m = re.search(r"\b(ERR_[A-Z][A-Z0-9_]{3,})\b", l)
+        if m and TOOLY.search(m.group(1)):
+            sig = "toolchain-mismatch: " + m.group(1)
+            break
+        m2 = re.search(r"([^\s:]+): (?:command not found|not found)\b", l)
+        if m2:
+            sig = "missing-tool: " + m2.group(1)
+            break
+        m3 = PHRASE.search(l)
+        if m3:
+            sig = "toolchain-mismatch: " + m3.group(1)
+            break
+        if m:
+            sig = "error-code: " + m.group(1)
+            break
+    if not sig and lines:
+        sig = "log: " + lines[-1]
+    sig = re.sub(r"\s+", " ", sig).strip()[:MAX_SIG]
+    if sig and secret_shaped(sig):
+        sig = "refused: secret-shaped"
+    print(sig)
+PY
+}
+
+# ---- the resource envelope: what the run was given, and what it was observed to need
+GATE_IMAGE=""; GATE_MEM_CFG=""; GATE_CPUS_CFG=""; GATE_MEM_PEAK=""; GATE_CPUS_PEAK=""
+gate_res_flag() {
+  # The value RES holds for <flag> (--memory, --cpus); empty when the driver passed none.
+  local i
+  for (( i = 0; i + 1 < ${#RES[@]}; i++ )); do
+    [[ "${RES[i]}" != "$1" ]] || { echo "${RES[i + 1]}"; return; }
+  done
+}
+gate_envelope_from() {
+  # The image and resources of an `enter --json` sidecar, kept for the bundle's environment
+  # record. The configured limit and the observed peak are separate values: a run that was given
+  # 10g and a run that needed 10g are different facts, and nothing reports the peak today.
+  local f="$1" v
+  [[ -f "$f" ]] || return 0
+  v="$(json_field "$f" image)"; [[ -z "$v" ]] || GATE_IMAGE="$v"
+  v="$(json_field "$f" resources.memory)"; [[ -z "$v" ]] || GATE_MEM_CFG="$v"
+  v="$(json_field "$f" resources.cpus)"; [[ -z "$v" ]] || GATE_CPUS_CFG="$v"
+  v="$(json_field "$f" resources.memory_peak)"; [[ -z "$v" ]] || GATE_MEM_PEAK="$v"
+  v="$(json_field "$f" resources.cpus_peak)"; [[ -z "$v" ]] || GATE_CPUS_PEAK="$v"
+  return 0
 }
 
 file_size() { if [[ -f "$1" ]]; then wc -c < "$1" | tr -d ' '; else echo 0; fi; }
@@ -779,7 +1041,8 @@ gate_invoke() {
 }
 
 write_evidence() {
-  # write_evidence <file> key=value... -- <kind name command flag status exit ms log>...
+  # write_evidence <file> key=value... --
+  #   <kind name command flag status exit ms log env_status env_facts failure_signature>...
   # Writes evidence.json and prints the kind counts for the evidence line.
   python3 - "$@" <<'PY'
 import hashlib, json, os, sys
@@ -788,16 +1051,28 @@ path = a.pop(0)
 cut = a.index("--")
 h = dict(x.split("=", 1) for x in a[:cut])
 r = a[cut + 1:]
+W = 11
 steps = []
-for i in range(0, len(r), 8):
-    kind, name, cmd, flag, status, ex, ms, log = r[i:i + 8]
+for i in range(0, len(r), W):
+    kind, name, cmd, flag, status, ex, ms, log, envst, envfacts, sig = r[i:i + W]
     lp = os.path.join(os.path.dirname(path), log) if log else ""
     # The step log's sha256 is sealed with evidence.json, so a line added to the log later shows.
     lsha = hashlib.sha256(open(lp, "rb").read()).hexdigest() if lp and os.path.isfile(lp) else None
-    steps.append({"index": i // 8 + 1, "name": name, "kind": kind, "command": cmd,
+    # The environment this step ran in, key by key. A key missing here is no evidence for that
+    # key: it can neither establish that two runs agree nor that the environment moved.
+    facts = {}
+    for ln in envfacts.split("\n"):
+        if not ln:
+            continue
+        kk, _, vv = ln.partition("=")
+        if kk:
+            facts[kk] = vv
+    steps.append({"index": i // W + 1, "name": name, "kind": kind, "command": cmd,
                   "sandbox_only": flag == "sandbox-only", "status": status,
                   "exit": int(ex) if ex else None, "duration_ms": int(ms) if ms else None,
-                  "log": log or None, "log_sha256": lsha})
+                  "log": log or None, "log_sha256": lsha,
+                  "environment": facts, "environment_status": envst or "unknown",
+                  "failure_signature": sig or None})
 counts = {}
 for k in ("integration", "replay", "static"):
     mine = [s for s in steps if s["kind"] == k]
@@ -809,11 +1084,27 @@ doc = {
     "verdict": "pass" if h["exit"] == "0" else "fail", "exit": int(h["exit"]),
     "failed_step": h["failed_step"] or None,
     "sha": h["sha"], "tree": h["tree"], "definition_hash": h["definition_hash"],
+    "gate_content_hash": h["content_hash"] or None,
+    "gate_content_paths": {
+        "resolved": [p for p in h["content_resolved"].split("\n") if p],
+        "unresolved": [p for p in h["content_unresolved"].split("\n") if p],
+    },
     "dirty": h["dirty"] == "yes", "dirty_tracked": h["dirty_tracked"] == "1",
     "dirty_untracked": h["dirty_untracked"] == "1",
     "seed_kept": [p for p in h["seed_kept"].split("\n") if p],
     "dirty_patch": "dirty.patch", "untracked": "untracked.txt",
     "sandbox": h["sandbox"] or None, "setup": h["setup"], "env": h["env"],
+    # What the run was tested with, beside what was tested. The image and the resource envelope
+    # are fixed for a run and sit here; the toolchain half is probed per step and sits on each
+    # step, because a toolchain that moved mid-run is exactly what one probe per run cannot see.
+    "environment": {
+        "probe": h["env_probe"] or None,
+        "image": h["image"],
+        "resources": {
+            "memory_configured": h["mem_configured"], "memory_peak": h["mem_peak"],
+            "cpus_configured": h["cpus_configured"], "cpus_peak": h["cpus_peak"],
+        },
+    },
     "report": h["report"] or None, "timeout": h["timeout"],
     "ports": [int(p) for p in h["ports"].split()],
     "produced_by": h["produced_by"],
@@ -832,6 +1123,8 @@ PY
 
 # ---- one gate run
 GATE_RC=0; GATE_BUNDLE=""; GATE_FAILED_STEP=""; GATE_COUNTS=""; GATE_TREE=""; GATE_DEF=""; GATE_ADMISSION=0
+# The content hash of the gate the last run ran, and that hash's own coverage (one path per line).
+GATE_CONTENT=""; GATE_CONTENT_RESOLVED=""; GATE_CONTENT_UNRESOLVED=""
 # GATE_NOSTART: why the last gate run wrote no bundle (empty when it wrote one). Every such
 # path also logs that reason to chain.log.
 GATE_NOSTART=""
@@ -865,6 +1158,12 @@ gate_run() {
   GATE_TREE="$(git -C "$dir" rev-parse --verify -q "$sha^{tree}" 2> /dev/null)" \
     || { gate_nostart "cannot read the tree of ${sha:0:12} in $dir" "$n"; return 1; }
   GATE_DEF="$(gate_definition_hash)"
+  local ch_out
+  ch_out="$(gate_content_hash "$dir" 2> /dev/null || true)"
+  GATE_CONTENT="$(awk 'NR == 1 { print }' <<< "$ch_out")"
+  GATE_CONTENT_RESOLVED="$(awk -F'\t' '$1 == "R" { print $2 }' <<< "$ch_out")"
+  GATE_CONTENT_UNRESOLVED="$(awk -F'\t' '$1 == "U" { print $2 }' <<< "$ch_out")"
+  GATE_IMAGE=""; GATE_MEM_CFG=""; GATE_CPUS_CFG=""; GATE_MEM_PEAK=""; GATE_CPUS_PEAK=""
   local stamp b i=1
   stamp="$(date +%Y%m%dT%H%M%S)"; mkdir -p "$LOGS/evidence"
   b="$LOGS/evidence/$n-$where-$stamp"
@@ -880,14 +1179,16 @@ gate_run() {
   fi
   GATE_BUNDLE="$b"
 
-  local started seed_kept="" seed_read=0 dirty=no env="-" probed=0 total deadline rem k rc t0 report="" halt=0
-  local s_status=() s_exit=() s_ms=() s_log=()
+  local started seed_kept="" seed_read=0 dirty=no env="-" probed=0 total deadline rem k rc t0 report="" halt=0 pf
+  local s_status=() s_exit=() s_ms=() s_log=() s_envst=() s_env=() s_sig=()
   started="$(date -Is)"
   gate_dirty "$dir" "$b" "$sha" || log "  could not read the dirt of $dir; the bundle counts as dirty"
   [[ -z "$GATE_ENV" ]] || env="unavailable"
   total="$(to_seconds "$GATE_TIMEOUT")"; deadline=$(( SECONDS + total ))
   for k in "${!ST_NAME[@]}"; do
-    s_log[k]=""; s_exit[k]=""; s_ms[k]=""
+    # unknown, not "same as last time": a step that never ran has no environment evidence, and a
+    # pair whose only difference is an unknown must answer at the no-data layer.
+    s_log[k]=""; s_exit[k]=""; s_ms[k]=""; s_envst[k]=unknown; s_env[k]=""; s_sig[k]=""
     if (( GATE_RC )) && [[ "$GATE_KEEP_GOING" != 1 || "$halt" == 1 ]]; then
       s_status[k]="not run"; continue
     fi
@@ -906,6 +1207,30 @@ gate_run() {
     fi
     if [[ "$route" == host && "${ST_ONLY[k]}" == sandbox-only ]]; then s_status[k]="not run: sandbox-only"; continue; fi
     s_log[k]="steps/$(( k + 1 ))-${ST_NAME[k]}.log"
+    # The GATE_ENV_PROBE probe: on every step that runs, immediately before its command. Not once
+    # per run -- steps 1 to 3 of the 2026-09-17 bundle used pnpm 12.4.1 and only step 5 fetched
+    # 12.4.2, so one probe per run would have recorded the same value on both sides of the pair.
+    if [[ -n "$GATE_ENV_PROBE" ]]; then
+      rem=$(( deadline - SECONDS ))
+      if (( rem > 0 )); then
+        ADMISSION_REFUSED=0
+        # The probe's raw output stays out of the bundle: only the sanitised facts belong in a
+        # record written to be read and shared (R3a).
+        gate_invoke "$route" "$target" "$(printf '{\n%s\n} 2>/dev/null | head -n 200' "$GATE_ENV_PROBE")" \
+          "$GATE_TMP/probe.log" "$rem" || true
+        gate_envelope_from "$GATE_TMP/probe.enter.json"
+        if (( ADMISSION_REFUSED )); then
+          s_envst[k]=unavailable
+        else
+          pf="$(gate_record facts "$GATE_TMP/probe.log" 2> /dev/null || true)"
+          s_envst[k]="$(awk 'NR == 1 { print }' <<< "$pf")"; s_envst[k]="${s_envst[k]:-unavailable}"
+          s_env[k]="$(awk 'NR > 1 { print }' <<< "$pf")"
+        fi
+        rm -f "$GATE_TMP/probe.log" "$GATE_TMP/probe.enter.json"
+      else
+        s_envst[k]=unavailable
+      fi
+    fi
     rem=$(( deadline - SECONDS )); rc=0; t0="${EPOCHREALTIME//[.,]/}"
     if (( rem <= 0 )); then
       rc=124; echo "not started: GATE_TIMEOUT $GATE_TIMEOUT was spent" > "$b/${s_log[k]}"
@@ -913,11 +1238,15 @@ gate_run() {
       gate_invoke host "$dir" "$(host_step_script "${ST_CMD[k]}")" "$b/${s_log[k]}" "$rem" || rc=$?
     else
       gate_invoke sandbox "$sb" "$(sandbox_step_script "${ST_CMD[k]}")" "$b/${s_log[k]}" "$rem" || rc=$?
+      gate_envelope_from "$b/${s_log[k]%.log}.enter.json"
       if [[ "$seed_read" == 0 ]]; then seed_read=1; seed_kept="$(seed_kept_of "$SB_RUNDIR/run.json")"; fi
     fi
     s_ms[k]=$(( (${EPOCHREALTIME//[.,]/} - t0) / 1000 )); s_exit[k]="$rc"
     if (( rc == 0 )); then s_status[k]=pass; continue; fi
     s_status[k]=fail
+    # A short, single-line signature of the failure, so a moving upstream can be named from the
+    # record rather than inferred by re-reading the log (R3).
+    s_sig[k]="$(gate_record signature "$b/${s_log[k]}" 2> /dev/null || true)"
     if [[ "$route" == sandbox ]] && (( rc == 3 && ADMISSION_REFUSED )); then s_status[k]="not admitted"; GATE_ADMISSION=1; halt=1; fi
     (( rc != 124 )) || halt=1
     if (( ! GATE_RC )); then GATE_RC="$rc"; GATE_FAILED_STEP="${ST_NAME[k]}"; fi
@@ -931,14 +1260,29 @@ gate_run() {
 
   local args=() setup=none result=FAIL rel="${b#"$REPO"/}" seal line
   for k in "${!ST_NAME[@]}"; do
-    args+=("${ST_KIND[k]}" "${ST_NAME[k]}" "${ST_CMD[k]}" "${ST_ONLY[k]}" "${s_status[k]}" "${s_exit[k]}" "${s_ms[k]}" "${s_log[k]}")
+    args+=("${ST_KIND[k]}" "${ST_NAME[k]}" "${ST_CMD[k]}" "${ST_ONLY[k]}" "${s_status[k]}" "${s_exit[k]}" "${s_ms[k]}" "${s_log[k]}" \
+           "${s_envst[k]}" "${s_env[k]}" "${s_sig[k]}")
   done
   [[ -z "$GATE_SETUP" ]] || setup=yes
+  # The envelope: what the driver gave this run, and what it was observed to need. On the host
+  # route there is no container, so `none` -- a fact of its own, never `unknown`.
+  local img mem_cfg cpus_cfg mem_peak cpus_peak
+  mem_cfg="$(gate_res_flag --memory)"; cpus_cfg="$(gate_res_flag --cpus)"
+  [[ -n "$mem_cfg" ]] || mem_cfg="$GATE_MEM_CFG"
+  [[ -n "$cpus_cfg" ]] || cpus_cfg="$GATE_CPUS_CFG"
+  img="$GATE_IMAGE"; mem_peak="$GATE_MEM_PEAK"; cpus_peak="$GATE_CPUS_PEAK"
+  if [[ "$route" == host ]]; then img="${img:-none}"; mem_cfg="${mem_cfg:-none}"; cpus_cfg="${cpus_cfg:-none}"; fi
+  img="${img:-unknown}"; mem_cfg="${mem_cfg:-unknown}"; cpus_cfg="${cpus_cfg:-unknown}"
+  mem_peak="${mem_peak:-unknown}"; cpus_peak="${cpus_peak:-unknown}"
   if ! GATE_COUNTS="$(write_evidence "$b/evidence.json" milestone="$n" where="$where" exit="$GATE_RC" \
       failed_step="$GATE_FAILED_STEP" sha="$sha" tree="$GATE_TREE" definition_hash="$GATE_DEF" dirty="$dirty" \
       dirty_tracked="$DIRTY_TRACKED" dirty_untracked="$DIRTY_UNTRACKED" seed_kept="$seed_kept" sandbox="$sb" \
       setup="$setup" env="$env" report="$report" timeout="$GATE_TIMEOUT" ports="${PORTS[*]}" driver="$SELF" \
       produced_by="$produced_by" selected="${GATE_SELECT// /,}" keep_going="$GATE_KEEP_GOING" \
+      content_hash="$GATE_CONTENT" content_resolved="$GATE_CONTENT_RESOLVED" \
+      content_unresolved="$GATE_CONTENT_UNRESOLVED" \
+      env_probe="${GATE_ENV_PROBE:+configured}" image="$img" mem_configured="$mem_cfg" mem_peak="$mem_peak" \
+      cpus_configured="$cpus_cfg" cpus_peak="$cpus_peak" \
       started_at="$started" finished_at="$(date -Is)" -- "${args[@]}")" || [[ ! -s "$b/evidence.json" ]]; then
     log "milestone $n: could not write $b/evidence.json (python3); the gate counts as failed"
     (( GATE_RC )) || GATE_RC=1
@@ -2250,11 +2594,15 @@ PY
 }
 
 gate_named_paths() {
-  # The repository-relative words of every step command, GATE_SETUP, GATE_ENV and
+  # The repository-relative words of every step command, GATE_SETUP, GATE_ENV, GATE_ENV_PROBE and
   # REGENERATE_COMMAND that could name a file (split as the shell would, also at "="), one per
   # line. A patch may not change a file the gate itself runs, like a check script, and a change to
   # one is a gate-config hit: the regeneration command decides what a conflicted merge delivers.
-  python3 - "${ST_CMD[@]}" "$GATE_ENV" "$REGENERATE_COMMAND" <<'PY'
+  # With arguments, the words of those commands instead, so a caller that wants a narrower set
+  # (gate_content_hash: the steps only, never the regeneration command) reuses this one extractor.
+  local cmds=("$@")
+  (( ${#cmds[@]} )) || cmds=("${ST_CMD[@]}" "$GATE_ENV" "$GATE_ENV_PROBE" "$REGENERATE_COMMAND")
+  python3 - "${cmds[@]}" <<'PY'
 import posixpath, shlex, sys
 out = set()
 for cmd in sys.argv[1:]:
@@ -3704,6 +4052,7 @@ do_config() {
   echo "GATE_SETUP=$GATE_SETUP"
   echo "GATE=$GATE"
   echo "GATE_ENV=$GATE_ENV"
+  echo "GATE_ENV_PROBE=$GATE_ENV_PROBE"
   echo "INTEGRATE_GATE_WHERE=$INTEGRATE_GATE_WHERE"
   for key in MAX_FAILED_GATES MAX_FINISHING_TURNS MAX_HOURS; do echo "$key=$(resolve_override "$key" "$n")"; done
   if [[ -n "$GATE" || ${#GATE_STEPS[@]} -gt 0 ]]; then

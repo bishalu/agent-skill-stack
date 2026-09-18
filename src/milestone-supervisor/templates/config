@@ -30,6 +30,19 @@ GATE=""
 # )
 # GATE_SETUP="make fixtures"          # runs first as the step `setup`: rebuild derived state from committed recordings
 # GATE_ENV="sha256sum data/app.db | cut -c1-12"   # a probe; its first stdout line goes into the gate's evidence line
+# GATE_ENV_PROBE: what this gate is tested *with*, beside what it tests. It runs immediately before
+# every step that runs -- not once per run, because a toolchain that moves between step 1 and step 5
+# is exactly what one probe per run cannot see -- and each step's evidence record carries its facts.
+# Print one `name=value` line per fact: the version of every toolchain the steps invoke, and a
+# lockfile or fixture digest wherever one makes identity cheap. A run with no probe records
+# `unknown`, which is no evidence either way, never "the same as last time".
+# Only identifier-shaped names and short, single-line, non-secret values are recorded; a name that
+# reads as a credential (token, secret, key, password, auth, session, cookie, bearer, private) or a
+# value shaped like one is recorded as "refused: secret-shaped", never as the value. At most 16
+# facts. Never print a credential from here: an evidence bundle is written to be read and shared.
+# GATE_ENV_PROBE="node -v | sed 's/^/node=/'
+# pnpm -v | sed 's/^/pnpm=/'
+# echo lock=$(sha256sum pnpm-lock.yaml | cut -c1-12)"
 # GATE_TIMEOUT=30m                    # bound on a whole gate run, sandbox and host; each step gets what is left
 # GATE_PORT_RANGE=20000-29999         # where a host gate run's GATE_PORT_1..4 come from, so two runs never collide
 

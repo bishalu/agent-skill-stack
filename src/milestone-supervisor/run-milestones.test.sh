@@ -49,6 +49,15 @@ case "$1" in
   rm)     [[ -n "${2:-}" ]] || { echo "agent-sandbox: refusing an empty id" >&2; exit 2; }
           rm -rf "${FAKE_WS_ROOT:?}/$2"; echo "removed $2" ;;
   enter)  rc="${FAKE_ENTER_RC:-0}"
+          # agent-sandbox --json reports the image and the resources it was asked for; the driver
+          # records both as the run's environment envelope.
+          ent=("$@"); f_mem=null; f_cpus=null
+          for ((i = 0; i < ${#ent[@]}; i++)); do
+            case "${ent[i]}" in
+              --memory) f_mem="\"${ent[i + 1]}\"" ;;
+              --cpus)   f_cpus="\"${ent[i + 1]}\"" ;;
+            esac
+          done
           # FAKE_ENTER_NOADMIT=1: exit 3 is the command's own exit, with an ordinary result JSON.
           if [[ "$rc" == 3 && -z "${FAKE_ENTER_NOADMIT:-}" ]]; then
             echo "[agent-sandbox] effective budget 16 GiB (config), request 12g (flag)" >&2
@@ -77,6 +86,8 @@ JSON
           fi
           echo '{"sandbox_id": "'"$id"'", "worktree": "'"$ws"'", "status": "completed", "exit_code": '"$rc"','
           echo ' "admission": {"verdict": "admitted", "reasons": []},'
+          echo ' "image": "'"${FAKE_IMAGE:-agent-sandbox:test}"'",'
+          echo ' "resources": {"cpus": '"$f_cpus"', "memory": '"$f_mem"'},'
           echo ' "logs": {"dir": "'"$runs"'", "stdout": "'"$runs"'/stdout.log", "stderr": "'"$runs"'/stderr.log"}}'
           exit "$rc" ;;
 esac
@@ -2561,3 +2572,204 @@ assert_grep 'already extended it 1 time\(s\), the limit MAX_SELF_EXTENSIONS allo
 assert_grep 'this is a stop, not a retry' "$T/int.out" "  exhaustion is never converted into another attempt"
 assert_eq "$(ev '.type == "budget" and .action == "exhausted"' | tail -n 1 | jq -r '.detail | test("MAX_SELF_EXTENSIONS=1")')" "true" "  an exhausted event records the reason"
 assert_eq "$(ev '.type == "budget" and .action == "extra-attempt" and .granted_by == "supervisor"' | wc -l)" 1 "  exactly one self-granted extension is in the ledger"
+
+# ================================================================ U1 the environment a gate ran in
+# A sealed run says what it was tested with, not only what was tested: a per-step toolchain probe,
+# the image and resource envelope, a failure signature per failing step, and a content hash over
+# the scripts the steps execute. Nothing a probe or a log offers may carry a secret into a bundle.
+mkdir -p "$T/u1"
+cat > "$T/u1/probe.sh" <<EOF
+echo "pnpm=\$(cat $T/u1/pnpm)"
+echo "node=22.3.0"
+EOF
+U1_PROBE="GATE_ENV_PROBE=\"bash $T/u1/probe.sh\""
+U1_STEPS='GATE_STEPS=("static|a|true" "static|b|true")'
+iej() { echo "$IR/$(bundle_of "$ICHAIN")/evidence.json"; }
+pej() { echo "$PROJ/$(bundle_of "$CHAIN")/evidence.json"; }
+gate_inside_with() {  # <driver> [args]: the gate-only unit body run by another copy of the driver
+  local d="$1"; shift
+  set +e
+  (cd "$PROJ" && FAKE_ENTER_EXEC=1 "$d" --inside 6 --sandbox proj-1a2b3c4d --unit u --gate "$@") > "$T/gate.out" 2>&1; GRC=$?
+  set -e
+}
+u1_int() {  # one integrate of milestone 7 with the given config lines; the evidence path in U1_EJ
+  mk_irepo; istatus irepo-0000000a:7
+  iconfig 'GATE=""' "$@"
+  sb_do irepo-0000000a "echo 'app v2' > app.txt" "milestone 7 work"; sb_report irepo-0000000a 7
+  run_int irepo-0000000a
+  U1_EJ="$(iej)"
+}
+
+scenario "gate environment: the probe records each configured toolchain's version, on every step that ran"
+echo 12.4.1 > "$T/u1/pnpm"
+u1_int "$U1_STEPS" "$U1_PROBE"
+assert_eq "$IRC" 0 "integrate exits 0 ($(tail -n 3 "$T/int.out" | tr '\n' ' '))"
+assert_eq "$(jq -r '[.steps[] | "\(.name):\(.environment.pnpm):\(.environment.node)"] | join(" ")' "$U1_EJ" 2>/dev/null)" \
+  "a:12.4.1:22.3.0 b:12.4.1:22.3.0" "each step's record names each toolchain's version"
+assert_eq "$(jq -r '[.steps[].environment_status] | join(" ")' "$U1_EJ" 2>/dev/null)" "recorded recorded" "both steps recorded an environment"
+assert_eq "$(jq -r '.environment.probe' "$U1_EJ" 2>/dev/null)" "configured" "the bundle says a probe was configured"
+assert_eq "$(jq -r '[.steps[].failure_signature] | map(tostring) | join(" ")' "$U1_EJ" 2>/dev/null)" "null null" "a passing step has no failure signature"
+U1_CH1="$(jq -r .gate_content_hash "$U1_EJ" 2>/dev/null)"; U1_DEF1="$(jq -r .definition_hash "$U1_EJ" 2>/dev/null)"
+[[ "$U1_CH1" =~ ^[0-9a-f]{64}$ ]] && pass "gate_content_hash is a sha256" || fail "gate_content_hash '$U1_CH1'"
+
+scenario "gate environment: a different toolchain version under the same gate definition gives a different digest"
+echo 12.4.2 > "$T/u1/pnpm"
+u1_int "$U1_STEPS" "$U1_PROBE"
+assert_eq "$IRC" 0 "integrate exits 0 ($(tail -n 3 "$T/int.out" | tr '\n' ' '))"
+assert_eq "$(jq -r '.steps[0].environment.pnpm' "$U1_EJ" 2>/dev/null)" "12.4.2" "the new version is recorded"
+assert_eq "$(jq -r .gate_content_hash "$U1_EJ" 2>/dev/null)" "$U1_CH1" "the gate itself did not move: the content hash is unchanged"
+assert_eq "$(jq -r .definition_hash "$U1_EJ" 2>/dev/null)" "$U1_DEF1" "nor did the definition hash"
+
+scenario "gate environment: two runs agreeing at the first step and differing at the last are told apart"
+# The real incident's shape: steps 1-3 of one bundle used pnpm 12.4.1 and only step 5 fetched
+# 12.4.2. The `bump` step's command never changes, so the gate definition is identical in both runs
+# and only a per-step probe can separate them.
+u1_incident() {  # <what the bump step does>
+  printf '%s\n' "$1" > "$T/u1/bump.sh"
+  echo 12.4.1 > "$T/u1/pnpm"
+  u1_int "GATE_STEPS=(\"static|a|true\" \"static|bump|bash $T/u1/bump.sh\" \"static|c|true\")" "$U1_PROBE"
+}
+u1_incident 'true'; cp "$U1_EJ" "$T/u1/e1.json"
+u1_incident "echo 12.4.2 > $T/u1/pnpm"; cp "$U1_EJ" "$T/u1/e2.json"
+assert_eq "$(jq -r '.steps[0].environment.pnpm' "$T/u1/e1.json" 2>/dev/null) $(jq -r '.steps[0].environment.pnpm' "$T/u1/e2.json" 2>/dev/null)" \
+  "12.4.1 12.4.1" "the first step agrees: one probe per run would have recorded the same value twice"
+assert_eq "$(jq -r '.steps[2].environment.pnpm' "$T/u1/e1.json" 2>/dev/null) $(jq -r '.steps[2].environment.pnpm' "$T/u1/e2.json" 2>/dev/null)" \
+  "12.4.1 12.4.2" "the last step's probe tells the pair apart"
+assert_eq "$(jq -r .gate_content_hash "$T/u1/e1.json" 2>/dev/null)" "$(jq -r .gate_content_hash "$T/u1/e2.json" 2>/dev/null)" \
+  "and the gate definition was identical across the pair"
+
+scenario "gate environment: with no probe every step records unknown, which is no evidence rather than equality"
+u1_int "$U1_STEPS"
+assert_eq "$IRC" 0 "integrate exits 0 ($(tail -n 3 "$T/int.out" | tr '\n' ' '))"
+assert_eq "$(jq -r '[.steps[].environment_status] | join(" ")' "$U1_EJ" 2>/dev/null)" "unknown unknown" "every step records unknown"
+assert_eq "$(jq -c '[.steps[].environment]' "$U1_EJ" 2>/dev/null)" '[{},{}]' "and holds no key, so no key can establish equality"
+assert_eq "$(jq -r '.environment.probe' "$U1_EJ" 2>/dev/null)" "null" "the bundle says no probe was configured"
+
+scenario "gate environment: a failing step records a short signature, and a version mismatch is named as one"
+reset; config_with 'GATE=""' 'GATE_STEPS=("static|ver|echo \"ERR_PNPM_BAD_PM_VERSION  This project is configured to use pnpm v12.4.2\"; exit 1")'
+gate_inside
+assert_eq "$GRC" 1 "the gate fails"
+assert_eq "$(jq -r '.steps[0].failure_signature' "$(pej)" 2>/dev/null)" "toolchain-mismatch: ERR_PNPM_BAD_PM_VERSION" "the signature names the mismatch class"
+reset; config_with 'GATE=""' 'GATE_STEPS=("static|miss|pnpmx --version")'
+gate_inside
+assert_eq "$(jq -r '.steps[0].failure_signature' "$(pej)" 2>/dev/null)" "missing-tool: pnpmx" "a toolchain that is not there is named"
+reset; config_with 'GATE=""' 'GATE_STEPS=("static|plain|echo nope; exit 2")'
+gate_inside
+assert_eq "$(jq -r '.steps[0].failure_signature' "$(pej)" 2>/dev/null)" "log: nope" "an ordinary failure falls back to the log's last line"
+# The credential is printed by a script, not named in the step command: a step command is recorded
+# in evidence.json verbatim and is the project's own to keep clean, the log's signature is not.
+printf 'echo "fetch failed: https://deploy:hunter2@registry.example.com/x"\nexit 1\n' > "$T/u1/leak.sh"
+reset; config_with 'GATE=""' "GATE_STEPS=(\"static|leak|bash $T/u1/leak.sh\")"
+gate_inside
+assert_eq "$(jq -r '.steps[0].failure_signature' "$(pej)" 2>/dev/null)" "refused: secret-shaped" "a signature that would carry a credential is refused"
+assert_not_grep 'hunter2' "$(pej)" "and the credential is not in evidence.json"
+
+scenario "gate environment: the bundle records the image and the resource envelope, configured and observed apart"
+reset; config_with 'GATE="echo gate"'
+gate_inside --memory 8g --cpus 4
+assert_eq "$GRC" 0 "gate passes"
+assert_eq "$(jq -r '[.environment.resources.memory_configured, .environment.resources.cpus_configured] | join(" ")' "$(pej)" 2>/dev/null)" \
+  "8g 4" "the configured limit is what the driver passed to agent-sandbox"
+assert_grep 'memory 8g --cpus 4' "$FAKE_DIR/agent-sandbox.calls" "  and that is what agent-sandbox was really given"
+assert_eq "$(jq -r '[.environment.resources.memory_peak, .environment.resources.cpus_peak] | join(" ")' "$(pej)" 2>/dev/null)" \
+  "unknown unknown" "the observed peak is a separate value, unknown while nothing reports it"
+assert_eq "$(jq -r '.environment.image' "$(pej)" 2>/dev/null)" "agent-sandbox:test" "the sandbox image is recorded"
+u1_int 'GATE_STEPS=("static|a|true")'
+assert_eq "$(jq -r '[.environment.image, .environment.resources.memory_configured] | join(" ")' "$U1_EJ" 2>/dev/null)" \
+  "none none" "a host gate run records no image and no container limit, which is a fact, not unknown"
+
+scenario "gate content hash: the driver and an unrelated config key move definition_hash alone; a step, GATE_TIMEOUT or SEED_PATHS move both"
+mkdir -p "$T/u1drv"; cp "$HERE"/*.sh "$HERE"/*.py "$T/u1drv/" 2>/dev/null || true
+U1_DRV="$T/u1drv/run-milestones.sh"; chmod +x "$U1_DRV"
+printf '\n# a comment this driver did not have\n' >> "$U1_DRV"
+U1_BASE=('GATE=""' 'GATE_STEPS=("static|a|true")' 'GATE_TIMEOUT=30m' 'SEED_PATHS="seeded.cfg"')
+u1_hashes() { jq -r '[.definition_hash, .gate_content_hash] | join(" ")' "$(pej)" 2>/dev/null; }
+reset; config_with "${U1_BASE[@]}"; gate_inside; H0="$(u1_hashes)"
+reset; config_with "${U1_BASE[@]}"; gate_inside_with "$U1_DRV"; H="$(u1_hashes)"
+[[ "${H%% *}" != "${H0%% *}" && "${H##* }" == "${H0##* }" ]] \
+  && pass "editing the driver moves definition_hash and leaves gate_content_hash" || fail "driver: '$H0' -> '$H'"
+reset; config_with "${U1_BASE[@]}" 'MEMORY_13=1g'; gate_inside; H="$(u1_hashes)"
+[[ "${H%% *}" != "${H0%% *}" && "${H##* }" == "${H0##* }" ]] \
+  && pass "an unrelated config key (MEMORY_13) moves definition_hash and leaves gate_content_hash" || fail "MEMORY_13: '$H0' -> '$H'"
+reset; config_with 'GATE=""' 'GATE_STEPS=("static|a|true")' 'GATE_TIMEOUT=25m' 'SEED_PATHS="seeded.cfg"'; gate_inside; H="$(u1_hashes)"
+[[ "${H%% *}" != "${H0%% *}" && "${H##* }" != "${H0##* }" ]] \
+  && pass "GATE_TIMEOUT moves both: two runs under different deadlines are not the same gate" || fail "GATE_TIMEOUT: '$H0' -> '$H'"
+reset; config_with 'GATE=""' 'GATE_STEPS=("static|a|true")' 'GATE_TIMEOUT=30m' 'SEED_PATHS="seeded.cfg other.cfg"'; gate_inside; H="$(u1_hashes)"
+[[ "${H%% *}" != "${H0%% *}" && "${H##* }" != "${H0##* }" ]] \
+  && pass "SEED_PATHS moves both: which gitignored inputs the gate gets is part of its definition" || fail "SEED_PATHS: '$H0' -> '$H'"
+reset; config_with 'GATE=""' 'GATE_STEPS=("static|a|true; true")' 'GATE_TIMEOUT=30m' 'SEED_PATHS="seeded.cfg"'; gate_inside; H="$(u1_hashes)"
+[[ "${H%% *}" != "${H0%% *}" && "${H##* }" != "${H0##* }" ]] \
+  && pass "a changed gate step moves both" || fail "step: '$H0' -> '$H'"
+
+scenario "gate content hash: it covers the scripts a step names and the recipes they invoke, and records what it could not resolve"
+reset; rm -rf "$GWS/scripts" "$GWS/justfile"; mkdir -p "$GWS/scripts"
+printf 'echo check v1\n' > "$GWS/scripts/check.sh"
+printf 'lint:\n\techo lint v1\n\nother:\n\techo other v1\n' > "$GWS/justfile"
+config_with 'GATE=""' 'GATE_STEPS=("static|s|bash scripts/check.sh" "static|j|just lint" "static|m|bash scripts/missing.sh")'
+gate_inside   # the verdict does not matter here: the hash is over the gate's content, not the run
+EJ="$(pej)"; H1="$(jq -r .gate_content_hash "$EJ" 2>/dev/null)"
+assert_eq "$(jq -r '.gate_content_paths.resolved | join(" ")' "$EJ" 2>/dev/null)" "justfile:lint scripts/check.sh" \
+  "the named script and the invoked recipe are the hash's resolved coverage"
+assert_grep '"scripts/missing.sh"' <(jq -c '.gate_content_paths.unresolved' "$EJ" 2>/dev/null) \
+  "a named path that resolves to no repo file is recorded as unresolved, not silently skipped"
+printf 'echo check v2\n' > "$GWS/scripts/check.sh"
+gate_inside; H2="$(jq -r .gate_content_hash "$(pej)" 2>/dev/null)"
+[[ -n "$H2" && "$H2" != "$H1" ]] && pass "editing a script a step names moves the content hash" || fail "script edit: '$H1' -> '$H2'"
+printf 'lint:\n\techo lint v2\n\nother:\n\techo other v1\n' > "$GWS/justfile"
+gate_inside; H3="$(jq -r .gate_content_hash "$(pej)" 2>/dev/null)"
+[[ -n "$H3" && "$H3" != "$H2" ]] && pass "editing the recipe a step invokes moves it" || fail "recipe edit: '$H2' -> '$H3'"
+printf 'lint:\n\techo lint v2\n\nother:\n\techo other v2\n' > "$GWS/justfile"
+gate_inside; H4="$(jq -r .gate_content_hash "$(pej)" 2>/dev/null)"
+assert_eq "$H4" "$H3" "editing a recipe no step invokes leaves it: the hash stops one level down"
+rm -rf "$GWS/scripts" "$GWS/justfile"
+
+scenario "gate content hash: two runs that selected different step subsets record different selections and the same content hash"
+U1_MSTEPS="GATE_STEPS=(\"replay|rec|bash $T/checks/rec.sh\" \"static|lint|bash $T/checks/lint.sh\")"
+mk_mrepo "$U1_MSTEPS"
+run_mut 7 "$(mk_patch u1sel1 app.txt 'app v2' 'app v3')" --steps rec
+cp "$IR/$(rec .patched_bundle)/evidence.json" "$T/u1/sel1.json"
+mk_mrepo "$U1_MSTEPS"
+run_mut 7 "$(mk_patch u1sel2 lib.txt 'lib' 'UNUSED lib')" --steps lint
+cp "$IR/$(rec .patched_bundle)/evidence.json" "$T/u1/sel2.json"
+assert_eq "$(jq -c '.selected' "$T/u1/sel1.json" 2>/dev/null) $(jq -c '.selected' "$T/u1/sel2.json" 2>/dev/null)" \
+  '["rec"] ["lint"]' "each bundle records its own selection, so a later comparison can group on it"
+assert_eq "$(jq -r .gate_content_hash "$T/u1/sel1.json" 2>/dev/null)" "$(jq -r .gate_content_hash "$T/u1/sel2.json" 2>/dev/null)" \
+  "the content hashes agree: selection is a grouping key, not part of the gate's content"
+
+scenario "gate environment (R3a): a probe emitting a secret-shaped value records a refusal, never the value"
+cat > "$T/u1/secret-probe.sh" <<'EOF'
+echo "pnpm=12.4.1"
+echo "GITHUB_TOKEN=ghp_AbCdEfGhIjKlMnOpQrStUvWxYz0123456789"
+echo "api_key=short"
+echo "registry=https://deploy:hunter2@registry.example.com/team"
+echo "slack=xoxb-""4444444444-AbCdEfGhIjKlMnOp"
+echo "openai=sk-AbCdEfGhIjKlMnOpQrStUvWxYz0123456789"
+echo "pem=-----BEGIN RSA PRIVATE KEY-----"
+echo "blob=Zm9vYmFyQmF6UXV4MTIzNDU2Nzg5MFF3ZXJ0eQ"
+EOF
+reset; config_with 'GATE=""' 'GATE_STEPS=("static|a|true")' "GATE_ENV_PROBE=\"bash $T/u1/secret-probe.sh\""
+gate_inside
+assert_eq "$GRC" 0 "the gate still passes: a refusal is recorded, it does not fail the run"
+EJ="$(pej)"
+assert_eq "$(jq -r '.steps[0].environment.pnpm' "$EJ" 2>/dev/null)" "12.4.1" "the harmless fact is recorded"
+for k in GITHUB_TOKEN api_key registry slack openai pem blob; do
+  assert_eq "$(jq -r ".steps[0].environment.$k" "$EJ" 2>/dev/null)" "refused: secret-shaped" "$k is refused, not recorded"
+done
+B="$PROJ/$(bundle_of "$CHAIN")"
+grep -rhoE 'ghp_[A-Za-z0-9]{8,}|hunter2|xoxb-[A-Za-z0-9-]{8,}|sk-[A-Za-z0-9]{8,}|BEGIN RSA|Zm9vYmFyQmF6' "$B" > "$T/u1/leak.txt" 2>/dev/null || true
+[[ -s "$T/u1/leak.txt" ]] && { cat "$T/u1/leak.txt" >&2; fail "a probe secret reached a file of the evidence bundle"; } \
+  || pass "no secret from the probe reaches any file of the evidence bundle, not even the probe's own log"
+
+scenario "gate environment (R3a): a probe that dumps the ambient environment is capped, and an exported credential never reaches the bundle"
+cat > "$T/u1/env-probe.sh" <<'EOF'
+export DEPLOY_TOKEN=ghp_ZzZzZzZzZzZzZzZzZzZzZzZzZzZzZzZzZzZz
+env
+EOF
+reset; config_with 'GATE=""' 'GATE_STEPS=("static|a|true")' "GATE_ENV_PROBE=\"bash $T/u1/env-probe.sh\""
+gate_inside
+EJ="$(pej)"; B="$PROJ/$(bundle_of "$CHAIN")"
+assert_eq "$(jq -r '.steps[0].environment_status' "$EJ" 2>/dev/null)" "truncated" "a dump is recorded as truncated, never as a complete environment"
+[[ "$(jq -r '.steps[0].environment | length' "$EJ" 2>/dev/null)" -le 16 ]] && pass "at most 16 named facts are ever recorded" \
+  || fail "recorded $(jq -r '.steps[0].environment | length' "$EJ" 2>/dev/null) facts"
+grep -rq 'ghp_ZzZz' "$B" && fail "the exported credential reached the bundle" \
+  || pass "the exported credential is in no file of the bundle"
