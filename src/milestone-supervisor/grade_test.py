@@ -1352,3 +1352,202 @@ def test_backfill_grades_writes_only_the_missing_pushed_milestones_and_marks_the
     again = (root / ".milestones" / "grades.jsonl").read_text()
     assert run(["backfill-grades", "--project", str(root), "--runs-dir", str(runs)]) == 0
     assert (root / ".milestones" / "grades.jsonl").read_text() == again
+
+
+# ---------------------------------------------------------------- U3: session ids, phase lines, per-phase cost
+
+S_PLAN = "11111111-1111-4111-8111-111111111111"
+S_IMPL = "22222222-2222-4222-8222-222222222222"
+S_REV = "33333333-3333-4333-8333-333333333333"
+
+
+def phase(name, sid, model, result, at, n="8", sb="demo-cccc3333"):
+    return "phase %s milestone=%s sandbox=%s session=%s model=%s result=%s at=%s\n" % (name, n, sb, sid, model, result, at)
+
+
+# A milestone run as three phases, each under its own driver-assigned session id (KTD3), each
+# boundary written as a phase line that is not a launch line (KTD7).
+CHAIN_M8 = (
+    "=== launch milestone 8 as milestone-demo-8-20260914T010000: 2026-09-14T01:00:00-05:00 ===\n"
+    "sandbox: demo-cccc3333\n"
+    "=== milestone 8 in demo-cccc3333 (unit milestone-demo-8-20260914T010000): 2026-09-14T01:00:05-05:00 ===\n"
+    + phase("plan", S_PLAN, "claude-opus-5", "started", "2026-09-14T01:00:06-05:00")
+    + phase("plan", S_PLAN, "claude-opus-5", "done", "2026-09-14T01:30:00-05:00")
+    + phase("implement", S_IMPL, "claude-sonnet-5", "started", "2026-09-14T01:30:01-05:00")
+    + phase("implement", S_IMPL, "claude-sonnet-5", "done", "2026-09-14T02:30:00-05:00")
+    + phase("review", S_REV, "claude-opus-5", "started", "2026-09-14T02:30:01-05:00")
+    + phase("review", S_REV, "claude-opus-5", "done", "2026-09-14T03:00:00-05:00")
+    + "milestone 8: gate passed 2026-09-14T03:10:00-05:00\n"
+    "milestone 8 PUSHED 2026-09-14T04:00:00-05:00: accepted\n")
+
+
+def write_session(runs: Path, sandbox: str, sid: str, lines: list[dict], subagent: str | None = None) -> None:
+    """<sid>.jsonl under the project slug, or a subagent transcript under <sid>/subagents/."""
+    proj = runs / sandbox / "agent-home" / "claude" / "projects" / "-workspace"
+    d = proj / sid / "subagents" if subagent else proj
+    d.mkdir(parents=True, exist_ok=True)
+    f = d / (("agent-%s.jsonl" % subagent) if subagent else ("%s.jsonl" % sid))
+    f.write_text("".join(json.dumps(x) + "\n" for x in lines))
+
+
+def m8_runs(tmp_path: Path) -> Path:
+    runs = tmp_path / "runs"
+    write_session(runs, "demo-cccc3333", S_PLAN, [assistant("p1", "2026-09-14T06:10:00Z", 100, 1000, 20000, 500)])
+    write_session(runs, "demo-cccc3333", S_IMPL, [
+        assistant("i1", "2026-09-14T06:40:00Z", 200, 4000, 80000, 3000, model="claude-sonnet-5"),
+        assistant("i2", "2026-09-14T07:10:00Z", 50, 0, 90000, 1000, model="claude-sonnet-5")])
+    write_session(runs, "demo-cccc3333", S_REV, [assistant("r1", "2026-09-14T07:40:00Z", 30, 500, 30000, 800)])
+    # A reviewer the review phase dispatched: its transcript lives under the parent session's directory.
+    write_session(runs, "demo-cccc3333", S_REV, [assistant("r_sub", "2026-09-14T07:45:00Z", 10, 200, 5000, 400)],
+                  subagent="rev1")
+    return runs
+
+
+def m8_record(tmp_path):
+    root = make_project(tmp_path, CHAIN_M8)
+    runs = m8_runs(tmp_path)
+    assert run(["record", "8", "--project", str(root), "--runs-dir", str(runs)]) == 0
+    [rec] = read_jsonl(root / ".milestones" / "grades.jsonl")
+    return rec
+
+
+def opus(inp, cw, cr, out):
+    return (inp * 5 + cw * 6.25 + cr * 0.5 + out * 25) / 1e6
+
+
+def test_three_phase_sessions_yield_three_phase_costs_that_sum_to_the_milestone_total(tmp_path):
+    rec = m8_record(tmp_path)
+    pc = rec["phase_cost"]
+    assert list(pc) == ["plan", "implement", "review"]
+    assert sum(p["cost_usd"] for p in pc.values()) == pytest.approx(rec["cost_usd_estimate"])
+    for k in ("input", "cache_write", "cache_read", "output"):
+        assert sum(p[k] for p in pc.values()) == rec["tokens_" + k]
+    assert pc["plan"]["cost_usd"] == pytest.approx(opus(100, 1000, 20000, 500))
+    assert pc["plan"]["model"] == "claude-opus-5"
+    assert pc["plan"]["session"] == S_PLAN
+
+
+def test_a_sonnet_phase_is_priced_at_sonnet_rates_never_null(tmp_path):
+    pc = m8_record(tmp_path)["phase_cost"]
+    impl = pc["implement"]
+    assert impl["model"] == "claude-sonnet-5"
+    assert impl["cost_usd"] is not None
+    # sonnet-5: 2/MTok in, 2.5 5m write, 0.2 read, 10 out
+    assert impl["cost_usd"] == pytest.approx((250 * 2 + 4000 * 2.5 + 170000 * 0.2 + 4000 * 10) / 1e6)
+    assert (impl["input"], impl["cache_write"], impl["cache_read"], impl["output"]) == (250, 4000, 170000, 4000)
+
+
+def test_a_subagent_transcript_under_its_session_directory_is_its_parent_sessions_phase(tmp_path):
+    rev = m8_record(tmp_path)["phase_cost"]["review"]
+    assert (rev["input"], rev["cache_write"], rev["cache_read"], rev["output"]) == (40, 700, 35000, 1200)
+    assert rev["cost_usd"] == pytest.approx(opus(30, 500, 30000, 800) + opus(10, 200, 5000, 400))
+
+
+def test_stream_usage_names_each_messages_session_by_file_stem_or_ancestor_directory(tmp_path):
+    runs = m8_runs(tmp_path)
+    msgs = grade.stream_usage(runs / "demo-cccc3333" / "agent-home" / "claude" / "projects")
+    assert msgs["p1"]["session"] == S_PLAN
+    assert msgs["i2"]["session"] == S_IMPL
+    assert msgs["r_sub"]["session"] == S_REV
+
+
+def test_a_record_from_before_phase_lines_grades_with_one_unattributed_phase(tmp_path):
+    root = make_project(tmp_path, CHAIN_M7)
+    runs = m7_runs(tmp_path)
+    assert run(["record", "7", "--project", str(root), "--runs-dir", str(runs)]) == 0
+    [rec] = read_jsonl(root / ".milestones" / "grades.jsonl")
+    pc = rec["phase_cost"]
+    assert list(pc) == ["unattributed"]
+    assert pc["unattributed"]["cost_usd"] == pytest.approx(rec["cost_usd_estimate"])
+    assert pc["unattributed"]["output"] == rec["tokens_output"] == 200
+    assert pc["unattributed"]["model"] == "claude-opus-5"
+    assert pc["unattributed"]["session"] is None
+
+
+def test_a_session_with_no_phase_line_is_unattributed_beside_the_phases(tmp_path):
+    root = make_project(tmp_path, CHAIN_M8)
+    runs = m8_runs(tmp_path)
+    write_session(runs, "demo-cccc3333", "44444444-4444-4444-8444-444444444444",
+                  [assistant("x1", "2026-09-14T07:50:00Z", 1, 0, 0, 9)])
+    run(["record", "8", "--project", str(root), "--runs-dir", str(runs)])
+    [rec] = read_jsonl(root / ".milestones" / "grades.jsonl")
+    pc = rec["phase_cost"]
+    assert list(pc) == ["plan", "implement", "review", "unattributed"]
+    assert pc["unattributed"]["output"] == 9
+    assert sum(p["cost_usd"] for p in pc.values()) == pytest.approx(rec["cost_usd_estimate"])
+
+
+def test_an_unpriced_model_nulls_only_its_own_phase_cost(tmp_path):
+    root = make_project(tmp_path, CHAIN_M8)
+    runs = m8_runs(tmp_path)
+    write_session(runs, "demo-cccc3333", S_IMPL, [
+        assistant("i1", "2026-09-14T06:40:00Z", 200, 4000, 80000, 3000, model="some-new-model")])
+    run(["record", "8", "--project", str(root), "--runs-dir", str(runs)])
+    [rec] = read_jsonl(root / ".milestones" / "grades.jsonl")
+    pc = rec["phase_cost"]
+    assert pc["implement"]["cost_usd"] is None
+    assert pc["plan"]["cost_usd"] is not None and pc["review"]["cost_usd"] is not None
+    assert rec["cost_usd_estimate"] is None
+
+
+def test_no_transcripts_means_phase_cost_is_null_not_empty(tmp_path):
+    root = make_project(tmp_path, CHAIN_M8)
+    run(["record", "8", "--project", str(root), "--runs-dir", str(tmp_path / "no-runs")])
+    [rec] = read_jsonl(root / ".milestones" / "grades.jsonl")
+    assert rec["phase_cost"] is None
+
+
+def test_chain_reads_each_sessions_phase(tmp_path):
+    ch = grade.Chain(CHAIN_M8)
+    assert ch.phases["demo-cccc3333"][S_IMPL]["phase"] == "implement"
+    assert ch.phases["demo-cccc3333"][S_IMPL]["model"] == "claude-sonnet-5"
+    assert ch.phases["demo-cccc3333"][S_REV]["result"] == "done"
+
+
+def _budget_state_patterns(n: str):
+    """launch_re and cont_re exactly as budget_state in run-milestones.sh builds them."""
+    import re
+    src = (HERE / "run-milestones.sh").read_text()
+    iso = re.search(r'^ISO = (r".*")$', src, re.M).group(1)
+    ns = {"re": re, "ne": re.escape(n), "ISO": eval(iso)}
+    for name in ("cont_re", "launch_re"):
+        line = re.search(r"^%s = (re\.compile\(.*\))$" % name, src, re.M).group(1)
+        ns[name] = eval(line, ns)
+    return ns["launch_re"], ns["cont_re"]
+
+
+def test_a_phase_line_matches_no_launch_turn_or_continue_pattern_on_either_side():
+    lines = [l for l in CHAIN_M8.splitlines() if l.startswith("phase ")]
+    assert len(lines) == 6
+    launch_re, cont_re = _budget_state_patterns("8")
+    for l in lines:
+        assert not l.startswith("===")
+        assert grade.RE_PHASE.match(l)
+        for r in (grade.RE_LAUNCH, grade.RE_TURN, grade.RE_CONTINUE, grade.RE_GATE_ONLY, grade.RE_INTEGRATE,
+                  grade.RE_HEADER, launch_re, cont_re):
+            assert not r.match(l), (r.pattern, l)
+    # and the patterns still match the lines they are for, so the check above is not vacuous
+    assert launch_re.match(CHAIN_M8.splitlines()[0])
+    # the chain counts the one launch and no finishing turn
+    ch = grade.Chain(CHAIN_M8)
+    assert ch.turn_units.get("8", set()) == set()
+    assert ch.sandboxes["8"] == ["demo-cccc3333"]
+
+
+def test_the_cost_split_panel_shows_each_phase_cost_beside_first_pass_and_rework():
+    row = {"change_id": "milestone:8",
+           "attempts": {"first_pass": 1, "rework": 0, "total": 1},
+           "gate_runs": {"first_pass": 1, "rework": 0, "total": 1},
+           "gate_step_minutes": {"first_pass": 5.0, "rework": 0.0, "total": 5.0},
+           "milestone_container_minutes": 60.0, "milestone_container_minutes_apportioned": None,
+           "phase_cost": {"plan": {"cost_usd": 0.5, "model": "claude-opus-5"},
+                          "implement": {"cost_usd": 1.25, "model": "claude-sonnet-5"},
+                          "review": {"cost_usd": None, "model": None}}}
+    legacy = dict(row, change_id="milestone:7", phase_cost=None)
+    views = {"engine": "duckdb", "views": {"cost-split": {"view": "cost-split", "engine": "duckdb",
+                                                          "rows": [row, legacy], "apportionment": {}}}}
+    pal = grade.resolve_theme(grade.theme_defaults())
+    html = grade.panel_cost_split(views, pal, None, {})[0]
+    assert "phase cost" in html
+    assert "plan $0.50" in html and "implement $1.25" in html and "review unknown" in html
+    assert "claude-sonnet-5" in html

@@ -3383,3 +3383,80 @@ run_int irepo-0000000a
 assert_eq "$IRC" 0 "when grade.py cannot write the record, the delivery still goes out"
 assert_grep "could not write milestone 7's grade record" "$ICHAIN" "  chain.log says so"
 assert_eq "$(remote_head)" "$(g rev-parse HEAD)" "  pushed"
+
+# ================================================================ U3 session ids, phase lines, per-phase cost
+UUID_RE='[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'
+scenario "U3: the first turn runs under a driver-assigned --session-id, bracketed by started and done phase lines"
+reset; config_with
+(cd "$PROJ" && "$DRIVER" --inside 6 --unit milestone-proj-6-T --model opus --tag unit=milestone-proj-6-T --tag milestone=6) > "$T/u3a.out" 2>&1 || fail "inside exited $?: $(cat "$T/u3a.out")"
+assert_grep "^enter proj-deadbeef .* -- claude --dangerously-skip-permissions --output-format text --session-id $UUID_RE --model opus -p " "$FAKE_DIR/agent-sandbox.calls" "the turn passes --session-id <uuid>, output still text"
+U3SID="$(grep -oE -- "--session-id $UUID_RE" "$FAKE_DIR/agent-sandbox.calls" | head -1 | cut -d' ' -f2)"
+assert_grep "^phase single milestone=6 sandbox=proj-deadbeef session=$U3SID model=claude-opus-5 result=started at=[0-9T:+-]+$" "$CHAIN" "  a started phase line names the same session and the full model id"
+assert_grep "^phase single milestone=6 sandbox=proj-deadbeef session=$U3SID model=claude-opus-5 result=done at=" "$CHAIN" "  a done phase line follows the turn"
+assert_eq "$(grep -n '^phase single .*result=started' "$CHAIN" | cut -d: -f1)" "$(( $(grep -n '^=== milestone 6 in proj-deadbeef' "$CHAIN" | cut -d: -f1) + 1 ))" "  started is written after the turn header, before the turn"
+assert_grep 'milestone 6: gate passed' "$CHAIN" "  the gate still runs after the turn"
+reset; config_with
+(cd "$PROJ" && FAKE_ENTER_RC=1 "$DRIVER" --inside 6 --sandbox proj-1a2b3c4d --unit u) > /dev/null 2>&1 || true
+assert_grep "^phase single milestone=6 sandbox=proj-1a2b3c4d session=$UUID_RE model= result=incomplete at=" "$CHAIN" "a failed claude exit writes result=incomplete, with an empty model when none is set"
+reset; config_with
+(cd "$PROJ" && FAKE_ENTER_RC=3 "$DRIVER" --inside 6 --sandbox proj-1a2b3c4d --unit u) > /dev/null 2>&1 || true
+assert_grep "^phase single milestone=6 sandbox=proj-1a2b3c4d session=$UUID_RE model= result=not-admitted at=" "$CHAIN" "a refused admission writes result=not-admitted"
+assert_not_grep '^phase single .*result=(done|incomplete)' "$CHAIN" "  and nothing else"
+reset; config_with
+(cd "$PROJ" && "$DRIVER" --inside 6 --sandbox proj-1a2b3c4d --unit milestone-proj-6-20260918T010000 --continue "go on") > /dev/null 2>&1 || true
+assert_grep '^enter proj-1a2b3c4d .* -c -p go on$' "$FAKE_DIR/agent-sandbox.calls" "a --continue turn still resumes with -c (U5 moves it to --resume <id>)"
+assert_not_grep '^phase ' "$CHAIN" "  and writes no phase line: its session is not the driver's to name yet"
+
+scenario "U3: a phase line is not a launch line: budget_state's patterns and grade.py's match none, and spend counts no extra attempt"
+reset; config_with
+(cd "$PROJ" && "$DRIVER" --inside 6 --unit milestone-proj-6-T) > /dev/null 2>&1 || true
+{ echo "=== launch milestone 6 as milestone-proj-6-20260918T000000: 2026-09-18T00:00:00-05:00 ==="; cat "$CHAIN"; } > "$T/u3chain"; cp "$T/u3chain" "$CHAIN"
+python3 - "$DRIVER" "$HERE/grade.py" "$CHAIN" > "$T/u3re.out" 2>&1 <<'PY' || fail "the pattern check failed: $(cat "$T/u3re.out")"
+import importlib.util, re, sys
+drv, gpath, chain = sys.argv[1:]
+src = open(drv).read()
+ns = {"re": re, "ne": re.escape("6"), "ISO": eval(re.search(r'^ISO = (r".*")$', src, re.M).group(1))}
+for name in ("cont_re", "launch_re"):
+    ns[name] = eval(re.search(r"^%s = (re\.compile\(.*\))$" % name, src, re.M).group(1), ns)
+spec = importlib.util.spec_from_file_location("g", gpath); g = importlib.util.module_from_spec(spec); spec.loader.exec_module(g)
+lines = open(chain).read().splitlines()
+phases = [l for l in lines if l.startswith("phase ")]
+assert len(phases) == 2, phases
+for l in phases:
+    for r in (ns["launch_re"], ns["cont_re"], g.RE_LAUNCH, g.RE_TURN, g.RE_CONTINUE):
+        assert not r.match(l), (r.pattern, l)
+    assert g.RE_PHASE.match(l), l
+assert sum(1 for l in lines if ns["launch_re"].match(l)) == 1
+print("ok")
+PY
+assert_grep '^ok$' "$T/u3re.out" "the driver's own phase lines match neither side's launch, turn or continue pattern"
+printf 'MAX_FAILED_GATES=3\nMAX_FINISHING_TURNS=3\nMAX_HOURS=1000\n' > "$PROJ/.milestones/config.local"
+run_driver spend 6 > "$T/u3spend0.out" 2>&1 || fail "spend exited $?"
+assert_grep '^  finishing_turns +in force 0/3 .* chain\.log 0' "$T/u3spend0.out" "  spend counts no finishing turn from the phase lines"
+rm -f "$PROJ/.milestones/config.local"
+
+scenario "U3: spend N prints each phase's cost before delivery, Sonnet priced at Sonnet rates"
+reset; config_with
+U3P=11111111-1111-4111-8111-111111111111; U3I=22222222-2222-4222-8222-222222222222; U3R=33333333-3333-4333-8333-333333333333
+mkdir -p "$(dirname "$CHAIN")"
+{ echo "=== launch milestone 6 as milestone-proj-6-20260918T010000: 2026-09-18T01:00:00-05:00 ==="
+  echo "sandbox: proj-cccc3333"
+  echo "=== milestone 6 in proj-cccc3333 (unit milestone-proj-6-20260918T010000): 2026-09-18T01:00:05-05:00 ==="
+  echo "phase plan milestone=6 sandbox=proj-cccc3333 session=$U3P model=claude-opus-5 result=done at=2026-09-18T01:30:00-05:00"
+  echo "phase implement milestone=6 sandbox=proj-cccc3333 session=$U3I model=claude-sonnet-5 result=done at=2026-09-18T02:30:00-05:00"
+  echo "phase review milestone=6 sandbox=proj-cccc3333 session=$U3R model=claude-opus-5 result=done at=2026-09-18T03:00:00-05:00"
+} > "$CHAIN"
+U3D="$FAKE_DIR/runs/proj-cccc3333/agent-home/claude/projects/-workspace"; mkdir -p "$U3D/$U3R/subagents"
+u3msg() { printf '{"type":"assistant","timestamp":"%s","message":{"id":"%s","model":"%s","usage":{"input_tokens":0,"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"output_tokens":%s}}}\n' "$@"; }
+u3msg 2026-09-18T06:10:00Z p1 claude-opus-5 1000 > "$U3D/$U3P.jsonl"
+u3msg 2026-09-18T06:40:00Z i1 claude-sonnet-5 10000 > "$U3D/$U3I.jsonl"
+u3msg 2026-09-18T07:40:00Z r1 claude-opus-5 1500 > "$U3D/$U3R.jsonl"
+u3msg 2026-09-18T07:45:00Z r2 claude-opus-5 500 > "$U3D/$U3R/subagents/agent-a1.jsonl"
+SP0="$(sha256sum "$CHAIN" | cut -d' ' -f1)"
+run_driver spend 6 > "$T/u3spend.out" 2>&1 || fail "spend exited $?: $(cat "$T/u3spend.out")"
+assert_grep '^  phase cost +plan +\$0\.0250 +claude-opus-5 ' "$T/u3spend.out" "the plan phase at Opus rates"
+assert_grep '^  phase cost +implement +\$0\.1000 +claude-sonnet-5 ' "$T/u3spend.out" "the implement phase at Sonnet rates, not null"
+assert_grep '^  phase cost +review +\$0\.0500 +claude-opus-5 ' "$T/u3spend.out" "the review phase, its reviewer subagent included"
+assert_grep '^  phase cost +total +\$0\.1750' "$T/u3spend.out" "  and the three sum to the milestone's total"
+assert_eq "$(sha256sum "$CHAIN" | cut -d' ' -f1)" "$SP0" "  spend wrote nothing to chain.log"
+assert_eq "$(test -e "$PROJ/.milestones/grades.jsonl" && echo yes || echo no)" "no" "  and wrote no grade record"

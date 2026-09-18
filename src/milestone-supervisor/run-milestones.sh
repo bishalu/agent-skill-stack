@@ -532,6 +532,38 @@ model_full_id() {
   esac
 }
 
+# ---------------------------------------------------------------- session ids and phase lines (U3)
+# Every claude process the driver starts runs under a session id the driver assigns (KTD3), so its
+# transcript, <session-id>.jsonl in the sandbox's agent home, can be told apart from any other and
+# its cost attributed. A phase boundary writes one chain.log line (KTD7):
+#   phase <plan|implement|review|single> milestone=<n> sandbox=<id> session=<uuid> model=<full id or empty> result=<started|done|incomplete|not-admitted> at=<ISO>
+# It is not a launch line and never starts with "===": budget_state's launch_re/cont_re and
+# grade.py's RE_LAUNCH/RE_TURN/RE_CONTINUE count attempts, and a phase is not one. grade.py reads it
+# back as RE_PHASE to map each session to its phase. "single" is today's one process per milestone.
+new_session_id() {
+  local id=""
+  if command -v uuidgen > /dev/null 2>&1; then id="$(uuidgen -r 2> /dev/null || uuidgen)"; fi
+  [[ -n "$id" ]] || id="$(cat /proc/sys/kernel/random/uuid 2> /dev/null || true)"
+  [[ -n "$id" ]] || id="$(python3 -c 'import uuid; print(uuid.uuid4())')"
+  echo "${id,,}"
+}
+
+phase_line() {
+  # phase_line <phase> <n> <sandbox> <session> <model> <result>
+  local ph="$1" n="$2" sb="$3" sid="$4" model="$5" result="$6"
+  case "$ph" in plan|implement|review|single) ;; *) die "phase_line: no phase '$ph'" ;; esac
+  case "$result" in started|done|incomplete|not-admitted) ;; *) die "phase_line: no result '$result'" ;; esac
+  log "phase $ph milestone=$n sandbox=$sb session=$sid model=$model result=$result at=$(date -Is)"
+}
+
+opts_model_id() {
+  # The full model id the --model among the given claude arguments names, or nothing.
+  local m="" i args=("$@")
+  for ((i = 0; i < ${#args[@]}; i++)); do [[ "${args[i]}" == --model ]] && m="${args[i + 1]:-}"; done
+  [[ -n "$m" ]] && model_full_id "$m"
+  return 0
+}
+
 model_allowed() {
   # True for an empty value (claude's session default) or a model at or under the Opus 5 ceiling.
   local m="${1%\[*\]}" a
@@ -1924,10 +1956,19 @@ inside_body() {
   fi
 
   log "=== milestone $n in $SANDBOX (unit $UNIT): $(date -Is) ==="
+  local sid model_id
+  sid="$(new_session_id)"; model_id="$(opts_model_id "${AGENT_OPTS[@]}")"
+  phase_line single "$n" "$SANDBOX" "$sid" "$model_id" started
   milestone_prompt "$n" > "$LOGS/milestone-$n.prompt"
   sandbox_call "$LOGS/milestone-$n.log" enter "$SANDBOX" --timeout "$TIMEOUT" "${RES[@]}" "${TAGS[@]}" --json -- \
-    claude --dangerously-skip-permissions --output-format text "${AGENT_OPTS[@]}" -p "$(cat "$LOGS/milestone-$n.prompt")" || rc=$?
-  (( rc == 3 && ADMISSION_REFUSED )) && { log "milestone $n: not admitted; unit stops"; return 3; }
+    claude --dangerously-skip-permissions --output-format text --session-id "$sid" "${AGENT_OPTS[@]}" -p "$(cat "$LOGS/milestone-$n.prompt")" || rc=$?
+  if (( rc == 3 && ADMISSION_REFUSED )); then
+    phase_line single "$n" "$SANDBOX" "$sid" "$model_id" not-admitted
+    log "milestone $n: not admitted; unit stops"; return 3
+  fi
+  # The exit code decides done here; U4's phases are decided by their committed artifacts (KTD4).
+  if (( rc )); then phase_line single "$n" "$SANDBOX" "$sid" "$model_id" incomplete
+  else phase_line single "$n" "$SANDBOX" "$sid" "$model_id" done; fi
   (( rc )) && log "milestone $n: claude exited $rc"
   run_gate "$n" "$post_turn" || return $?
   log "milestone $n done: $(date -Is). Branch agent-sandbox/$SANDBOX holds the work."
@@ -4866,6 +4907,7 @@ do_spend() {
   echo "spend milestone $n"
   if ! out="$(budget_state "$n" 2>&1)"; then
     echo "  unknown: the attempt budgets cannot be read: $out"
+    spend_phase_cost "$n"
     return 0
   fi
   selfmax="$(resolve_override MAX_SELF_EXTENSIONS "$n")"
@@ -4962,6 +5004,41 @@ for l in lines:
     print(l)
 if grade is None:
     print("  %-16s grade.py beside the driver could not be loaded; no signature was derived from a log" % "note")
+PY
+  spend_phase_cost "$n"
+  return 0
+}
+
+spend_phase_cost() {
+  # What each phase of milestone <n> has cost so far, computed as `grade.py record` would from
+  # chain.log's phase lines and the sandbox transcripts, and written nowhere: before delivery there
+  # is no grade record yet. A session no phase line names is `unattributed`; an unpriced model is
+  # unknown, never estimated.
+  python3 - "$1" "$REPO" "$(dirname "$SELF")/grade.py" <<'PY'
+import argparse, importlib.util, sys
+from pathlib import Path
+n, repo, grade_path = sys.argv[1:]
+label = "phase cost"
+try:
+    spec = importlib.util.spec_from_file_location("grade_for_spend_phases", grade_path)
+    grade = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(grade)
+    ns = argparse.Namespace(change=None, milestone=n, started=None, accepted=None, runs_dir=None,
+                            merge=None, range=None, units=None, via=None)
+    rec = grade.compute_record(Path(repo), ns)
+except Exception as exc:
+    print("  %-16s unknown: %s" % (label, str(exc) or type(exc).__name__))
+    sys.exit(0)
+pc = rec.get("phase_cost")
+if not pc:
+    print("  %-16s unknown: no transcript of milestone %s's sandboxes is readable" % (label, n))
+    sys.exit(0)
+money = lambda c: "unknown" if c is None else "$%.4f" % c
+for name, v in pc.items():
+    print("  %-16s %-12s %-9s %-16s tokens in %d, cache write %d, cache read %d, out %d%s" % (
+        label, name, money(v.get("cost_usd")), v.get("model") or "model unknown", v["input"], v["cache_write"],
+        v["cache_read"], v["output"], "  session %s" % v["session"] if v.get("session") else ""))
+print("  %-16s %-12s %s" % (label, "total", money(rec.get("cost_usd_estimate"))))
 PY
   return 0
 }

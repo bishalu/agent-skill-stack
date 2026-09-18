@@ -746,6 +746,36 @@ def test_cost_split_is_attempts_and_container_minutes_never_dollars(tmp_path):
     assert row["milestone_container_minutes_apportioned"] is None
     blob = json.dumps(out)
     assert "usd" not in blob.lower() and "dollar" not in blob.lower() and "cost_usd" not in blob
+    # a record from before phase lines carries no per-phase spend, and the row says unknown
+    assert row["phase_cost"] is None
+
+
+def test_cost_split_carries_each_measured_phase_cost_and_still_apportions_nothing(tmp_path):
+    root = make_project(tmp_path)
+    phase_cost = {
+        "plan": {"input": 100, "cache_write": 1000, "cache_read": 20000, "output": 500,
+                 "cost_usd": 0.03, "model": "claude-opus-5", "session": "s-plan"},
+        "implement": {"input": 250, "cache_write": 4000, "cache_read": 170000, "output": 4000,
+                      "cost_usd": 0.0845, "model": "claude-sonnet-5", "session": "s-impl"},
+        "review": {"input": 40, "cache_write": 700, "cache_read": 35000, "output": 1200,
+                   "cost_usd": None, "model": None, "session": "s-rev"},
+    }
+    write_jsonl(root / ".milestones" / "events.jsonl", [
+        {"type": "integrate", "change_id": "milestone:922", "where": "host-integrate", "result": "pass",
+         "at": "2026-09-17T11:00:00-05:00"},
+    ])
+    write_jsonl(root / ".milestones" / "grades.jsonl", [
+        {"change_id": "milestone:922", "kind": "milestone", "milestone": "922",
+         "container_minutes": 90.0, "cost_usd_estimate": None, "phase_cost": phase_cost},
+    ])
+    out = view(root, "cost-split")
+    row = [r for r in out["rows"] if r["change_id"] == "milestone:922"][0]
+    # measured per phase in the grade record, carried as it is: an unknown stays unknown
+    assert row["phase_cost"] == phase_cost
+    assert row["phase_cost"]["review"]["cost_usd"] is None
+    # the attempts are still never apportioned a share of anything
+    assert row["milestone_container_minutes_apportioned"] is None
+    assert out["apportionment"]["milestone_container_minutes_apportioned"] is None
 
 
 # ---------------------------------------------------------------- acceptance deviations

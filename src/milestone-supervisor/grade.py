@@ -60,6 +60,12 @@ compare [N | --change ID] [--bundle REL] [--step NAME] [--json]
     answer, `unknown` included.
 Every subcommand takes --project ROOT (default: cwd).
 
+chain.log phase line (KTD7; written by the driver's phase_line, never starting with "==="):
+    phase <plan|implement|review|single> milestone=<N> sandbox=<id> session=<uuid> model=<full id or empty>
+          result=<started|done|incomplete|not-admitted> at=<ISO 8601>
+It is not a launch line, so no attempt count reads it; the session is the --session-id the driver
+gave that claude process.
+
 Inputs (read only): <root>/logs/milestones/chain.log, <root>/.milestones/config and
 config.local (a key=value parse, never sourced), <runs-dir>/<sandbox>/run.json and
 <runs-dir>/<sandbox>/agent-home/claude/projects/**/*.jsonl (subagent transcripts
@@ -89,6 +95,15 @@ container_minutes    sum(finished_at - started_at) over run.json containers[] th
 tokens_input, tokens_cache_write, tokens_cache_read, tokens_output
                      usage counted once per message.id (last line wins), lines without id ignored
 cost_usd_estimate    per-model price table; null when any priced usage has an unknown model
+phase_cost           {phase: {input, cache_write, cache_read, output, cost_usd, model, session}} or null
+                     when no transcript was readable. Each message's usage goes to its session (the
+                     transcript's file stem, or for a subagent the <session-id>/ directory it sits
+                     under), and the session to the phase a chain.log phase line names for it:
+                     plan, implement, review, or single (one process for the whole milestone). A
+                     session no phase line names, including every run from before phase lines, is
+                     `unattributed`. The phases sum to the tokens_* and cost_usd_estimate totals.
+                     cost_usd is null when that phase used an unpriced model; model is the full id
+                     the phase line recorded, else the transcripts' one model, else null.
 price_table          PRICE_TABLE_VERSION
 files_changed, lines_changed   git diff --shortstat of the merge (REF^1..REF) or --range
 units                --units, else null
@@ -355,6 +370,13 @@ RE_WEAK_REFUSED = re.compile(r"refused: test weakening not listed")
 RE_WEAK_ITEM = re.compile(r"^ {4}(\S+) (\S+)\s*$")
 RE_UNIT_N = re.compile(r"-([A-Za-z0-9]+)-\d{8}T\d{6}$")
 RE_KV = re.compile(r'(\w+)=("[^"]*"|\S+)')
+# A phase boundary (KTD7). Deliberately not a launch line: it never starts with "===", so
+# RE_LAUNCH, RE_TURN, RE_CONTINUE and budget_state's launch_re/cont_re never count it as an
+# attempt. The driver writes it with phase_line; the session is the --session-id it assigned.
+PHASE_NAMES = ("plan", "implement", "review", "single")
+PHASE_RESULTS = ("started", "done", "incomplete", "not-admitted")
+RE_PHASE = re.compile(rf"^phase ({'|'.join(PHASE_NAMES)}) milestone=(\S+) sandbox=(\S+) session=(\S*) "
+                      rf"model=(\S*) result=({'|'.join(PHASE_RESULTS)}) at=({ISO})\s*$")
 
 
 class Chain:
@@ -372,6 +394,9 @@ class Chain:
         self.merges: dict[str, str] = {}
         self.weakening: dict[str, int] = {}
         self.local_checks: list[dict] = []
+        # sandbox -> session id -> {phase, milestone, model, result}: the first line for a session
+        # names its phase; later lines update the result, and the model when they carry one.
+        self.phases: dict[str, dict[str, dict]] = defaultdict(dict)
         self._parse(text)
 
     def _sb(self, n, sb, ts):
@@ -406,6 +431,16 @@ class Chain:
                 weak_refused_n = None
             if RE_HEADER.match(line):
                 integ_n = None
+            m = RE_PHASE.match(line)
+            if m:
+                name, n, sb, sid, model, result = m.group(1, 2, 3, 4, 5, 6)
+                if sid:
+                    p = self.phases[sb].setdefault(sid, {"phase": name, "milestone": n, "model": None,
+                                                         "result": None})
+                    p["result"] = result
+                    if model:
+                        p["model"] = model
+                continue
             m = RE_LAUNCH.match(line)
             if m:
                 kind, n, sb, unit, t = m.group(1), m.group(2), m.group(3), m.group(4), parse_iso(m.group(5))
@@ -578,12 +613,23 @@ def container_minutes(run_json: Path, chain: Chain, n: str, sandbox: str, start,
     return total
 
 
+def transcript_session(projects_dir: Path, f: Path) -> str:
+    """The session a transcript belongs to. claude writes a session to
+    <project-slug>/<session-id>.jsonl and the subagents it dispatched to
+    <project-slug>/<session-id>/subagents/agent-*.jsonl, so it is the file stem for the first and
+    the directory under the slug for the second."""
+    parts = f.relative_to(projects_dir).parts
+    return parts[1] if len(parts) > 2 else f.stem
+
+
 def stream_usage(projects_dir: Path) -> dict:
-    """message.id -> {ts, model, input, cache_write, cache_write_1h, cache_read, output, speed}; last line wins."""
+    """message.id -> {ts, model, input, cache_write, cache_write_1h, cache_read, output, speed, session};
+    last line wins."""
     msgs: dict[str, dict] = {}
     if not projects_dir.is_dir():
         return msgs
     for f in sorted(projects_dir.rglob("*.jsonl")):
+        session = transcript_session(projects_dir, f)
         try:
             fh = f.open("r", errors="replace")
         except OSError:
@@ -612,6 +658,7 @@ def stream_usage(projects_dir: Path) -> dict:
                     "cache_read": int(usage.get("cache_read_input_tokens") or 0),
                     "output": int(usage.get("output_tokens") or 0),
                     "speed": usage.get("speed"),
+                    "session": session,
                 }
     return msgs
 
@@ -889,6 +936,53 @@ def owner_defaults() -> dict:
     return d
 
 
+PHASE_ORDER = PHASE_NAMES + ("unattributed",)
+
+
+def phase_bucket(phases: dict, chain: "Chain", sandbox: str, n: str, session: str | None) -> dict:
+    """The running per-phase total a message's usage goes to: the phase chain.log's phase line names
+    for its session in this sandbox and milestone, else `unattributed` (a run from before phase lines,
+    or a session no phase line names)."""
+    p = chain.phases.get(sandbox, {}).get(session or "")
+    name = p["phase"] if p and p["milestone"] == n else "unattributed"
+    key = name if name == "unattributed" else "%s\t%s" % (name, session)
+    b = phases.get(key)
+    if b is None:
+        b = phases[key] = {"phase": name, "session": session if name != "unattributed" else None,
+                           "model": p["model"] if name != "unattributed" else None,
+                           "input": 0, "cache_write": 0, "cache_read": 0, "output": 0,
+                           "_cost": 0.0, "_unknown": False, "_models": set()}
+    return b
+
+
+def finish_phase_cost(phases: dict) -> dict:
+    """phase -> {input, cache_write, cache_read, output, cost_usd, model, session}, in phase order.
+    cost_usd is null when any priced message in the phase has a model PRICES lacks; model is the
+    full id the phase line recorded, else the one model its transcripts used, else null. A phase
+    run under more than one session (a relaunched phase) sums them and names the last."""
+    out: dict[str, dict] = {}
+    for b in phases.values():
+        name = b["phase"]
+        models = {m for m in b["_models"] if m}
+        model = normalise_model(b["model"]) or (next(iter(models)) if len(models) == 1 else None)
+        cur = out.get(name)
+        if cur is None:
+            out[name] = {"input": b["input"], "cache_write": b["cache_write"], "cache_read": b["cache_read"],
+                         "output": b["output"], "cost_usd": None if b["_unknown"] else b["_cost"],
+                         "model": model, "session": b["session"]}
+        else:
+            for k in ("input", "cache_write", "cache_read", "output"):
+                cur[k] += b[k]
+            cur["cost_usd"] = None if (b["_unknown"] or cur["cost_usd"] is None) else cur["cost_usd"] + b["_cost"]
+            if cur["model"] != model:
+                cur["model"] = None
+            cur["session"] = b["session"]
+    for v in out.values():
+        if v["cost_usd"] is not None:
+            v["cost_usd"] = round(v["cost_usd"], 6)
+    return {k: out[k] for k in PHASE_ORDER if k in out}
+
+
 def compute_record(root: Path, args) -> dict:
     project = root.name
     chain = read_chain(root)
@@ -904,7 +998,7 @@ def compute_record(root: Path, args) -> dict:
                    started_at=start.isoformat(), accepted_at=end.isoformat(),
                    elapsed_minutes=minutes_between(start, end), container_minutes=None,
                    tokens_input=None, tokens_cache_write=None, tokens_cache_read=None, tokens_output=None,
-                   cost_usd_estimate=None, price_table=PRICE_TABLE_VERSION)
+                   cost_usd_estimate=None, phase_cost=None, price_table=PRICE_TABLE_VERSION)
         path = "direct"
         gates = {"gate_attempts": len(checks) if checks else None,
                  "gate_failures": sum(1 for c in checks if c["result"] == "FAIL") if checks else None,
@@ -927,6 +1021,7 @@ def compute_record(root: Path, args) -> dict:
         cmin, usage_known = None, False
         tok = {"input": 0, "cache_write": 0, "cache_read": 0, "output": 0}
         cost, cost_unknown = 0.0, False
+        phases: dict[str, dict] = {}
         for sb in sandboxes:
             rj = runs / sb / "run.json"
             if rj.exists():
@@ -944,13 +1039,19 @@ def compute_record(root: Path, args) -> dict:
                         continue
                     for k in tok:
                         tok[k] += u[k]
+                    ph = phase_bucket(phases, chain, sb, n, u.get("session"))
+                    for k in tok:
+                        ph[k] += u[k]
                     if u["input"] + u["cache_write"] + u["cache_read"] + u["output"] == 0:
                         continue
+                    ph["_models"].add(normalise_model(u["model"]))
                     c = message_cost(u["model"], u)
                     if c is None:
                         cost_unknown = True
+                        ph["_unknown"] = True
                     else:
                         cost += c
+                        ph["_cost"] += c
         rec.update(change_id=cid, project=project, kind="milestone", milestone=n, sandboxes=sandboxes,
                    started_at=start.isoformat(), accepted_at=end.isoformat() if end else None,
                    elapsed_minutes=minutes_between(start, end) if end else None,
@@ -958,10 +1059,11 @@ def compute_record(root: Path, args) -> dict:
         if usage_known:
             rec.update(tokens_input=tok["input"], tokens_cache_write=tok["cache_write"],
                        tokens_cache_read=tok["cache_read"], tokens_output=tok["output"],
-                       cost_usd_estimate=None if cost_unknown else round(cost, 6))
+                       cost_usd_estimate=None if cost_unknown else round(cost, 6),
+                       phase_cost=finish_phase_cost(phases))
         else:
             rec.update(tokens_input=None, tokens_cache_write=None, tokens_cache_read=None, tokens_output=None,
-                       cost_usd_estimate=None)
+                       cost_usd_estimate=None, phase_cost=None)
         rec["price_table"] = PRICE_TABLE_VERSION
         if chain.overlaps_other_sandbox(n, start, end):
             path = "lanes"
@@ -2758,6 +2860,19 @@ def panel_journey(views, pal, enc, meta):
         _span([m["window_start"] for m in model] + [m["window_end"] for m in model]), "ok", None
 
 
+def phase_cost_cell(pc) -> str:
+    """One line per phase: its name, its cost in dollars (unknown when unpriced) and its model."""
+    if not isinstance(pc, dict) or not pc:
+        return "unknown"
+    out = []
+    for name, v in pc.items():
+        v = v if isinstance(v, dict) else {}
+        c = v.get("cost_usd")
+        out.append("%s %s%s" % (esc(name), "unknown" if c is None else "$%.2f" % float(c),
+                                " (%s)" % esc(v["model"]) if v.get("model") else ""))
+    return "<br>".join(out)
+
+
 def panel_cost_split(views, pal, enc, meta):
     body = _sub(views, "cost-split")
     st, reason = _engine_state(body)
@@ -2784,14 +2899,17 @@ def panel_cost_split(views, pal, enc, meta):
         trs.append([esc(r.get("change_id")),
                     "%s of %s" % (a.get("first_pass", 0), a.get("total", 0)),
                     "%s of %s" % (g.get("first_pass", 0), g.get("total", 0)),
-                    num(m.get("first_pass"), 2), num(m.get("rework"), 2), strip])
+                    num(m.get("first_pass"), 2), num(m.get("rework"), 2), strip,
+                    phase_cost_cell(r.get("phase_cost"))])
     why = ((body.get("apportionment") or {}).get("why")
            or "the ledgers carry no per-attempt spend")
     note = ('<p class="note">Container minutes are stated per milestone and never apportioned '
             'across attempts: %s. The split that can be measured is gate step time, and that is '
-            'what is drawn.</p>' % esc(why))
+            'what is drawn. The phase cost is measured, not apportioned: each phase ran under its '
+            'own session, and its transcripts are priced at the model they record; a run from '
+            'before phase lines shows one unattributed phase.</p>' % esc(why))
     return table(["change", "first-pass attempts", "first-pass gate runs",
-                  "#first-pass min", "#rework min", "split"], trs) + note, \
+                  "#first-pass min", "#rework min", "split", "phase cost"], trs) + note, \
         len(rows), "every change with an attempt or a sealed gate run", "ok", None
 
 

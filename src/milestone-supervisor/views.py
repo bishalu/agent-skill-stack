@@ -1037,12 +1037,14 @@ def view_approvals(eng: Engine) -> dict:
 
 
 def view_cost_split(eng: Engine) -> dict:
-    """Reported in attempts and container minutes, never in money.
+    """Reported in attempts and container minutes; money only where it was measured.
 
     The committed ledgers carry no per-attempt spend: the grade record's estimate is a
     per-milestone total, and apportioning it across attempts would invent a number. So the total
     is stated, the apportionment is explicitly null, and the split that can be measured — gate
-    step time, which the step rows carry per run — is reported instead.
+    step time, which the step rows carry per run — is reported instead. Beside it, each row
+    carries the grade record's phase_cost as it is: that is measured per phase from each phase's
+    own session transcripts, never apportioned, and null for a record without it.
     """
     k = eng.corpus
     attempts = view_attempts(eng)["rows"]
@@ -1092,6 +1094,8 @@ def view_cost_split(eng: Engine) -> dict:
                                   "total": round(fp + rw, 4)},
             "milestone_container_minutes": _num(g.get("container_minutes")) if g else None,
             "milestone_container_minutes_apportioned": None,
+            # measured per phase in the grade record (grade.py phase_cost), carried as it is
+            "phase_cost": g.get("phase_cost") if g else None,
         })
     return {"view": "cost-split", "engine": eng.engine_name, "sources": k.sources(),
             "denominators": {"changes": len(rows), "attempts": len(attempts),
