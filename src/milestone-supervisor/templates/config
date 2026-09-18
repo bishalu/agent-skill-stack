@@ -117,6 +117,16 @@ TIMEOUT=12h   # per-milestone wall clock (12h, 90m, 3600)
 MODEL=opus   # the cap for every milestone agent: Opus at most, never the supervisor's own model; unset means the sandbox account's default
 # EFFORT=high
 # EFFORT_4=max   # a new subsystem, an external boundary or a deploy runs at full strength
+# Each phase of a milestone (plan, implement, review) resolves its own model and effort:
+# MODEL_<PHASE>_<n>, then MODEL_<PHASE>, then MODEL_<n>, then MODEL (EFFORT_* the same way).
+# Opus 5 is the ceiling: a launch or --continue refuses any resolved model above it (fable,
+# mythos) or one the driver does not know, naming the key. `config N` prints each phase's model
+# and full id, and flags an id grade.PRICES cannot price (that milestone's cost would be null).
+# MODEL_IMPLEMENT=sonnet   # 86-87% of implementation cost is cache reads on the dearest model; plan and review stay on Opus
+# MODEL_PLAN=opus
+# MODEL_REVIEW=opus
+# EFFORT_REVIEW=high
+# MODEL_REVIEW_14=opus     # one milestone's phase; write the reason next to each override
 
 # Lanes: milestones in different lanes may run at the same time. Milestones that share a mutable
 # dataset or rewrite the same modules share a lane. Unset means main.

@@ -113,6 +113,14 @@
 #   MEMORY_6=12g CPUS_6=8                        overrides for one milestone; unset keys fall back
 #   MODEL=opus EFFORT=high                         the model and effort the agent runs at (claude --model/--effort)
 #   MODEL_7=opus EFFORT_7=max                      per-milestone overrides; unset keys mean the session default (Opus at most)
+#   MODEL_PLAN MODEL_IMPLEMENT MODEL_REVIEW        one phase's model (EFFORT_PLAN/_IMPLEMENT/_REVIEW its effort);
+#   MODEL_REVIEW_14=opus                           _N overrides one milestone's phase. The chain is MODEL_<PHASE>_N,
+#                                                MODEL_<PHASE>, MODEL_N, MODEL (EFFORT_* the same). MODEL_IMPLEMENT=sonnet
+#                                                is the usual one: 86-87% of implementation cost is cache reads on the
+#                                                dearest model; plan and review stay on Opus. Opus 5 is the ceiling:
+#                                                launch and --continue refuse (exit 2, naming the key) any resolved
+#                                                model above it (fable, mythos) or unknown. `config N` prints each
+#                                                phase's model, its full id and whether grade.PRICES can price it
 #                                                to MEMORY/CPUS, then to agent-sandbox's config
 #   LANE_12=library                              the lane milestone 12 runs in (default main); every
 #                                                agent-sandbox call is tagged lane=<lane>
@@ -470,6 +478,92 @@ resolve_resources() {
   [[ -n "$model" ]] && AGENT_OPTS+=(--model "$model")
   [[ -n "$effort" ]] && AGENT_OPTS+=(--effort "$effort")
   return 0   # an empty last test must not fail the call under set -e
+}
+
+# ---------------------------------------------------------------- per-phase models, the Opus 5 ceiling
+# A milestone runs in three phases (plan, implement, review), each on its own model and effort:
+# MODEL_<PHASE>_<n>, then MODEL_<PHASE>, then MODEL_<n>, then MODEL (EFFORT_* the same way).
+# Unset phase keys fall back, so a project that wants implementation on Sonnet sets only
+# MODEL_IMPLEMENT=sonnet. Opus 5 is the ceiling for everything the supervisor runs: fable and
+# mythos are above it, and a model this list does not know is refused as well, since nothing
+# can say where it sits. Every full id here is a key in grade.PRICES, or the milestone's cost is null.
+PHASES=(PLAN IMPLEMENT REVIEW)
+MODEL_ALLOWED=(opus sonnet haiku
+  claude-opus-5 claude-opus-4-8 claude-opus-4-7 claude-opus-4-6
+  claude-sonnet-5 claude-sonnet-4-6 claude-haiku-4-5)
+
+resolve_phase_source() {
+  # resolve_phase_source KEY PHASE N: the name of the key that supplies KEY for PHASE of milestone N
+  # (KEY_PHASE_N, KEY_PHASE, KEY_N, KEY), or nothing when none is set.
+  local key="$1" ph="${2^^}" n="$3" k
+  for k in "${key}_${ph}_$n" "${key}_$ph" "${key}_$n" "$key"; do
+    [[ -n "${!k:-}" ]] && { echo "$k"; return 0; }
+  done
+  return 0
+}
+
+resolve_phase_key() {
+  # resolve_phase_key KEY PHASE N: the value that key chain gives, or nothing.
+  local src; src="$(resolve_phase_source "$1" "$2" "$3")"
+  [[ -n "$src" ]] && echo "${!src}"
+  return 0
+}
+resolve_phase_model() { resolve_phase_key MODEL "$1" "$2"; }
+resolve_phase_effort() { resolve_phase_key EFFORT "$1" "$2"; }
+
+resolve_phase_opts() {
+  # PHASE_OPTS: the --model/--effort arguments one phase of milestone N runs with.
+  local model effort
+  model="$(resolve_phase_model "$1" "$2")"; effort="$(resolve_phase_effort "$1" "$2")"
+  PHASE_OPTS=()
+  [[ -n "$model" ]] && PHASE_OPTS+=(--model "$model")
+  [[ -n "$effort" ]] && PHASE_OPTS+=(--effort "$effort")
+  return 0
+}
+
+model_full_id() {
+  # The full model id an alias resolves to; a full id (with a [1m] or date suffix dropped) as it is.
+  local m="${1%\[*\]}"
+  case "$m" in
+    opus) echo claude-opus-5 ;;
+    sonnet) echo claude-sonnet-5 ;;
+    haiku) echo claude-haiku-4-5 ;;
+    *) [[ "$m" =~ ^(.*)-[0-9]{8}$ ]] && m="${BASH_REMATCH[1]}"; echo "$m" ;;
+  esac
+}
+
+model_allowed() {
+  # True for an empty value (claude's session default) or a model at or under the Opus 5 ceiling.
+  local m="${1%\[*\]}" a
+  [[ -z "$1" ]] && return 0
+  [[ "$m" =~ ^(claude-.*)-[0-9]{8}$ ]] && m="${BASH_REMATCH[1]}"
+  for a in "${MODEL_ALLOWED[@]}"; do [[ "$m" == "$a" ]] && return 0; done
+  return 1
+}
+
+model_ceiling_violations() {
+  # "KEY=value" for every resolved model of milestone N that is off the allowlist: the base
+  # MODEL chain (what today's single turn runs) and each phase's chain, each key named once.
+  local n="$1" base="MODEL_$1" src ph seen=" " out=() srcs=()
+  if [[ -n "${!base:-}" ]]; then srcs+=("$base"); elif [[ -n "${MODEL:-}" ]]; then srcs+=(MODEL); fi
+  for ph in "${PHASES[@]}"; do srcs+=("$(resolve_phase_source MODEL "$ph" "$n")"); done
+  for src in "${srcs[@]}"; do
+    [[ -z "$src" || "$seen" == *" $src "* ]] && continue
+    seen+="$src "
+    model_allowed "${!src}" || out+=("$src=${!src}")
+  done
+  (( ${#out[@]} )) && printf '%s\n' "${out[@]}"
+  return 0
+}
+
+model_ceiling_check() {
+  # Refuse (exit 2) a launch, a --continue or a phase-scoped launch of milestone N when any
+  # resolved model is above Opus 5 or unknown. Runs on the host before a unit is started.
+  local n="$1" bad
+  bad="$(model_ceiling_violations "$n" | paste -sd, - | sed 's/,/, /g')"
+  [[ -z "$bad" ]] && return 0
+  log "refused: milestone $n resolves a model above the Opus 5 ceiling or one this driver does not know: $bad. Allowed: ${MODEL_ALLOWED[*]}. Fix the key in .milestones/config"
+  exit 2
 }
 
 json_from() {
@@ -4873,12 +4967,38 @@ PY
 }
 
 # ---------------------------------------------------------------- config
+config_phase_models() {
+  # MODEL_<PHASE>, MODEL_<PHASE>_ID and EFFORT_<PHASE> for milestone <n>, then MODEL_CEILING.
+  # A full id grade.PRICES has no key for is flagged: that milestone's whole cost would be null.
+  local n="$1" ph model id priced bad grade
+  grade="$(dirname "$SELF")/grade.py"
+  for ph in "${PHASES[@]}"; do
+    model="$(resolve_phase_model "$ph" "$n")"
+    id=""; [[ -n "$model" ]] && id="$(model_full_id "$model")"
+    priced=""
+    if [[ -n "$id" ]]; then
+      if [[ ! -f "$grade" ]]; then priced=" (grade.py beside the driver is missing: not checked against grade.PRICES)"
+      elif ! python3 -c 'import importlib.util as u, sys
+s = u.spec_from_file_location("grade", sys.argv[1]); g = u.module_from_spec(s); s.loader.exec_module(g)
+sys.exit(0 if sys.argv[2] in g.PRICES else 1)' "$grade" "$id" 2>/dev/null; then
+        priced=" (not in grade.PRICES: this milestone's cost would be null)"
+      fi
+    fi
+    echo "MODEL_$ph=$model"
+    echo "MODEL_${ph}_ID=$id$priced"
+    echo "EFFORT_$ph=$(resolve_phase_effort "$ph" "$n")"
+  done
+  bad="$(model_ceiling_violations "$n" | paste -sd, - | sed 's/,/, /g')"
+  if [[ -z "$bad" ]]; then echo "MODEL_CEILING=ok"; else echo "MODEL_CEILING=refused: $bad"; fi
+}
+
 do_config() {
   # What milestone <n> resolves to, one KEY=value per line, so a launch can be checked
   # before a run is spent on it.
   local n="$1" key
   local ev="EVALUATE_$n" tv="EVALUATE_TARGET_$n"
   for key in MEMORY CPUS MODEL EFFORT; do echo "$key=$(resolve_override "$key" "$n")"; done
+  config_phase_models "$n"
   echo "LANE=$(resolve_lane "$n")"
   if [[ "${!ev:-}" == 1 ]]; then echo "EVALUATE=1"; else echo "EVALUATE=0"; fi
   echo "EVALUATE_TARGET=${!tv:-}"
@@ -4968,6 +5088,7 @@ if [[ -n "$CONTINUE" ]]; then
     found=""; [[ -n "$n" ]] && found=" that is a number (found \"$n\")"
     [[ "$n" =~ ^[0-9]+$ ]] || die "--continue: sandbox $SANDBOX has no milestone tag$found; name the milestone: $(basename "$SELF") N --sandbox $SANDBOX --continue \"...\""
   fi
+  model_ceiling_check "$n"
   budget_guard "$n" continue "$SANDBOX"
   launch_unit continue "$n"
   emit_event stage "$n" "$(json_obj stage=finishing-turn applied:=1 note="--continue launched in $SANDBOX")"
@@ -4984,6 +5105,7 @@ if (( GATE_ONLY )); then
   launch_unit gate "$n"
   exit 0
 fi
+model_ceiling_check "$n"   # the gate-only unit above runs no model; every other launch does
 for d in $DEPLOY_MILESTONES; do
   [[ "$n" == "$d" && $DEPLOY == 0 ]] && die "milestone $n deploys; pass --deploy to allow it"
 done

@@ -485,6 +485,66 @@ assert_grep '^GATE_SETUP=just replay$' "$T/cfg15" "GATE_SETUP"
 assert_grep '^GATE=true$' "$T/cfg15" "GATE"
 [[ -f "$FAKE_DIR/systemd-run.count" ]] && fail "config launched a unit" || pass "config launches nothing"
 
+# ================================================================ 15b. per-phase model keys, the Opus 5 ceiling
+scenario "each phase resolves its own model and effort, and nothing above Opus 5 launches"
+reset; config_with 'MODEL=opus' 'EFFORT=high'
+run_driver config 14 > "$T/cfgp0" 2>&1 || fail "config 14 exited $?: $(cat "$T/cfgp0")"
+for ph in PLAN IMPLEMENT REVIEW; do
+  assert_grep "^MODEL_$ph=opus\$" "$T/cfgp0" "no phase keys: MODEL_$ph falls back to MODEL"
+  assert_grep "^EFFORT_$ph=high\$" "$T/cfgp0" "no phase keys: EFFORT_$ph falls back to EFFORT"
+done
+assert_grep '^MODEL=opus$' "$T/cfgp0" "  the existing MODEL line is unchanged"
+reset; config_with 'MODEL=opus' 'MODEL_IMPLEMENT=sonnet' 'MODEL_REVIEW=sonnet' 'MODEL_REVIEW_14=opus' 'EFFORT=high' 'EFFORT_PLAN=max' 'EFFORT_REVIEW_14=xhigh'
+run_driver config 14 > "$T/cfgp14" 2>&1 || fail "config 14 exited $?: $(cat "$T/cfgp14")"
+run_driver config 15 > "$T/cfgp15" 2>&1 || fail "config 15 exited $?: $(cat "$T/cfgp15")"
+assert_grep '^MODEL_IMPLEMENT=sonnet$' "$T/cfgp14" "MODEL_IMPLEMENT=sonnet gives implement sonnet"
+assert_grep '^MODEL_PLAN=opus$' "$T/cfgp14" "  and leaves plan on MODEL"
+assert_grep '^MODEL_REVIEW=opus$' "$T/cfgp14" "MODEL_REVIEW_14=opus overrides review for 14"
+assert_grep '^MODEL_REVIEW=sonnet$' "$T/cfgp15" "  and only for 14: 15 takes MODEL_REVIEW"
+assert_grep '^EFFORT_PLAN=max$' "$T/cfgp14" "EFFORT_PLAN wins over EFFORT"
+assert_grep '^EFFORT_IMPLEMENT=high$' "$T/cfgp14" "an unset EFFORT_IMPLEMENT falls back to EFFORT"
+assert_grep '^EFFORT_REVIEW=xhigh$' "$T/cfgp14" "EFFORT_REVIEW_14 for 14"
+assert_grep '^EFFORT_REVIEW=high$' "$T/cfgp15" "  and not for 15"
+assert_grep '^MODEL_PLAN_ID=claude-opus-5$' "$T/cfgp14" "opus resolves to its full id"
+assert_grep '^MODEL_IMPLEMENT_ID=claude-sonnet-5$' "$T/cfgp14" "sonnet resolves to its full id"
+assert_grep '^MODEL_REVIEW_ID=claude-opus-5$' "$T/cfgp14" "review's full id"
+assert_grep '^MODEL_CEILING=ok$' "$T/cfgp14" "config says the models pass the ceiling"
+assert_not_grep 'not in grade\.PRICES' "$T/cfgp14" "no id is flagged as unpriced"
+for ph in PLAN IMPLEMENT REVIEW; do
+  id="$(sed -n "s/^MODEL_${ph}_ID=//p" "$T/cfgp14")"
+  (cd "$HERE" && python3 -c 'import sys, grade; sys.exit(0 if sys.argv[1] in grade.PRICES else 1)' "$id") \
+    && pass "MODEL_${ph}_ID $id is a key in grade.PRICES" || fail "MODEL_${ph}_ID '$id' is not a key in grade.PRICES"
+done
+run_driver 14 > "$T/outp14" 2>&1 || fail "a launch under the ceiling exited $?: $(cat "$T/outp14")"
+assert_grep '--model opus ' "$(argv_line)" "today's single turn still runs on MODEL, not a phase key"
+reset; config_with 'MODEL=claude-opus-4-8'
+run_driver 14 > "$T/outp14b" 2>&1 || fail "a full id under the ceiling exited $?: $(cat "$T/outp14b")"
+assert_grep '--model claude-opus-4-8 ' "$(argv_line)" "a full Opus id under the ceiling launches as given"
+reset; config_with 'MODEL=opus' 'MODEL_REVIEW=fable'
+set +e; run_driver 14 > "$T/outp-fable" 2>&1; rc=$?; set -e
+assert_eq "$rc" 2 "MODEL_REVIEW=fable refuses the launch with exit 2"
+assert_grep 'MODEL_REVIEW=fable' "$T/outp-fable" "  naming the key and the value"
+[[ -f "$FAKE_DIR/systemd-run.count" ]] && fail "a fable phase key started a unit" || pass "  and no unit is started"
+run_driver config 14 > "$T/cfgp-fable" 2>&1 || fail "config 14 with a fable key exited $?"
+assert_grep '^MODEL_CEILING=refused: .*MODEL_REVIEW=fable' "$T/cfgp-fable" "config names the refused key too"
+reset; config_with 'MODEL=opus' 'MODEL_PLAN_14=claude-opus-9'
+set +e; run_driver 14 > "$T/outp-unknown" 2>&1; rc=$?; set -e
+assert_eq "$rc" 2 "an unknown model id refuses the launch with exit 2"
+assert_grep 'MODEL_PLAN_14=claude-opus-9' "$T/outp-unknown" "  naming the key and the value"
+[[ -f "$FAKE_DIR/systemd-run.count" ]] && fail "an unknown model started a unit" || pass "  and no unit is started"
+run_driver config 14 > "$T/cfgp-unknown" 2>&1 || fail "config 14 with an unknown id exited $?"
+assert_grep '^MODEL_PLAN_ID=claude-opus-9 .*not in grade\.PRICES' "$T/cfgp-unknown" "config flags an id grade.PRICES cannot price"
+reset; config_with 'MODEL=fable'
+set +e; run_driver 6 --sandbox proj-1a2b3c4d --continue "one more look" > "$T/outp-cont" 2>&1; rc=$?; set -e
+assert_eq "$rc" 2 "--continue with MODEL=fable refuses with exit 2"
+assert_grep 'MODEL=fable' "$T/outp-cont" "  naming MODEL"
+[[ -f "$FAKE_DIR/systemd-run.count" ]] && fail "--continue on fable started a unit" || pass "  and no unit is started"
+reset; config_with 'MODEL_6=claude-mythos-5'
+set +e; run_driver 6 > "$T/outp-mythos" 2>&1; rc=$?; set -e
+assert_eq "$rc" 2 "MODEL_6=claude-mythos-5 refuses too"
+assert_grep 'MODEL_6=claude-mythos-5' "$T/outp-mythos" "  naming MODEL_6"
+reset; config_with
+
 # ================================================================ 16. lane tag
 scenario "every launch carries --tag lane=<lane>"
 reset; config_with 'LANE_12=library'
