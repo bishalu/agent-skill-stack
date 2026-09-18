@@ -58,6 +58,11 @@ compare [N | --change ID] [--bundle REL] [--step NAME] [--json]
     data (KTD2), plus the retry row of U10's table read against COMPARE_MIN_PASS_RATE (default
     0.5) and COMPARE_MIN_REACH (default 3) in .milestones/config. Writes nothing; exits 0 on every
     answer, `unknown` included.
+secret-scan [--rev REV] PATH...
+    Read-only. Credential-shaped values in fixtures, handoffs and reports (integrate runs it over
+    the files a merge changes): a URL query parameter or a JSON key naming a credential with a
+    value that is not empty or REDACTED, or an Authorization / Bearer header. One line per hit,
+    path<TAB>where<TAB>rule<TAB>masked, never the value; exit 1 on a hit, 2 when a file cannot be read.
 Every subcommand takes --project ROOT (default: cwd).
 
 chain.log phase line (KTD7; written by the driver's phase_line, never starting with "==="):
@@ -221,6 +226,7 @@ import re
 import shutil
 import subprocess
 import sys
+import urllib.parse
 from collections import defaultdict
 from pathlib import Path
 
@@ -3384,6 +3390,149 @@ def cmd_sanitise(args) -> int:
     return 0
 
 
+# ---------------------------------------------------------------- the secret scan integrate runs (U11)
+# integrate refuses to deliver a credential in a fixture, a handoff, a residuals file or a report.
+# The rules are structural and narrow, never free-text entropy: a replay fixture is keyed on prompt
+# text, and an entropy rule would refuse prompts. A hit is one of
+#   url-param    a URL (a JSON string, an object key, a line of text) whose query names a credential
+#   json-key     a JSON object key naming a credential, or {"name": <credential>, "value": ...}, with a
+#                non-empty string value
+#   auth-header  an "Authorization: <scheme> <credential>" or "Bearer <token>" in a line of text or a string
+# and a value that is empty, REDACTED in any casing or bracketing, or a <placeholder>, {placeholder} or
+# ${placeholder} is not one. A hit never carries the value, only mask_secret's shape of it.
+
+SECRET_PARAMS = frozenset(("token", "secret", "key", "api_key", "apikey", "access_token", "oauth_token",
+                           "sig", "signature", "password", "pwd"))
+SECRET_KEYS = SECRET_PARAMS | {"authorization", "x_api_key"}
+RE_SCAN_URL = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://[^\s\"'<>`)\]]+")
+RE_SCAN_AUTH = re.compile(r"(?i)\bauthorization\s*:\s*(bearer|basic|token|digest|discogs|apikey|api-key)\s+([^\s\"',;]+)")
+RE_SCAN_AUTH_BARE = re.compile(r"(?i)\bauthorization\s*:\s*([A-Za-z0-9._~+/=-]{16,})")
+RE_SCAN_BEARER = re.compile(r"(?i)\bbearer\s+([A-Za-z0-9._~+/-]{16,}=*)")
+RE_PLACEHOLDER = re.compile(r"^(<[^<>]*>|\{[^{}]*\}|\$\{[^{}]*\}|\$[A-Z_][A-Z0-9_]*)$")
+
+
+def _secret_key(name: str) -> bool:
+    return name.strip().lower().replace("-", "_") in SECRET_KEYS
+
+
+def not_a_secret(value: str) -> bool:
+    """Empty, redacted or a placeholder: a value the scan lets through."""
+    v = urllib.parse.unquote(value or "").strip().strip("\"'")
+    if not v or RE_PLACEHOLDER.match(v):
+        return True
+    return v.strip("[]<>(){}*_ ").lower() in ("redacted", "")
+
+
+def mask_secret(value: str) -> str:
+    """A value's shape for a refusal: its first three characters when it is long enough that they
+    give nothing away, and its length. Never the value."""
+    return ("%s…(%d chars)" % (value[:3], len(value))) if len(value) >= 12 else "…(%d chars)" % len(value)
+
+
+def _auth_value_secret(value: str) -> str | None:
+    """The credential in an Authorization value ("Bearer x", "Discogs token=x", "x"), or None."""
+    parts = (value or "").strip().split(None, 1)
+    cred = parts[1] if len(parts) == 2 else (parts[0] if parts else "")
+    if "=" in cred and len(parts) == 2:
+        cred = cred.split("=", 1)[1]
+    return None if not_a_secret(cred) else cred
+
+
+def _text_hits(s: str) -> list[tuple[str, str]]:
+    """(rule, value) for each hit in one string or line of text."""
+    out = []
+    for m in RE_SCAN_URL.finditer(s):
+        for name, val in urllib.parse.parse_qsl(urllib.parse.urlsplit(m.group(0)).query, keep_blank_values=True):
+            if name.strip().lower() in SECRET_PARAMS and not not_a_secret(val):
+                out.append(("url-param", val))
+    for rx in (RE_SCAN_AUTH, RE_SCAN_AUTH_BARE, RE_SCAN_BEARER):
+        for m in rx.finditer(s):
+            cred = m.group(m.lastindex)
+            if m.re is RE_SCAN_AUTH and "=" in cred:   # "Discogs token=<credential>"
+                cred = cred.split("=", 1)[1]
+            if not not_a_secret(cred):
+                out.append(("auth-header", cred))
+    return out
+
+
+def _json_path(base: str, key) -> str:
+    if isinstance(key, int):
+        return "%s[%d]" % (base, key)
+    return "%s.%s" % (base, key) if re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", key) else "%s[%s]" % (base, json.dumps(key))
+
+
+def _json_hits(node, where: str, out: list) -> None:
+    if isinstance(node, dict):
+        pair_name = node.get("name")
+        for k, v in node.items():
+            here = _json_path(where, k)
+            for rule, val in _text_hits(k):
+                out.append((here, rule, val))
+            if isinstance(v, str) and (_secret_key(k) or (k == "value" and isinstance(pair_name, str) and _secret_key(pair_name))):
+                is_auth = (k if k != "value" else pair_name).strip().lower() == "authorization"
+                cred = _auth_value_secret(v) if is_auth else (None if not_a_secret(v) else v)
+                if cred is not None:
+                    out.append((here, "json-key", cred))
+                    continue
+            _json_hits(v, here, out)
+    elif isinstance(node, list):
+        for i, v in enumerate(node):
+            _json_hits(v, _json_path(where, i), out)
+    elif isinstance(node, str):
+        for rule, val in _text_hits(node):
+            out.append((where, rule, val))
+
+
+def scan_secrets(name: str, text: str) -> list[dict]:
+    """The secret hits in one file's text: {path, where, rule, masked}, one per location. A .json or
+    .jsonl file is read as JSON (a whole document, else one per line) and each hit named by its key
+    path; any other file, or JSON that does not parse, line by line."""
+    found: list[tuple[str, str, str]] = []
+    parsed = False
+    if name.endswith((".json", ".jsonl")):
+        try:
+            _json_hits(json.loads(text), "$", found)
+            parsed = True
+        except ValueError:
+            try:
+                docs = [(i, json.loads(l)) for i, l in enumerate(text.splitlines(), 1) if l.strip()]
+                for i, doc in docs:
+                    _json_hits(doc, "line %d: $" % i, found)
+                parsed = True
+            except ValueError:
+                found = []
+    if not parsed:
+        for i, line in enumerate(text.splitlines(), 1):
+            found.extend(("line %d" % i, rule, val) for rule, val in _text_hits(line))
+    hits, seen = [], set()
+    for where, rule, val in found:
+        if where in seen:
+            continue
+        seen.add(where)
+        hits.append({"path": name, "where": where, "rule": rule, "masked": mask_secret(val)})
+    return hits
+
+
+def cmd_secret_scan(root: Path, args) -> int:
+    """Each hit as `path<TAB>where<TAB>rule<TAB>masked`; exit 1 on any hit, 0 on none, 2 when a
+    file cannot be read (the driver refuses on 2 as well: a scan that could not run never passes)."""
+    hits = []
+    for rel in args.paths:
+        try:
+            if args.rev:
+                blob = subprocess.run(["git", "-C", str(root), "cat-file", "blob", "%s:%s" % (args.rev, rel)],
+                                      capture_output=True, check=True).stdout
+            else:
+                blob = (root / rel).read_bytes()
+        except (OSError, subprocess.CalledProcessError):
+            print("grade.py secret-scan: cannot read %s%s" % (rel, " at " + args.rev if args.rev else ""), file=sys.stderr)
+            return 2
+        hits.extend(scan_secrets(rel, blob.decode("utf-8", errors="replace")))
+    for h in hits:
+        print("%s\t%s\t%s\t%s" % (h["path"], h["where"], h["rule"], h["masked"]))
+    return 1 if hits else 0
+
+
 # ---------------------------------------------------------------- the comparison verb (U8)
 # One question, answered read-only: for one gate step of one run, what does the recorded
 # evidence say about running it again? The answer names its layer, its verdict, the reach count
@@ -3815,6 +3964,16 @@ def parser() -> argparse.ArgumentParser:
         formatter_class=argparse.RawDescriptionHelpFormatter)
     sp.add_argument("mode", choices=("facts", "signature", "value", "command"))
     sp.add_argument("file", nargs="?")
+
+    ss = sub.add_parser(
+        "secret-scan", parents=[common], help="(driver) credential-shaped values in fixtures, handoffs and reports",
+        epilog="Prints path<TAB>where<TAB>rule<TAB>masked per hit (where is a JSON key path or \"line N\"), never\n"
+               "a value. Exit 1 on any hit, 0 on none, 2 when a file cannot be read. Read-only.\n\n"
+               "examples:\n  grade.py secret-scan tests/fixtures/discogs/search.json docs/reports/milestone-7.md\n"
+               "  grade.py secret-scan --rev HEAD tests/fixtures/replay/a.json",
+        formatter_class=argparse.RawDescriptionHelpFormatter)
+    ss.add_argument("--rev", help="read each path as committed at this revision (default: the working tree)")
+    ss.add_argument("paths", nargs="+", help="paths relative to --project")
     return p
 
 
@@ -3842,6 +4001,8 @@ def main(argv: list[str] | None = None) -> int:
             return cmd_backfill_grades(root, args)
         if args.cmd == "sanitise":
             return cmd_sanitise(args)
+        if args.cmd == "secret-scan":
+            return cmd_secret_scan(root, args)
         return cmd_report(root, args)
     except UsageError as e:
         print(f"grade.py: {e}", file=sys.stderr)
