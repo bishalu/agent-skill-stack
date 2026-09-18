@@ -1592,7 +1592,7 @@ assert_eq "$(jq -r '.produced_by' "$IR"/logs/milestones/evidence/*/evidence.json
 EVJ="$IR/.milestones/events.jsonl"
 assert_eq "$(jq -r 'select(.type == "finding") | [.change_id, .stage, .confirmation, .step] | join(" ")' "$EVJ" 2>/dev/null)" "milestone:7 mutate executable rec" "a finding event: stage mutate, executable, the step"
 assert_eq "$(jq -r 'select(.type == "control-proof") | [.control, .exit_code, .demonstrated, .produced_by, .observed] | map(tostring) | join(" ")' "$EVJ" 2>/dev/null)" "mutate 0 true mutate caught" "a control-proof event with the exit code and verdict"
-python3 "$HERE/grade.py" report --project "$IR" --no-mlflow > /dev/null 2>&1 && pass "grade.py reads the ledgers" || fail "grade.py report failed on the ledgers"
+python3 "$HERE/grade.py" report --project "$IR" > /dev/null 2>&1 && pass "grade.py reads the ledgers" || fail "grade.py report failed on the ledgers"
 
 scenario "mutate: a patch only a static step catches is caught-static, exit 1"
 mk_mrepo "$M_STEPS"
@@ -3070,3 +3070,52 @@ print("OK %d rows %d bundles" % (len(rows), len(bundles)) if not bad else "; ".j
 PY
 assert_eq "$(cat "$T/cc.check")" "OK 10 rows 2 bundles" "ten whole rows, two contiguous blocks, seqs 1..10 with none repeated"
 rm -f "$PGSL"
+
+# ================================================================ U5: the driver's argv and grade.py move together
+# emit_event logs and returns 0 whatever grade.py does, so chain.log keeps the decision either way.
+# That is also why a driver passing an option grade.py no longer accepts would lose every event in
+# silence: grade.py would exit 2 with "unrecognized arguments", emit_event would log it and carry on,
+# and .milestones/events.jsonl would simply stop growing. These scenarios run the driver and the
+# grade.py beside it out of one directory and read the ledger, never only the exit code.
+scenario "emit_event: the driver and the grade.py beside it agree on argv, and the event lands in the ledger"
+mk_irepo; istatus irepo-0000000a:7
+sb_do irepo-0000000a "echo 'app v2' > app.txt" "milestone 7 work"
+sb_report irepo-0000000a 7
+U5EV="$IR/.milestones/events.jsonl"
+[[ -f "$U5EV" ]] && pass "accept and approve wrote their events before the run" || fail "no events ledger after mk_irepo"
+U5BEFORE="$(wc -l < "$U5EV" 2>/dev/null || echo 0)"
+run_int irepo-0000000a
+assert_eq "$IRC" 0 "integrate exits 0 ($(tail -n 3 "$T/int.out" | tr '\n' ' '))"
+U5AFTER="$(wc -l < "$U5EV" 2>/dev/null || echo 0)"
+[[ "$U5AFTER" -gt "$U5BEFORE" ]] && pass "the run appended events ($U5BEFORE -> $U5AFTER lines), it did not merely exit 0" \
+  || { cat "$ICHAIN" >&2; fail "the ledger did not grow ($U5BEFORE -> $U5AFTER): every event went into chain.log instead"; }
+assert_eq "$(jq -r 'select(.type == "integrate") | .type' "$U5EV" 2>/dev/null | head -n 1)" "integrate" "emit_event's integrate event is a whole line in the ledger"
+assert_eq "$(jq -r 'select(.type == "push") | .type' "$U5EV" 2>/dev/null | head -n 1)" "push" "emit_event's push event is a whole line in the ledger"
+assert_not_grep 'unrecognized arguments' "$ICHAIN" "grade.py rejected no option the driver passed"
+assert_not_grep 'grade\.py refused the' "$ICHAIN" "no event was refused"
+
+scenario "mutate: the mutation path's own grade.py call writes its events too"
+mk_mrepo "$M_STEPS"
+run_mut 7 "$(mk_patch u5mut app.txt 'app v2' 'app v3' '2: the app reports v2')"
+assert_eq "$MRC" 0 "caught exits 0 ($(tail -n 3 "$T/mut.out" | tr '\n' ' '))"
+U5MEV="$IR/.milestones/events.jsonl"
+assert_eq "$(jq -r 'select(.type == "finding" and .stage == "mutate") | .stage' "$U5MEV" 2>/dev/null | head -n 1)" "mutate" "the mutate finding is in the ledger"
+assert_eq "$(jq -r 'select(.type == "control-proof") | .control' "$U5MEV" 2>/dev/null | head -n 1)" "mutate" "the control-proof event is in the ledger"
+assert_not_grep 'unrecognized arguments' "$ICHAIN" "grade.py rejected no option the mutate path passed"
+
+scenario "the documented commands name no dependency grade.py does not have"
+# The term is assembled rather than written, so this file is not itself a match for the sweep below.
+U5DEP="ml""flow"
+for D in SKILL.md SETUP.md EVALUATOR.md; do
+  if [[ -f "$HERE/$D" ]]; then
+    assert_eq "$(grep -c -i -- "$U5DEP" "$HERE/$D" || true)" "0" "$D names the removed dependency nowhere"
+  fi
+done
+# find picks the files rather than grep --include, whose glob handling differs between the
+# greps that end up on PATH; generated caches are pruned, not searched.
+# The || true is load-bearing under `set -o pipefail`: grep exits 1 on the clean tree this
+# asserts, xargs turns that into 123, and the assignment would take the suite down with it.
+U5HITS="$({ find "$HERE" \( -name .pytest_cache -o -name __pycache__ -o -name .git \) -prune -o \
+  -type f \( -name '*.md' -o -name '*.py' -o -name '*.sh' \) -print0 \
+  | xargs -0 -r grep -l -i -- "$U5DEP" 2>/dev/null || true; } | wc -l)"
+assert_eq "$U5HITS" "0" "no document or script under the skill source names the removed dependency"

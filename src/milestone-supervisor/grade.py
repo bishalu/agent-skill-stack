@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
 """Grade records, typed events and a decision report for supervised changes.
 
-Run through uv so nothing needs installing:
+It imports only the standard library, so the interpreter on PATH is all it needs:
 
-    uv run --with mlflow grade.py <subcommand> [--project ROOT] ...
+    python3 grade.py <subcommand> [--project ROOT] ...
 
 Subcommands
 -----------
 record N [--started ISO] [--accepted ISO] [--runs-dir DIR] [--merge REF | --range A..B] [--units N]
 record --change ID --started ISO --accepted ISO [--range A..B | --merge REF] [--units N]
-    Write (or replace) the change's line in .milestones/grades.jsonl, then log it to MLflow.
+    Write (or replace) the change's line in .milestones/grades.jsonl.
     Owner amendments, on the existing line without recomputing automatic fields:
         --owner-minutes specify=10,intervene=5,review=15,repair=0
         --missed "[stage: ]text"        repeatable, appends
@@ -25,14 +25,14 @@ plan-review N --commit SHA [--plan PATH] [--minutes M] [--tokens T]
     refuses a commit that adds the plan rather than modifying it: the standing rules have
     the plan committed before ce-doc-review, with the corrections in their own commit.
 report [--last N] [--json]
-    Answer the R17 decisions over the last N changes, and log a summary run tagged
-    window=last:N to MLflow. A driver-written finding (stage gate, title "gate FAIL ...")
+    Answer the R17 decisions over the last N changes, reading the ledgers and writing to
+    neither of them. A driver-written finding (stage gate, title "gate FAIL ...")
     counts as a gate failure, not a catch; stage events finishing-turn, budget and push
     are bookkeeping and stay out of the per-stage statistics. spec-clarification findings
     are counted by kind in their own section and stay out of those statistics too, and
     plan-doc-review is reported as corrections applied and escapes attributed to it,
     never as a drop candidate.
-Every subcommand takes --project ROOT (default: cwd) and --no-mlflow.
+Every subcommand takes --project ROOT (default: cwd).
 
 Inputs (read only): <root>/logs/milestones/chain.log, <root>/.milestones/config and
 config.local (a key=value parse, never sourced), <runs-dir>/<sandbox>/run.json and
@@ -1021,8 +1021,6 @@ def cmd_record(root: Path, args) -> int:
         records[idx] = rec
     write_grades(gpath, records)
     print(f"grade.py: {cid} written to {gpath}")
-    if not args.no_mlflow:
-        mlflow_log_record(rec, root.name)
     return 0
 
 
@@ -1717,122 +1715,7 @@ def format_report(rep: dict) -> str:
 def cmd_report(root: Path, args) -> int:
     rep = build_report(root, args.last)
     print(json.dumps(rep, indent=2, default=str) if args.json else format_report(rep))
-    if not args.no_mlflow:
-        mlflow_log_report(rep, root.name, args.last)
     return 0
-
-
-# ---------------------------------------------------------------- MLflow
-
-RECORD_PARAMS = ("kind", "milestone", "path", "price_table", "integrate_where", "evaluation", "project")
-
-
-def tracking_uri() -> str:
-    uri = os.environ.get("MLFLOW_TRACKING_URI")
-    if uri:
-        return uri
-    db = Path.home() / ".local" / "share" / "milestone-supervisor" / "mlflow.db"
-    db.parent.mkdir(parents=True, exist_ok=True)
-    return f"sqlite:///{db}"
-
-
-def _mlflow_client():
-    os.environ.setdefault("MLFLOW_HTTP_REQUEST_MAX_RETRIES", "0")
-    os.environ.setdefault("MLFLOW_HTTP_REQUEST_TIMEOUT", "10")
-    from mlflow.tracking import MlflowClient
-
-    uri = tracking_uri()
-    return MlflowClient(tracking_uri=uri), uri
-
-
-def _experiment(client, name: str, uri: str) -> str:
-    exp = client.get_experiment_by_name(name)
-    if exp is not None:
-        return exp.experiment_id
-    loc = None
-    if uri.startswith("sqlite:///"):
-        loc = (Path(uri[len("sqlite:///"):]).parent / "mlflow-artifacts").as_uri()
-    return client.create_experiment(name, artifact_location=loc)
-
-
-def _metric_key(k: str) -> str:
-    return re.sub(r"[^A-Za-z0-9_\-. /]", "_", k)
-
-
-def mlflow_log_record(rec: dict, project: str) -> None:
-    try:
-        from mlflow.entities import Metric, Param, RunTag
-
-        client, uri = _mlflow_client()
-        exp_id = _experiment(client, f"agent-system/{project}", uri)
-        cid = rec["change_id"]
-        found = client.search_runs([exp_id], filter_string=f"tags.change_id = '{cid}'", max_results=1)
-        if found:
-            run = found[0]
-            run_id, existing = run.info.run_id, dict(run.data.params)
-        else:
-            run_id, existing = client.create_run(exp_id, run_name=cid, tags={"change_id": cid}).info.run_id, {}
-        ts = int(dt.datetime.now(dt.timezone.utc).timestamp() * 1000)
-        params, tags = [], [RunTag("change_id", cid)]
-        for k in RECORD_PARAMS:
-            v = "" if rec.get(k) is None else str(rec.get(k))
-            if k not in existing:
-                params.append(Param(k, v))
-            elif existing[k] != v:
-                tags.append(RunTag(f"current.{k}", v))  # params are immutable in MLflow
-        metrics = []
-        for k, v in rec.items():
-            if k.startswith("owner_") or not isinstance(v, (int, float)) or isinstance(v, bool):
-                continue
-            metrics.append(Metric(_metric_key(k), float(v), ts, 0))
-        if rec.get("owner_entered"):
-            for k in OWNER_MINUTE_KEYS:
-                v = rec.get(f"owner_minutes_{k}")
-                if isinstance(v, (int, float)):
-                    metrics.append(Metric(f"owner_minutes_{k}", float(v), ts, 0))
-            metrics.append(Metric("missed_at_completion_count", float(len(rec.get("missed_at_completion") or [])), ts, 0))
-            metrics.append(Metric("regressions_later_count", float(len(rec.get("regressions_later") or [])), ts, 0))
-            tags.append(RunTag("owner_entered", "true"))
-        client.log_batch(run_id, metrics=metrics, params=params, tags=tags)
-        # A milestone's record is complete when it is written; without this the UI lists every
-        # milestone as still running and its duration climbs forever.
-        client.set_terminated(run_id, "FINISHED")
-    except Exception as e:  # noqa: BLE001 - MLflow is best effort; the jsonl is the record
-        warn(f"MLflow logging failed ({type(e).__name__}: {str(e)[:200]}); {rec.get('change_id')} is in grades.jsonl")
-
-
-def mlflow_log_report(rep: dict, project: str, last: int) -> None:
-    try:
-        from mlflow.entities import Metric, RunTag
-
-        client, uri = _mlflow_client()
-        exp_id = _experiment(client, f"agent-system/{project}", uri)
-        window = f"last:{last}"
-        run_id = client.create_run(exp_id, run_name=f"report {window} {now_iso()}", tags={"window": window}).info.run_id
-        ts = int(dt.datetime.now(dt.timezone.utc).timestamp() * 1000)
-        metrics = [Metric("changes", float(len(rep["window"]["changes"])), ts, 0)]
-        for s, r in rep["stages"].items():
-            metrics.append(Metric(_metric_key(f"caught.{s}"), float(r["caught"]), ts, 0))
-        metrics.append(Metric("gate_failures", float(sum(rep.get("gate_failures", {}).values())), ts, 0))
-        for k, v in (rep.get("spec_clarification", {}).get("by_kind") or {}).items():
-            metrics.append(Metric(_metric_key(f"spec_clarifications.{k}"), float(v), ts, 0))
-        metrics.append(Metric("plan_doc_review_corrections",
-                              float((rep.get("plan_doc_review") or {}).get("corrections") or 0), ts, 0))
-        for c, v in rep["integration"]["failure_classes"].items():
-            metrics.append(Metric(_metric_key(f"integrate_failures.{c}"), float(v), ts, 0))
-        rec = [m for m in rep["integration"]["recovery_minutes"].values() if isinstance(m, (int, float))]
-        if rec:
-            metrics.append(Metric("recovery_minutes_mean", sum(rec) / len(rec), ts, 0))
-        for c, r in rep["interventions"].items():
-            metrics.append(Metric(_metric_key(f"intervention_minutes.{c}"), float(r["minutes"]), ts, 0))
-        for cell, c in rep["by_path_and_size"].items():
-            metrics.append(Metric(_metric_key(f"cost_usd.{cell}"), float(c["cost_usd"]), ts, 0))
-            metrics.append(Metric(_metric_key(f"elapsed_minutes.{cell}"), float(c["elapsed_minutes"]), ts, 0))
-        tags = [RunTag("window", window), RunTag("no_confirmed_catch", ",".join(rep["no_confirmed_catch"])[:4000])]
-        client.log_batch(run_id, metrics=metrics, tags=tags)
-        client.set_terminated(run_id, "FINISHED")
-    except Exception as e:  # noqa: BLE001
-        warn(f"MLflow summary run failed ({type(e).__name__}: {str(e)[:200]}); the report above stands")
 
 
 # ---------------------------------------------------------------- CLI
@@ -1845,7 +1728,6 @@ class UsageError(Exception):
 def parser() -> argparse.ArgumentParser:
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--project", default=".", help="project root (default: cwd)")
-    common.add_argument("--no-mlflow", action="store_true", help="write the ledger only")
     p = argparse.ArgumentParser(prog="grade.py", description=__doc__.split("\n\n")[0],
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)

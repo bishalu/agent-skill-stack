@@ -1,10 +1,9 @@
 """Tests for grade.py: grade records, typed events and the decision report.
 
-Run: uv run --with mlflow --with pytest pytest -q src/milestone-supervisor/grade_test.py
+Run: uv run --with pytest pytest -q src/milestone-supervisor/grade_test.py
 
 Every fixture is built in a temp dir from small excerpts shaped like a real
-chain.log, run.json, transcript and events ledger. Nothing reads a live project,
-and MLflow always points at a temp SQLite store (or an unreachable URI).
+chain.log, run.json, transcript and events ledger. Nothing reads a live project.
 """
 
 from __future__ import annotations
@@ -35,12 +34,6 @@ grade = _load()
 
 
 # ---------------------------------------------------------------- helpers
-
-
-@pytest.fixture(autouse=True)
-def _temp_mlflow(tmp_path, monkeypatch):
-    # Safety net: no test may reach the default store under ~/.local/share.
-    monkeypatch.setenv("MLFLOW_TRACKING_URI", f"sqlite:///{tmp_path / 'mlflow-safety.db'}")
 
 
 def make_project(tmp_path: Path, chain: str, config: str = "") -> Path:
@@ -142,7 +135,7 @@ def m7_runs(tmp_path: Path) -> Path:
 def test_record_counts_gates_turns_and_usage_once_per_message(tmp_path):
     root = make_project(tmp_path, CHAIN_M7)
     runs = m7_runs(tmp_path)
-    assert run(["record", "7", "--project", str(root), "--runs-dir", str(runs), "--no-mlflow"]) == 0
+    assert run(["record", "7", "--project", str(root), "--runs-dir", str(runs)]) == 0
     [rec] = read_jsonl(root / ".milestones" / "grades.jsonl")
     assert rec["change_id"] == "milestone:7"
     assert rec["kind"] == "milestone"
@@ -163,7 +156,7 @@ def test_record_counts_gates_turns_and_usage_once_per_message(tmp_path):
 def test_container_minutes_sum_only_containers_starting_in_window(tmp_path):
     root = make_project(tmp_path, CHAIN_M7)
     runs = m7_runs(tmp_path)
-    run(["record", "7", "--project", str(root), "--runs-dir", str(runs), "--no-mlflow"])
+    run(["record", "7", "--project", str(root), "--runs-dir", str(runs)])
     [rec] = read_jsonl(root / ".milestones" / "grades.jsonl")
     assert rec["container_minutes"] == pytest.approx(70.0)
 
@@ -175,7 +168,7 @@ def test_subagent_transcripts_are_counted(tmp_path):
     sub = proj / "sess-1" / "subagents"
     sub.mkdir(parents=True)
     (sub / "agent-x.jsonl").write_text(json.dumps(assistant("msg_sub", "2026-09-14T13:30:00Z", 1, 0, 0, 5)) + "\n")
-    run(["record", "7", "--project", str(root), "--runs-dir", str(runs), "--no-mlflow"])
+    run(["record", "7", "--project", str(root), "--runs-dir", str(runs)])
     [rec] = read_jsonl(root / ".milestones" / "grades.jsonl")
     assert rec["tokens_output"] == 205
     assert rec["tokens_input"] == 11
@@ -186,7 +179,7 @@ def test_unknown_model_gives_null_cost_not_a_guess(tmp_path):
     runs = m7_runs(tmp_path)
     proj = runs / "demo-aaaa1111" / "agent-home" / "claude" / "projects" / "-workspace"
     (proj / "other.jsonl").write_text(json.dumps(assistant("msg_x", "2026-09-14T13:40:00Z", 1, 0, 0, 5, model="some-new-model")) + "\n")
-    run(["record", "7", "--project", str(root), "--runs-dir", str(runs), "--no-mlflow"])
+    run(["record", "7", "--project", str(root), "--runs-dir", str(runs)])
     [rec] = read_jsonl(root / ".milestones" / "grades.jsonl")
     assert rec["cost_usd_estimate"] is None
     assert rec["tokens_output"] == 205
@@ -194,7 +187,7 @@ def test_unknown_model_gives_null_cost_not_a_guess(tmp_path):
 
 def test_fresh_record_has_null_owner_fields_and_flag_false(tmp_path):
     root = make_project(tmp_path, CHAIN_M7)
-    run(["record", "7", "--project", str(root), "--runs-dir", str(m7_runs(tmp_path)), "--no-mlflow"])
+    run(["record", "7", "--project", str(root), "--runs-dir", str(m7_runs(tmp_path))])
     [rec] = read_jsonl(root / ".milestones" / "grades.jsonl")
     assert rec["owner_entered"] is False
     for k in ("owner_minutes_specify", "owner_minutes_intervene", "owner_minutes_review", "owner_minutes_repair",
@@ -220,8 +213,8 @@ milestone 4 PUSHED 2026-09-14T05:00:00-05:00: accepted
         assistant("m_a", "2026-09-14T06:30:00Z", out=100),  # 01:30 CDT, milestone 3
         assistant("m_b", "2026-09-14T08:30:00Z", out=300),  # 03:30 CDT, milestone 4
     ])
-    run(["record", "3", "--project", str(root), "--runs-dir", str(runs), "--no-mlflow"])
-    run(["record", "4", "--project", str(root), "--runs-dir", str(runs), "--no-mlflow"])
+    run(["record", "3", "--project", str(root), "--runs-dir", str(runs)])
+    run(["record", "4", "--project", str(root), "--runs-dir", str(runs)])
     recs = {r["change_id"]: r for r in read_jsonl(root / ".milestones" / "grades.jsonl")}
     assert recs["milestone:3"]["tokens_output"] == 100
     assert recs["milestone:4"]["tokens_output"] == 300
@@ -231,14 +224,14 @@ milestone 4 PUSHED 2026-09-14T05:00:00-05:00: accepted
 def test_owner_amendment_keeps_automatic_fields_and_missed_appends(tmp_path):
     root = make_project(tmp_path, CHAIN_M7)
     runs = m7_runs(tmp_path)
-    run(["record", "7", "--project", str(root), "--runs-dir", str(runs), "--no-mlflow"])
+    run(["record", "7", "--project", str(root), "--runs-dir", str(runs)])
     [before] = read_jsonl(root / ".milestones" / "grades.jsonl")
     # Remove the runs so a recompute would change the automatic fields.
     import shutil
     shutil.rmtree(runs)
-    assert run(["record", "7", "--project", str(root), "--owner-minutes", "review=15", "--missed", "gate: filter drops explicit",
-                "--no-mlflow"]) == 0
-    assert run(["record", "7", "--project", str(root), "--missed", "a second miss", "--no-mlflow"]) == 0
+    assert run(["record", "7", "--project", str(root), "--owner-minutes", "review=15",
+                "--missed", "gate: filter drops explicit"]) == 0
+    assert run(["record", "7", "--project", str(root), "--missed", "a second miss"]) == 0
     [after] = read_jsonl(root / ".milestones" / "grades.jsonl")
     assert after["owner_entered"] is True
     assert after["owner_minutes_review"] == 15
@@ -261,7 +254,7 @@ def test_host_change_record_is_direct_with_size_from_git_range(tmp_path):
     subprocess.run(g + ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "change"], check=True)
     assert run(["record", "--change", "tidy-flags", "--started", "2026-09-17T09:00:00-05:00",
                 "--accepted", "2026-09-17T09:40:00-05:00", "--range", "HEAD~1..HEAD",
-                "--project", str(root), "--no-mlflow"]) == 0
+                "--project", str(root)]) == 0
     [rec] = read_jsonl(root / ".milestones" / "grades.jsonl")
     assert rec["change_id"] == "host:tidy-flags"
     assert rec["kind"] == "host-change"
@@ -285,7 +278,7 @@ sandbox: demo-cccc0012
 milestone 11 PUSHED 2026-09-17T14:00:00-05:00: accepted
 """
     root = make_project(tmp_path, chain)
-    run(["record", "11", "--project", str(root), "--runs-dir", str(tmp_path / "none"), "--no-mlflow"])
+    run(["record", "11", "--project", str(root), "--runs-dir", str(tmp_path / "none")])
     [rec] = read_jsonl(root / ".milestones" / "grades.jsonl")
     assert rec["path"] == "lanes"
     assert rec["sandboxes"] == ["demo-cccc0011"]
@@ -295,7 +288,7 @@ milestone 11 PUSHED 2026-09-17T14:00:00-05:00: accepted
 def test_evaluate_n_in_config_records_single_plus_evaluator(tmp_path):
     config = 'GATE="make check"   # a comment with EVALUATE_7=0 inside\nEVALUATE_7=1   # independent evaluation\nLANE_7=main\n'
     root = make_project(tmp_path, CHAIN_M7, config)
-    run(["record", "7", "--project", str(root), "--runs-dir", str(m7_runs(tmp_path)), "--no-mlflow"])
+    run(["record", "7", "--project", str(root), "--runs-dir", str(m7_runs(tmp_path))])
     [rec] = read_jsonl(root / ".milestones" / "grades.jsonl")
     assert rec["path"] == "single+evaluator"
     assert rec["config_keys"] == 3
@@ -310,48 +303,19 @@ def test_config_parse_never_executes_shell(tmp_path):
     assert not marker.exists()
 
 
-# ---------------------------------------------------------------- MLflow
+def test_record_as_a_subprocess_writes_the_ledger_and_exits_zero_fast(tmp_path):
+    """record is the ledger and nothing else: no network, no store, no waiting on one.
 
-
-def test_mlflow_run_tagged_with_change_id_and_amendment_updates_same_run(tmp_path, monkeypatch):
-    uri = f"sqlite:///{tmp_path / 'mlflow.db'}"
-    monkeypatch.setenv("MLFLOW_TRACKING_URI", uri)
+    Run as its own process, the way the driver runs it, so an import or a connection the
+    module-level test would not reach is still covered.
+    """
     root = make_project(tmp_path, CHAIN_M7)
     runs = m7_runs(tmp_path)
-    assert run(["record", "7", "--project", str(root), "--runs-dir", str(runs)]) == 0
-    from mlflow.tracking import MlflowClient
-
-    client = MlflowClient(tracking_uri=uri)
-    exp = client.get_experiment_by_name("agent-system/proj")
-    assert exp is not None
-    found = client.search_runs([exp.experiment_id], filter_string="tags.change_id = 'milestone:7'")
-    assert len(found) == 1
-    r0 = found[0]
-    assert r0.data.metrics["tokens_cache_read"] == 9000
-    assert r0.data.params["path"] == "single"
-    assert not any(k.startswith("owner_") for k in r0.data.metrics)
-
-    assert run(["record", "7", "--project", str(root), "--owner-minutes", "review=15,repair=0"]) == 0
-    found = client.search_runs([exp.experiment_id], filter_string="tags.change_id = 'milestone:7'")
-    assert len(found) == 1
-    assert found[0].info.run_id == r0.info.run_id
-    assert found[0].data.metrics["owner_minutes_review"] == 15
-    assert found[0].data.metrics["owner_minutes_repair"] == 0
-    assert "owner_minutes_specify" not in found[0].data.metrics
-
-
-def test_unreachable_tracking_uri_writes_jsonl_and_exits_zero_fast(tmp_path):
-    root = make_project(tmp_path, CHAIN_M7)
-    runs = m7_runs(tmp_path)
-    env = dict(os.environ, MLFLOW_TRACKING_URI="http://127.0.0.1:9")
-    env.pop("MLFLOW_HTTP_REQUEST_MAX_RETRIES", None)
-    env.pop("MLFLOW_HTTP_REQUEST_TIMEOUT", None)
     t0 = time.monotonic()
     p = subprocess.run([sys.executable, str(GRADE), "record", "7", "--project", str(root), "--runs-dir", str(runs)],
-                       env=env, capture_output=True, text=True, timeout=60, check=False)
+                       env=dict(os.environ), capture_output=True, text=True, timeout=60, check=False)
     elapsed = time.monotonic() - t0
     assert p.returncode == 0, p.stderr
-    assert "warning" in p.stderr.lower()
     assert elapsed < 30
     assert len(read_jsonl(root / ".milestones" / "grades.jsonl")) == 1
 
@@ -456,9 +420,9 @@ def test_reviewer_only_finding_not_caught_and_executable_counted_for_raising_sta
 
 def test_report_lists_escapes_and_interventions(tmp_path):
     root = make_project(tmp_path, CHAIN_M7)
-    run(["record", "7", "--project", str(root), "--runs-dir", str(m7_runs(tmp_path)), "--no-mlflow"])
+    run(["record", "7", "--project", str(root), "--runs-dir", str(m7_runs(tmp_path))])
     run(["record", "7", "--project", str(root), "--regression", "integrate: host screenshot drift", "--missed", "x",
-         "--no-mlflow"])
+        ])
     ev(root, "intervention", "--change", "milestone:7", "actor=supervisor", "intervention_class=environment", "minutes=4",
        "detail=installed a browser")
     ev(root, "intervention", "--change", "milestone:7", "actor=owner", "intervention_class=spec", "detail=clarified")
@@ -492,7 +456,7 @@ def test_seeded_events_shape_produces_a_report(tmp_path, capsys):
     for line in SEEDED_EVENTS.splitlines():
         ok, errors = grade.validate_event(json.loads(line))
         assert ok, errors
-    assert run(["report", "--last", "20", "--project", str(root), "--no-mlflow"]) == 0
+    assert run(["report", "--last", "20", "--project", str(root)]) == 0
     out = capsys.readouterr().out
     assert "no confirmed catch" in out.lower()
     rep = grade.build_report(root, last=20)
@@ -501,21 +465,6 @@ def test_seeded_events_shape_produces_a_report(tmp_path, capsys):
     assert rep["stages"]["code-review"]["caught"] == 1
     assert "plan-doc-review" not in rep["no_confirmed_catch"]  # U11: never a drop candidate
     assert rep["interventions"]["environment"]["minutes"] == 3
-
-
-def test_report_logs_summary_run_tagged_window(tmp_path, monkeypatch):
-    uri = f"sqlite:///{tmp_path / 'mlflow.db'}"
-    monkeypatch.setenv("MLFLOW_TRACKING_URI", uri)
-    root = make_project(tmp_path, "")
-    (root / ".milestones" / "events.jsonl").write_text(SEEDED_EVENTS)
-    assert run(["report", "--last", "20", "--project", str(root)]) == 0
-    from mlflow.tracking import MlflowClient
-
-    client = MlflowClient(tracking_uri=uri)
-    exp = client.get_experiment_by_name("agent-system/proj")
-    runs = client.search_runs([exp.experiment_id], filter_string="tags.window = 'last:20'")
-    assert len(runs) == 1
-    assert runs[0].data.metrics["integrate_failures.environment"] == 2
 
 
 def test_driver_bookkeeping_events_are_not_review_stages(tmp_path, capsys):
@@ -540,7 +489,7 @@ def test_driver_bookkeeping_events_are_not_review_stages(tmp_path, capsys):
     for s in ("finishing-turn", "budget", "push"):
         assert s not in st
         assert s not in rep["no_confirmed_catch"]
-    assert run(["report", "--last", "20", "--project", str(root), "--no-mlflow"]) == 0
+    assert run(["report", "--last", "20", "--project", str(root)]) == 0
     out = capsys.readouterr().out
     assert "Gate failures (driver-written, not findings):" in out
     assert "milestone:7: 2" in out
@@ -628,7 +577,7 @@ def test_plan_review_writes_one_finding_per_changed_section_and_a_stage_event(tm
     sha = subprocess.run(["git", "-C", str(root), "rev-parse", "HEAD"], capture_output=True, text=True,
                          check=True).stdout.strip()
     assert run(["plan-review", "13", "--commit", sha, "--minutes", "12", "--tokens", "40000",
-                "--project", str(root), "--no-mlflow"]) == 0
+                "--project", str(root)]) == 0
     events = read_jsonl(root / ".milestones" / "events.jsonl")
     findings = [e for e in events if e["type"] == "finding"]
     stages = [e for e in events if e["type"] == "stage"]
@@ -649,7 +598,7 @@ def test_plan_review_refuses_a_commit_that_adds_the_plan(tmp_path):
     root = plan_repo(tmp_path, PLAN_V1)
     sha = subprocess.run(["git", "-C", str(root), "rev-parse", "HEAD"], capture_output=True, text=True,
                          check=True).stdout.strip()
-    assert run(["plan-review", "13", "--commit", sha, "--project", str(root), "--no-mlflow"]) == 2
+    assert run(["plan-review", "13", "--commit", sha, "--project", str(root)]) == 2
     assert not (root / ".milestones" / "events.jsonl").exists()
 
 
@@ -676,11 +625,32 @@ def test_report_counts_spec_clarification_by_kind_and_never_drops_plan_doc_revie
     assert rep["plan_doc_review"]["escapes"] == {"missed_at_completion": 0, "regressions_later": 0}
     for s in ("spec-clarification", "plan-doc-review"):
         assert s not in rep["stages_not_observed"]
-    assert run(["report", "--last", "20", "--project", str(root), "--no-mlflow"]) == 0
+    assert run(["report", "--last", "20", "--project", str(root)]) == 0
     out = capsys.readouterr().out
     assert "Spec clarifications by kind" in out
     assert "conflict 1" in out
     assert "Plan doc-review" in out and "1 corrections over 1 findings" in out
+
+
+
+def test_report_twice_leaves_both_ledgers_byte_identical(tmp_path, capsys):
+    """report answers the decisions out of the ledgers and writes to neither of them.
+
+    A read that writes is the thing this guards: the report used to log itself to a store on
+    the side, and nothing checked that the two files it reads came back unchanged. Both are
+    compared byte for byte across two runs, not line counts or record counts.
+    """
+    root = make_project(tmp_path, CHAIN_M7)
+    assert run(["record", "7", "--project", str(root), "--runs-dir", str(m7_runs(tmp_path))]) == 0
+    (root / ".milestones" / "events.jsonl").write_text(SEEDED_EVENTS)
+    grades, events = root / ".milestones" / "grades.jsonl", root / ".milestones" / "events.jsonl"
+    listing = sorted(q.name for q in (root / ".milestones").iterdir())
+    before = (grades.read_bytes(), events.read_bytes())
+    assert run(["report", "--last", "20", "--project", str(root)]) == 0
+    assert run(["report", "--last", "20", "--project", str(root)]) == 0
+    capsys.readouterr()
+    assert (grades.read_bytes(), events.read_bytes()) == before
+    assert sorted(q.name for q in (root / ".milestones").iterdir()) == listing
 
 
 def test_report_counts_approvals_by_who_granted_them(tmp_path, capsys):
@@ -704,7 +674,7 @@ def test_report_counts_approvals_by_who_granted_them(tmp_path, capsys):
     assert rep["approvals"]["gate-definition"] == {"owner": 0, "supervisor": 1}
     assert rep["approvals"]["criterion-waiver"] == {"owner": 1, "supervisor": 0}
     assert rep["approvals"]["budget:failed_gates"] == {"owner": 0, "supervisor": 1}
-    assert run(["report", "--last", "5", "--project", str(root), "--no-mlflow"]) == 0
+    assert run(["report", "--last", "5", "--project", str(root)]) == 0
     assert "3 granted by the supervisor" in capsys.readouterr().out
 
 
@@ -721,7 +691,7 @@ sys.modules["grade"] = mod
 spec.loader.exec_module(mod)
 grade_py, root, channel, count, tag = sys.argv[1:6]
 for i in range(int(count)):
-    rc = mod.main(["event", "stage", "--change", "milestone:7", "--project", root, "--no-mlflow",
+    rc = mod.main(["event", "stage", "--change", "milestone:7", "--project", root,
                    "--written-by", channel, "stage=%s-%d" % (tag, i)])
     if rc != 0:
         raise SystemExit("event %d exited %d" % (i, rc))
@@ -735,7 +705,7 @@ sys.modules["grade"] = mod
 spec.loader.exec_module(mod)
 grade_py, root, sha, count = sys.argv[1:5]
 for i in range(int(count)):
-    rc = mod.main(["plan-review", "13", "--commit", sha, "--project", root, "--no-mlflow"])
+    rc = mod.main(["plan-review", "13", "--commit", sha, "--project", root])
     if rc != 0:
         raise SystemExit("plan-review %d exited %d" % (i, rc))
 '''
@@ -816,7 +786,7 @@ def test_plan_review_lines_are_written_by_the_supervisor(tmp_path):
     root = plan_repo(tmp_path, PLAN_V1, PLAN_V2)
     sha = subprocess.run(["git", "-C", str(root), "rev-parse", "HEAD"], capture_output=True, text=True,
                          check=True).stdout.strip()
-    assert run(["plan-review", "13", "--commit", sha, "--project", str(root), "--no-mlflow"]) == 0
+    assert run(["plan-review", "13", "--commit", sha, "--project", str(root)]) == 0
     events = read_jsonl(root / ".milestones" / "events.jsonl")
     assert {e["written_by"] for e in events} == {"supervisor"}
     assert [e["seq"] for e in events] == [1, 2, 3]
@@ -827,7 +797,7 @@ def test_milestone_agent_is_not_an_accepted_channel(tmp_path):
     .milestones/, so a value only a sandboxed agent could claim is one nothing can produce."""
     root = make_project(tmp_path, "")
     p = subprocess.run([sys.executable, str(GRADE), "event", "stage", "--change", "milestone:7", "stage=x",
-                        "--project", str(root), "--no-mlflow", "--written-by", "milestone-agent"],
+                        "--project", str(root), "--written-by", "milestone-agent"],
                        capture_output=True, text=True, check=False)
     assert p.returncode != 0
     assert "milestone-agent" in p.stderr
@@ -1059,9 +1029,9 @@ def test_rerunning_record_rebuilds_the_summary_and_leaves_the_ledger_untouched(t
     assert ev(root, "budget", "--change", "milestone:7", "budget=failed_gates", "limit=3", "count=3",
               "action=exhausted") == 0
     before = (root / ".milestones" / "events.jsonl").read_text()
-    assert run(["record", "7", "--project", str(root), "--runs-dir", str(runs), "--no-mlflow"]) == 0
+    assert run(["record", "7", "--project", str(root), "--runs-dir", str(runs)]) == 0
     [first] = read_jsonl(root / ".milestones" / "grades.jsonl")
-    assert run(["record", "7", "--project", str(root), "--runs-dir", str(runs), "--no-mlflow"]) == 0
+    assert run(["record", "7", "--project", str(root), "--runs-dir", str(runs)]) == 0
     grades = read_jsonl(root / ".milestones" / "grades.jsonl")
     assert len(grades) == 1, "the milestone's line is replaced, never appended beside itself"
     assert grades[0]["change_id"] == first["change_id"]

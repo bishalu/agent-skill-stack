@@ -45,7 +45,7 @@ Every paid model call in the project has a record-and-replay path, so the test s
 
 ## 6. The driver and the `.milestones/` folder
 
-The driver is `run-milestones.sh` next to this file. Run from the project root, it builds one prompt per milestone and runs it as one `claude -p` turn inside the sandbox with the permission prompts off, gates after each, and refuses a deploy milestone without `--deploy`. Its header comment is the usage. The host needs `python3` on `PATH`: the driver reads run records, seals evidence, checks acceptance and writes events through it. `jq` is used when present and is optional. `grade.py`, beside the driver, needs `mlflow` only for its own store, and takes `--no-mlflow` without it; run it as `uv run --with mlflow grade.py ...` and nothing has to be installed.
+The driver is `run-milestones.sh` next to this file. Run from the project root, it builds one prompt per milestone and runs it as one `claude -p` turn inside the sandbox with the permission prompts off, gates after each, and refuses a deploy milestone without `--deploy`. Its header comment is the usage. The host needs `python3` on `PATH`: the driver reads run records, seals evidence, checks acceptance and writes events through it. `jq` is used when present and is optional. `grade.py`, beside the driver, imports only the standard library; run it as `python3 grade.py ...` and nothing has to be installed.
 
 `init` creates the `.milestones/` files below from templates; fill in what it prints:
 
@@ -155,12 +155,12 @@ maxCrashDumpCount=2
 
 ## 11. The grade store
 
-`grade.py` writes its ledgers into the repository (`.milestones/grades.jsonl` and `events.jsonl`) and logs the same records to MLflow, so runs can be compared across projects. The default store is a SQLite file at `~/.local/share/milestone-supervisor/mlflow.db`, created on first use; `MLFLOW_TRACKING_URI` overrides it, and `--no-mlflow` skips it. An unreachable store is a warning, never a failure: the ledger line is written either way.
+`grade.py` writes its ledgers into the repository and reads them back: `.milestones/events.jsonl` is the append-only history, `.milestones/grades.jsonl` the current summary derived from it. Both are committed with the milestone they describe, so the record travels with the repository and a clone carries its whole history. There is no store on the side and nothing to install or serve.
 
 To read it:
 
 ```
-uv run --with mlflow mlflow ui --backend-store-uri "sqlite:///$HOME/.local/share/milestone-supervisor/mlflow.db"
+python3 grade.py report --last 10
 ```
 
-Each change is one run tagged with its change id, and each `grade.py report` is one run tagged `window=last:N`.
+`report` reads both ledgers and writes to neither, so it can be run as often as it is useful.

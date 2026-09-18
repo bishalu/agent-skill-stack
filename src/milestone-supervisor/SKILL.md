@@ -191,7 +191,7 @@ A refusal or failure after the merge pushes nothing and keeps the merge local; t
 After the push, record the grade:
 
 ```
-uv run --with mlflow ~/.claude/skills/milestone-supervisor/grade.py record N
+python3 ~/.claude/skills/milestone-supervisor/grade.py record N
 ```
 
 When the owner is next present, ask for their minutes and anything the milestone missed, and amend the same line with `--owner-minutes`, `--missed` and `--regression`.
@@ -227,11 +227,11 @@ An exhausted budget is a stop, not a retry. Write into `chain.log` what the atte
 The events ledger, `.milestones/events.jsonl`, is how the process is judged later; write to it as things happen, not from memory at the end. It is append-only, and it is where the history lives: `grades.jsonl` beside it is a derived current summary rebuilt from these ledgers, so re-grading a milestone replaces its line and erases none of its acceptance, findings or effort. The driver writes integrate, push, budget, mutation, acceptance, finishing-turn and gate-failure events itself. A gate failure is recorded once: the sandbox post-turn gate writes the `gate FAIL` finding, and the integrate routes write the integrate event instead, because a finding beside it would count the same failure twice. The supervisor writes two kinds:
 
 ```
-uv run --with mlflow ~/.claude/skills/milestone-supervisor/grade.py event finding --change milestone:N \
+python3 ~/.claude/skills/milestone-supervisor/grade.py event finding --change milestone:N \
   stage=<stage> raised_stage=<stage> title='<one line>' confirmation=<executable|reviewer|owner> [reviewer=<name>] [step=<step>] [bundle=<bundle>] \
   [expectation='<what was violated>'] [observed='<what happened>'] [trigger='<the conditions>'] [consequence='<what it cost>'] \
   [causes='[{"cause": "<one cause>", "status": "suspected|confirmed"}]'] [learning=docs/solutions/<file>.md] [learning_recurrence='<the earlier occurrence>|unknown']
-uv run --with mlflow ~/.claude/skills/milestone-supervisor/grade.py event intervention --change milestone:N \
+python3 ~/.claude/skills/milestone-supervisor/grade.py event intervention --change milestone:N \
   actor=<supervisor|owner|agent> intervention_class=<environment|context|reconciliation|spec> minutes=<M> detail='<what>'
 ```
 
@@ -244,7 +244,7 @@ uv run --with mlflow ~/.claude/skills/milestone-supervisor/grade.py event interv
 - `accept` writes an `acceptance` event itself, one per criterion it binds: the criterion, the spec version it was judged against, the candidate revision, the evidence and its kind. `.milestones/acceptance/N.json` stays the record `integrate` reads; the event is the history of who bound what, and nothing reads it for a decision.
 - An intervention is anything the supervisor or owner did so the run could continue: `environment` (a tool installed, a seed fixed), `context` (information the agent lacked), `reconciliation` (ledgers, branches or reports brought back into agreement), `spec` (the spec clarified or changed). Minutes are required unless the actor is the owner.
 
-Every 10 changes, run `uv run --with mlflow ~/.claude/skills/milestone-supervisor/grade.py report --last 10` and act on it: narrow or drop a stage with no confirmed catch in the window, and fix the cause of the top intervention class. Gate failures the driver wrote are listed apart from findings. Write what you changed, or why you changed nothing, into `chain.log`.
+Every 10 changes, run `python3 ~/.claude/skills/milestone-supervisor/grade.py report --last 10` and act on it: narrow or drop a stage with no confirmed catch in the window, and fix the cause of the top intervention class. Gate failures the driver wrote are listed apart from findings. Write what you changed, or why you changed nothing, into `chain.log`.
 
 ## Limits of these controls
 
