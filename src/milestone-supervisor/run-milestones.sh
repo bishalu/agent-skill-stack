@@ -1713,6 +1713,26 @@ milestone_prompt() {
     echo "Exit criteria by id, from the supervisor's record .milestones/acceptance/$n.json:"; echo
     echo "$ids"; echo
     echo "Cite these ids in your plan and in your report ($n.c1, $n.c2 and so on) rather than restating the criteria: the record is the one copy of them, and the supervisor reads your measurements against these ids."; echo
+    cat <<EOF
+Then name, for each id, the gate step and the tests that prove it, in
+$REPORT_DIR/milestone-$n-acceptance.json:
+
+  {"schema": 1, "milestone": $n, "criteria": [
+    {"id": "$n.c1", "step": "<a gate step name>", "tests": ["<test id>", "..."]}
+  ]}
+
+A test id is whatever that step's own output calls the test, because the driver
+checks the id appears in the step's sealed log: pytest names a test
+tests/test_x.py::test_y, Playwright names it file.spec.ts:LINE:COL. Name the gate
+step the test actually runs in; \`$SELF config $n\` lists the steps.
+
+Write it for every id you meet, and leave out any you did not. Only the gate can
+prove a criterion, so this is a claim the driver checks rather than one it takes:
+it binds each entry against the sealed evidence, and a step that failed or a test
+id absent from its log is refused and the criterion stays unmet. Declaring it is
+what lets the milestone deliver in one integrate instead of two.
+
+EOF
   fi
   [[ -f "$REPO/.milestones/milestone-$n.md" ]] && { cat "$REPO/.milestones/milestone-$n.md"; echo; }
   local note="$NOTE"; [[ -z "$note" && -f "$REPO/.milestones/notes-$n.md" ]] && note="$REPO/.milestones/notes-$n.md"
@@ -2800,6 +2820,13 @@ do_integrate() {
     fi
   fi
   idf=(bundle="${GATE_BUNDLE#"$REPO"/}" seal="$(seal_of "$GATE_BUNDLE")" tree="$GATE_TREE" gate_hash="$GATE_DEF")
+
+  # ---- the agent's own criterion-to-test declaration, bound against the bundle just sealed, so a
+  # milestone that declared one delivers in this run instead of needing a second integrate. HEAD is
+  # re-read afterwards because binding commits the acceptance record, which the delivery guard
+  # tolerates as a METADATA_ALLOWLIST path but which moves the commit it is measured against.
+  auto_bind_criteria "$n" "${GATE_BUNDLE#"$REPO"/}"
+  head="$(git rev-parse HEAD)"
 
   # ---- acceptance: every exit criterion has evidence on this gated identity, or an owner waiver
   if ! acceptance_complete "$n" "$GATE_TREE" "$GATE_DEF"; then
@@ -4022,6 +4049,72 @@ PY
 
 DV_REL=""; DV_SHA=""; DV_TREE=""; DV_DEF=""; DV_WHERE=""; DV_PRODUCED=""; DV_COUNTS=""; DV_SEAL=""; DV_APPROVED=""
 DELIVERY_WHY=""; DELIVERY_APPROVE=0
+auto_bind_criteria() {
+  # auto_bind_criteria <n> <bundle rel>: bind every unbound exit criterion from the milestone
+  # agent's own declaration, then leave the acceptance check to judge the result.
+  #
+  # The agent knows which test proves which criterion, because it wrote both; milestone 13 went as
+  # far as naming them test_c1_..., test_c7_.... Nothing could act on that. `accept` writes under
+  # .milestones/, which integrate refuses on a candidate branch, and the sandbox holds no evidence
+  # bundle, so only the supervisor can bind and only after a gate has sealed one. That made two
+  # integrate runs structurally mandatory for every milestone: one to produce the bundle and refuse,
+  # then a hand-written accept per criterion, then one more to deliver.
+  #
+  # So the agent declares the mapping in <REPORT_DIR>/milestone-<n>-acceptance.json and the driver
+  # binds it here, against the bundle just sealed. This weakens nothing: the citation goes through
+  # the same accept_bundle_evidence every hand-written one does, so the step must have passed and
+  # each test id must appear in that step's log at its sealed sha256. An agent can declare what it
+  # likes; it cannot make a failing step pass or a name appear in a log it did not write.
+  #
+  # The commits land in .milestones/acceptance/<n>.json, which is on METADATA_ALLOWLIST, so the
+  # delivery guard already tolerates them between the gated commit and HEAD.
+  local n="$1" rel="$2" decl id step tests bound=0 failed=0 why
+  decl="$REPO/${REPORT_DIR:-docs/reports}/milestone-$n-acceptance.json"
+  [[ -f "$decl" ]] || return 0
+  local lines
+  lines="$(python3 - "$decl" "$REPO/.milestones/acceptance/$n.json" "$n" <<'PY'
+import json, sys
+decl, acc, n = sys.argv[1:]
+try:
+    d = json.load(open(decl))
+except Exception as e:
+    print("!\tcannot read the declaration: %s" % e)
+    sys.exit(0)
+try:
+    have = {c.get("id"): c.get("evidence") for c in json.load(open(acc)).get("criteria") or []}
+except Exception as e:
+    print("!\tcannot read the acceptance record: %s" % e)
+    sys.exit(0)
+if str(d.get("milestone")) != n:
+    print("!\tthe declaration is milestone %s's, not %s's" % (d.get("milestone"), n))
+    sys.exit(0)
+for c in d.get("criteria") or []:
+    cid, step, tests = c.get("id"), c.get("step"), c.get("tests")
+    if cid not in have:
+        print("!\t%s is not an exit criterion of milestone %s" % (cid, n)); continue
+    if have.get(cid):
+        continue
+    if not step or not isinstance(tests, list) or not tests or not all(isinstance(t, str) and t.strip() for t in tests):
+        print("!\t%s names no step or no tests" % cid); continue
+    print("%s\t%s\t%s" % (cid, step, ",".join(t.strip() for t in tests)))
+PY
+)" || return 0
+  [[ -n "$lines" ]] || return 0
+  while IFS=$'\t' read -r id step tests; do
+    [[ -n "$id" ]] || continue
+    if [[ "$id" == "!" ]]; then log "  acceptance declaration: $step"; failed=1; continue; fi
+    if why="$("$SELF" accept "$n" --criterion "$id" --evidence "bundle:$rel#$step:$tests" 2>&1)"; then
+      bound=$((bound + 1))
+    else
+      failed=1
+      log "  acceptance declaration refused for $id: $(tail -n 1 <<< "$why")"
+    fi
+  done <<< "$lines"
+  (( bound )) && log "  acceptance: bound $bound criterion(s) from ${REPORT_DIR:-docs/reports}/milestone-$n-acceptance.json"
+  (( failed )) && log "  acceptance: part of the declaration did not bind; the criteria it covers stay unmet"
+  return 0
+}
+
 delivery_check() {
   # delivery_check <bundle> <milestone> <commit>: the delivery guard (R24) without the push. 0 when
   #   the bundle is directly under logs/milestones/evidence/ and matches its one seal in chain.log;

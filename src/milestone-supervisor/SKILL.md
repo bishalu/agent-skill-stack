@@ -20,6 +20,8 @@ The standing rules tell the agent to run CE's loop the way `lfg` runs it, minus 
 5. `ce-compound mode:non-interactive` for each non-obvious lesson the milestone produced, so the next `ce-plan` reads it.
 6. `ce-commit` for what remains, the report last. `ce-handoff create` at the very end, so a follow-up turn or a fresh sandbox can resume.
 
+The brief also asks the agent for `REPORT_DIR/milestone-N-acceptance.json`: per exit criterion, the gate step and the test ids that prove it. The agent is the only party that knows that mapping, having written both the criterion's tests and the report, and until this file existed nothing could act on it — `accept` writes under `.milestones/`, which `integrate` refuses on a candidate branch, and the sandbox holds no evidence bundle. So binding fell to the supervisor after a gate had sealed one, which made two integrate runs mandatory for every milestone: one to seal a bundle and refuse on acceptance, a hand-written `accept` per criterion, then one more to deliver. `integrate` now binds the declaration itself against the bundle it just sealed. It is a claim, not a grant: each entry goes through the same check a hand-written `accept` does, so the step must have passed and the test id must appear in that step's log at its sealed sha256.
+
 The supervisor does the shipping tail through `run-milestones.sh integrate`: merge, scan, gate, acceptance, delivery guard, push. Learnings ride forward only through that merge, which is why merge precedes the next brief.
 
 ## At session start: resume
