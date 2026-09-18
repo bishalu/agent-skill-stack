@@ -1594,6 +1594,12 @@ def test_secret_scan_json_credential_keys_hit_and_redacted_or_empty_pass():
     assert _hits("f.json", json.dumps(fx)) == [("$.a[0].api_key", "json-key"), ('$.a[1]["x-api-key"]', "json-key")]
 
 
+def test_secret_scan_a_json_field_named_key_is_a_musical_key_not_a_credential():
+    fx = {"tracks": [{"key": "Am"}, {"key": "8A"}], "extra": {"key": "A minor"}}
+    assert _hits("tests/fixtures/m7.json", json.dumps(fx)) == []
+    assert _hits("r.md", "https://api.example/x?key=abcdefghijklmnop\n") == [("line 1", "url-param")]
+
+
 def test_secret_scan_url_query_parameter_hits_by_name_and_redacted_passes():
     assert _hits("r.md", "see https://api.discogs.com/db?q=x&token=abcdefghij0123 for it\n") == [("line 1", "url-param")]
     assert _hits("r.md", "see https://api.discogs.com/db?q=x&TOKEN=REDACTED\n") == []
