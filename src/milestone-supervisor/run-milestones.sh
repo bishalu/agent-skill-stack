@@ -35,6 +35,9 @@
 #   run-milestones.sh accept 6 --criterion 6.c3 --evidence mutation:<line or patched seal> [--context evaluator:<text>]
 #   run-milestones.sh approve 6 <kind> <item...>  # an owner approval, typed at a terminal (kinds below)
 #
+# Every launch (a milestone, --continue, --gate) first runs `agent-sandbox doctor --quick`, about a
+# second, and refuses with exit 2 and the failing rows in chain.log when it exits non-zero.
+#
 # One milestone per invocation: the supervisor reviews between milestones, so the
 # driver refuses `run-milestones.sh 5 6`. The launch returns as soon as systemd accepts
 # the unit; read `status` right after, because admission runs inside the unit.
@@ -1869,6 +1872,17 @@ launch_unit() {
   local v
   for v in $(compgen -e | grep -E '^(AGENT_SANDBOX_|LANG$|LC_ALL$)' || true); do cmd+=("--setenv=$v=${!v}"); done
   cmd+=(-- "${inner[@]}")
+
+  # The host check, before every launch rather than once per session: a red host disk, memory log
+  # or vhdx row means no launch, and a launch that gets past a stale check can take the VM down.
+  # It takes about a second, so it runs every time and nothing has to remember it.
+  local drc=0 dout
+  dout="$(agent-sandbox doctor --quick 2>&1)" || drc=$?
+  if (( drc )); then
+    log "refused: agent-sandbox doctor --quick exited $drc before the $kind launch of milestone $n; nothing launched. Fix or escalate the failing rows:"
+    grep -E '^\[(FAIL|ERROR)\]' <<< "$dout" | tee -a "$CHAIN" || printf '%s\n' "$dout" | tail -n 20 | tee -a "$CHAIN"
+    exit 2
+  fi
 
   log "=== launch $kind $n${SANDBOX:+ in $SANDBOX} as $unit: $(date -Is) ==="
   local rc=0

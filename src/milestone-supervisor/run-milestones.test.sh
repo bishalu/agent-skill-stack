@@ -47,6 +47,7 @@ case "$1" in
           fi
           echo '{"sandbox_id": "'"$id"'", "worktree": "'"$ws"'", "status": "completed", "exit_code": 0,'
           echo ' "logs": {"dir": "'"$runs"'", "stdout": "'"$runs"'/stdout.log", "stderr": "'"$runs"'/stderr.log"}}' ;;
+  doctor) echo "[FAIL] host disk: ${FAKE_DOCTOR_WHY:-fine}"; exit "${FAKE_DOCTOR_RC:-0}" ;;
   rm)     [[ -n "${2:-}" ]] || { echo "agent-sandbox: refusing an empty id" >&2; exit 2; }
           rm -rf "${FAKE_WS_ROOT:?}/$2"; echo "removed $2" ;;
   enter)  rc="${FAKE_ENTER_RC:-0}"
@@ -176,7 +177,18 @@ assert_grep '--setenv=PATH=.* --setenv=HOME=' "$A" "PATH and HOME exported into 
 assert_grep '^unit: milestone-proj-6-' "$T/out1" "driver prints the unit name"
 assert_grep "^unit log: $PROJ/logs/milestones/unit-milestone-proj-6-" "$T/out1" "driver prints the log path"
 assert_eq "$(wc -l < "$FAKE_DIR/systemd-run.count")" 1 "exactly one unit created"
-[[ -f "$FAKE_DIR/agent-sandbox.calls" ]] && fail "the outer driver must not call agent-sandbox" || pass "outer driver made no agent-sandbox call"
+assert_eq "$(cat "$FAKE_DIR/agent-sandbox.calls" 2>/dev/null)" "doctor --quick" "the outer driver's one agent-sandbox call is the host check before the launch"
+
+scenario "a launch runs agent-sandbox doctor --quick first and refuses on a non-zero exit"
+for how in "6" "6 --sandbox proj-1a2b3c4d --continue again" "6 --sandbox proj-1a2b3c4d --gate"; do
+  reset
+  set +e; FAKE_DOCTOR_RC=1 FAKE_DOCTOR_WHY="3 GiB free under the 20 GiB floor" run_driver $how > "$T/outdoc" 2>&1; rc=$?; set -e
+  assert_eq "$rc" 2 "$how: refused with exit 2"
+  [[ -f "$FAKE_DIR/systemd-run.count" ]] && fail "$how: a unit was created" || pass "$how: no unit created"
+  assert_grep 'refused: agent-sandbox doctor --quick exited 1' "$CHAIN" "$how: chain.log says why"
+  assert_grep '3 GiB free under the 20 GiB floor' "$CHAIN" "$how: and carries the failing row"
+done
+reset
 
 # ================================================================ 2. several milestones refused
 scenario "run-milestones.sh 5 6 is refused"
