@@ -82,6 +82,8 @@
 #                                                Never print a credential from it: a bundle is
 #                                                written to be read and shared
 #   SANDBOX_GATE_STEPS="lint replay"             the steps the gate after a milestone's turn runs
+#   SANDBOX_GATE_STEPS_13="lint replay browser"  the same, for one milestone: the cheap loop has to
+#                                                cover what that milestone can break
 #                                                (names, space or comma separated; unset means every
 #                                                step). --gate always runs every step. Unselected
 #                                                steps are recorded "not run: not selected", and a
@@ -1720,11 +1722,18 @@ milestone_prompt() {
 
 # ---------------------------------------------------------------- the unit's body
 sandbox_gate_selection() {
-  # SANDBOX_GATE_STEPS (names, space or comma separated) as a selection for the post-turn gate;
-  # empty means every step. Unknown names die here, before a turn is spent on them. `--gate` never
-  # reads this: one full gate per milestone stays available on demand (R36).
+  # SANDBOX_GATE_STEPS_<n>, then SANDBOX_GATE_STEPS (names, space or comma separated) as a
+  # selection for the post-turn gate; empty means every step. Unknown names die here, before a
+  # turn is spent on them. `--gate` never reads this: one full gate per milestone stays available
+  # on demand (R36).
+  #
+  # Per milestone because the cheap loop has to cover what that milestone can break. A web
+  # milestone whose post-turn gate runs only the engine and component suites gets no browser
+  # feedback at all, so a browser failure is first seen at the integration gate -- the most
+  # expensive place to find one, and the one that blocks every milestone queued behind its lane.
   local raw names=() s found k
-  raw="${SANDBOX_GATE_STEPS//,/ }"
+  raw="$(resolve_override SANDBOX_GATE_STEPS "$1")"
+  raw="${raw//,/ }"
   [[ -n "${raw// /}" ]] || { echo ""; return 0; }
   read -r -a names <<< "$raw"
   for s in "${names[@]}"; do
@@ -1789,7 +1798,7 @@ inside_body() {
   local post_turn=""
   if [[ -z "$CONTINUE" ]]; then
     require_gate
-    post_turn="$(sandbox_gate_selection)" || exit 2
+    post_turn="$(sandbox_gate_selection "$n")" || exit 2
   fi
 
   if [[ -n "$CONTINUE" ]]; then
