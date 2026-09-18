@@ -19,6 +19,8 @@ An evaluator's `met` line is context only: attach it with `--context evaluator:<
 
 The integrate bundle exists only once `integrate` has gated, so the order is: mutation evidence at review; then `integrate`, which gates and, with criteria still open, refuses with `refused: acceptance incomplete`, keeps the merge local and prints the sealed bundle and the exact `accept` and `approve` commands; then `accept` against that bundle; then `integrate <id> --evidence <bundle>`, or `integrate` again. Evidence counts only on the gated tree and the current gate definition hash, so a code change or a definition change after it means gating and accepting again.
 
+Most criteria never need that order. The agent declares, in `REPORT_DIR/milestone-N-acceptance.json`, the gate step and test ids that prove each criterion, and `integrate` binds each entry against the bundle it just sealed through the same check a hand-written `accept` runs. The declaration is a claim, not a grant: an entry whose step did not pass, or whose test id is absent from that step's sealed log, stays open, and only those open criteria take the order above.
+
 ## Planted defects
 
 Before `integrate`, find out whether the gate would notice the milestone's riskiest promises breaking. Write one to three defect patches, or take them from the evaluator's "Defect patches" section. Each patch:
