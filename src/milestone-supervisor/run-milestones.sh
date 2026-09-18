@@ -1968,6 +1968,40 @@ for r in json.load(sys.stdin):
   fi
 }
 
+agent_turn_segment() {
+  # agent_turn_segment <stdout.log>: the bytes of the newest agent turn -- the last container in
+  # the run record whose command is `claude` -- or nothing when there is none.
+  #
+  # The 401 check cannot use the newest entry alone. Every agent turn is followed by a post-turn
+  # gate, and the gate is a newer entry, so the newest entry is almost always the gate. When a
+  # host `/login` revoked a running agent's token, its headless `claude -p` printed exactly one
+  # line -- the 401 -- as bytes 0 to 76, and the gate then appended 3,009 clean lines as later
+  # entries. status read the gate's bytes, reported 401 no and labelled the dead turn
+  # finished-unrecorded, for which resume prescribes running the gate rather than re-auth.
+  #
+  # Only an agent turn can 401: a gate runs tests and never calls the API. So the newest `claude`
+  # container is the right window. It cannot be masked by a gate, and it cannot resurrect an old
+  # 401 that a later, successful turn already superseded.
+  local f="$1" rj offs
+  rj="$(dirname "$f")/run.json"
+  [[ -f "$rj" ]] || return 0
+  offs="$(python3 - "$rj" <<'PY'
+import json, sys
+try:
+    cs = json.load(open(sys.argv[1])).get("containers") or []
+except Exception:
+    sys.exit(0)
+turns = [c for c in cs if (c.get("command") or [""])[0] == "claude"]
+if turns:
+    c = turns[-1]
+    s, e = c.get("stdout_offset_start"), c.get("stdout_offset_end")
+    print("%s %s" % ("-" if s is None else s, "-" if e is None else e))
+PY
+)" || return 0
+  [[ -n "$offs" ]] || return 0
+  log_segment "$f" "${offs% *}" "${offs#* }"
+}
+
 log_segment() {
   # The newest entry's own bytes of the sandbox stdout.log: [start, end); to EOF when
   # end is unrecorded; the last 200 lines when the record has no offsets.
@@ -1998,8 +2032,9 @@ judge_row() {
       else J_REPORT="none"; fi
     fi
   fi
-  local seg; seg="$(log_segment "$stdout" "$start" "$end")"
-  J_401="no"; printf '%s\n' "$seg" | grep -Eq '(^|[^0-9])401([^0-9]|$)' && J_401="yes"
+  local seg aseg; seg="$(log_segment "$stdout" "$start" "$end")"
+  aseg="$(agent_turn_segment "$stdout")"
+  J_401="no"; printf '%s\n%s\n' "$seg" "$aseg" | grep -Eq '(^|[^0-9])401([^0-9]|$)' && J_401="yes"
   J_LAST="$(printf '%s\n' "$seg" | grep -v '^[[:space:]]*$' | tail -n 1 | cut -c1-100 || true)"   # an empty log matches nothing; not an error
   case "$state" in
     running|waiting) J_LABEL="$state" ;;
