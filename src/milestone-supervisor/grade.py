@@ -32,6 +32,14 @@ report [--last N] [--json]
     are counted by kind in their own section and stay out of those statistics too, and
     plan-doc-review is reported as corrections applied and escapes attributed to it,
     never as a drop candidate.
+report --html [--out PATH] [--views-json PATH] [--runs DIR] [--observation-gap-minutes N]
+    One self-contained HTML file, offline and with no server, holding every panel the owner
+    reads between milestones. It lands at <root>/logs/milestones/report.html unless --out
+    says otherwise. The numbers come from views.py, run as a subprocess (through uv when uv
+    is on PATH, so its inline dependency resolves), so this script still imports nothing
+    outside the standard library. Every asset the file needs is written into it; nothing in
+    it is a reference a browser could fetch. Its theme is read from .milestones/config
+    (REPORT_THEME_*) with a neutral default, so the shared mechanism carries no brand.
 Every subcommand takes --project ROOT (default: cwd).
 
 Inputs (read only): <root>/logs/milestones/chain.log, <root>/.milestones/config and
@@ -159,12 +167,15 @@ bundle, where, dirty, not_run, steps, produced_by (integrate|gate|check|mutate).
 from __future__ import annotations
 
 import argparse
+import base64
 import datetime as dt
 import fcntl
+import html as html_mod
 import json
 import math
 import os
 import re
+import shutil
 import subprocess
 import sys
 from collections import defaultdict
@@ -1720,9 +1731,1264 @@ def format_report(rep: dict) -> str:
 
 
 def cmd_report(root: Path, args) -> int:
-    rep = build_report(root, args.last)
-    print(json.dumps(rep, indent=2, default=str) if args.json else format_report(rep))
+    if not getattr(args, "html", False):
+        rep = build_report(root, args.last)
+        print(json.dumps(rep, indent=2, default=str) if args.json else format_report(rep))
+        return 0
+    src = getattr(args, "views_json", None)
+    if src:
+        try:
+            views = json.loads(Path(src).read_text())
+            if not isinstance(views, dict):
+                raise ValueError("the file holds a %s, not an object" % type(views).__name__)
+        except (OSError, ValueError) as exc:
+            views = views_error("all", "could not read %s: %s" % (src, exc))
+    else:
+        views = run_views(root, getattr(args, "runs", None),
+                          getattr(args, "observation_gap_minutes", None))
+    theme, sources = report_theme(root)
+    out = Path(args.out) if getattr(args, "out", None) else root / "logs" / "milestones" / "report.html"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(build_html(views, theme, theme_sources=sources, root=root), encoding="utf-8")
+    print(str(out))
     return 0
+
+
+# ---------------------------------------------------------------- the offline report (R19-R22)
+#
+# One self-contained HTML file the owner reads between milestones. It opens from disk with the
+# network off: every byte it needs is in it, and nothing in it is a reference a browser could
+# turn into a request. That is R19, and report_test.py asserts it rather than trusting it.
+#
+# The numbers are not computed here. views.py owns every derived view; this runs it as a
+# subprocess (through uv when uv is on PATH, so the PEP 723 metadata resolves duckdb) and draws
+# whatever comes back, including the envelope views.py answers with when duckdb is absent. That
+# keeps this script's dependency list empty, which is the promise its header makes.
+
+REPORT_ASSETS = HERE / "report_assets"
+VIEWS_SCRIPT = HERE / "views.py"
+
+# The eight step statuses the driver writes (R6). views.py takes this tuple from here rather than
+# restating it, so the vocabulary has one definition and cannot drift between the two readers.
+STEP_STATUSES = ("pass", "fail", "fail: deadline spent", "not run: censored",
+                 "not run: deadline spent", "not run: not selected", "not run: sandbox-only",
+                 "not admitted")
+
+# The four buckets the step-by-run matrix draws, and the channel each is carried by. Hue is
+# confirmation in every one of them, never the carrier: pass and fail differ in fill lightness,
+# did-not-run has no fill at all, and a contradiction is hatched. A monochrome print and a
+# colour-vision deficiency both keep the four apart.
+MATRIX_BUCKETS = ("ran-and-passed", "ran-and-failed", "did-not-run", "contradiction")
+BUCKET_GLYPH = {"ran-and-passed": "●", "ran-and-failed": "✕",
+                "did-not-run": "○", "contradiction": "▲"}
+BUCKET_LABEL = {"ran-and-passed": "ran and passed", "ran-and-failed": "ran and failed",
+                "did-not-run": "did not run", "contradiction": "contradiction"}
+
+# The two producers a panel can only wait on. Both have a capture and no values yet, so both
+# panels say so and name the field, rather than drawing a shape over nothing.
+CONTAINMENT_WAITS_ON = "finding.raised_stage"
+CRITICAL_WAITS_ON = "acceptance.critical"
+
+# WCAG 2.2: 4.5:1 for text, 3:1 for a mark or a boundary that carries meaning. Every pair the
+# report draws is measured against these in the test, not judged by eye.
+CONTRAST_FLOOR = 4.5
+MARK_FLOOR = 3.0
+
+VEGA_DEVIATION = (
+    "KTD9 planned for pinned Vega builds vendored under report_assets/. None are vendored and "
+    "the panels are inline SVG with no charting library, which meets R19 more strictly: a "
+    "Vega-Lite view is identified by a remote schema URL carried inside its own spec, so a "
+    "vendored bundle would put references in a file whose whole promise is that it holds none. "
+    "The same choice gives R20a's keyboard and click routes to a cell's detail directly, "
+    "instead of rebuilding them around a hover-only tooltip.")
+
+
+def cell_bucket(status, exit_code, in_disagreement: bool) -> str:
+    """Which of the four buckets one step row is drawn in.
+
+    A cell that took part in a cross-run disagreement is a contradiction whatever it recorded on
+    its own: that is the state the matrix exists to show, and it outranks the row's status.
+
+    The two runs that share the status "not run: deadline spent" are told apart by `exit`, which
+    is the only field that still separates them: a step the deadline was already spent on when it
+    was reached records exit 124, and a step the halt swept up afterwards never started and
+    records no exit at all. The first ran into the deadline and did not pass; the second was never
+    reached. R6 keeps that difference at capture; losing it here would put it back.
+
+    A status outside the eight is bucketed by what it says rather than guessed into an outcome:
+    the live corpus's older bundles record a bare "not run", which is a step that did not run.
+    """
+    if in_disagreement:
+        return "contradiction"
+    if status == "pass":
+        return "ran-and-passed"
+    if status in ("fail", "fail: deadline spent"):
+        return "ran-and-failed"
+    if status == "not run: deadline spent":
+        reached = isinstance(exit_code, int) and not isinstance(exit_code, bool)
+        return "ran-and-failed" if reached else "did-not-run"
+    return "did-not-run"
+
+
+# ---------------------------------------------------------------- colour, measured not guessed
+
+_HEX_RE = re.compile(r"^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$")
+
+
+def srgb(value) -> tuple:
+    s = str(value).strip().lstrip("#")
+    if len(s) == 3:
+        s = "".join(c * 2 for c in s)
+    return (int(s[0:2], 16), int(s[2:4], 16), int(s[4:6], 16))
+
+
+def hexed(rgb) -> str:
+    return "#%02x%02x%02x" % tuple(max(0, min(255, int(round(c)))) for c in rgb)
+
+
+def _lin(c: float) -> float:
+    c = float(c) / 255.0
+    return c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
+
+
+def _delin(v: float) -> float:
+    v = max(0.0, min(1.0, v))
+    return 255.0 * (12.92 * v if v <= 0.0031308 else 1.055 * (v ** (1 / 2.4)) - 0.055)
+
+
+def relative_luminance(rgb) -> float:
+    r, g, b = (_lin(c) for c in rgb)
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b
+
+
+def contrast_ratio(a, b) -> float:
+    la, lb = relative_luminance(a), relative_luminance(b)
+    hi, lo = max(la, lb), min(la, lb)
+    return (hi + 0.05) / (lo + 0.05)
+
+
+def mix(a, b, t: float) -> tuple:
+    return tuple(a[i] + (b[i] - a[i]) * t for i in range(3))
+
+
+def at_luminance(rgb, target: float) -> tuple:
+    """`rgb` moved toward white or black until its relative luminance meets `target`.
+
+    This is what makes the matrix's pass and fail fills separable with no colour at all: their
+    lightness is set to two stated values, whatever hue the project's theme gives them.
+    """
+    cur = relative_luminance(rgb)
+    if abs(cur - target) < 1e-4:
+        return tuple(float(c) for c in rgb)
+    up = target > cur
+    pole = (255.0, 255.0, 255.0) if up else (0.0, 0.0, 0.0)
+    lo, hi = 0.0, 1.0
+    for _ in range(50):
+        t = (lo + hi) / 2.0
+        if (relative_luminance(mix(rgb, pole, t)) < target) == up:
+            lo = t
+        else:
+            hi = t
+    return mix(rgb, pole, (lo + hi) / 2.0)
+
+
+def at_contrast(ink, grounds, floor: float = CONTRAST_FLOOR) -> tuple:
+    """`ink` pushed away from its grounds until it clears `floor` against every one of them.
+
+    A theme that names a text colour too close to its own background is corrected rather than
+    drawn: the report records the correction in its meta island and says so in the footer, so the
+    owner can see that a configured value was moved and why.
+    """
+    grounds = [g for g in grounds if g is not None]
+    if not grounds:
+        return tuple(float(c) for c in ink)
+
+    def worst(c):
+        return min(contrast_ratio(c, g) for g in grounds)
+
+    if worst(ink) >= floor:
+        return tuple(float(c) for c in ink)
+    mean = sum(relative_luminance(g) for g in grounds) / len(grounds)
+    pole = (0.0, 0.0, 0.0) if mean > 0.35 else (255.0, 255.0, 255.0)
+    best, best_w = tuple(float(c) for c in ink), worst(ink)
+    for i in range(1, 101):
+        c = mix(ink, pole, i / 100.0)
+        w = worst(c)
+        if w > best_w:
+            best, best_w = c, w
+        if w >= floor:
+            return c
+    return best
+
+
+def readable_ink(fill, candidates, floor: float = CONTRAST_FLOOR) -> tuple:
+    """The first candidate ink that clears `floor` on `fill`; failing all of them, black or white.
+
+    One of black and white always clears 4.5:1 on any colour, so this never returns something
+    unreadable.
+    """
+    best, best_r = None, -1.0
+    for c in list(candidates) + [(255, 255, 255), (0, 0, 0)]:
+        r = contrast_ratio(c, fill)
+        if r >= floor:
+            return tuple(float(x) for x in c)
+        if r > best_r:
+            best, best_r = tuple(float(x) for x in c), r
+    return best
+
+
+# Viénot, Brettel and Mollon's dichromat matrices, applied in linear RGB. They are here so the
+# "does this survive a colour-vision deficiency" question is answered by arithmetic in a test
+# rather than by an assurance in a comment.
+CVD_MATRICES = {
+    "protanopia": ((0.152286, 1.052583, -0.204868),
+                   (0.114503, 0.786281, 0.099216),
+                   (-0.003882, -0.048116, 1.051998)),
+    "deuteranopia": ((0.367322, 0.860646, -0.227968),
+                     (0.280085, 0.672501, 0.047413),
+                     (-0.011820, 0.042940, 0.968881)),
+    "tritanopia": ((1.255528, -0.076749, -0.178779),
+                   (-0.078411, 0.930809, 0.147602),
+                   (0.004733, 0.691367, 0.303900)),
+}
+
+
+def simulate_cvd(rgb, kind: str) -> tuple:
+    lin = [_lin(c) for c in rgb]
+    if kind == "achromatopsia":
+        y = 0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2]
+        return tuple(_delin(y) for _ in range(3))
+    m = CVD_MATRICES[kind]
+    return tuple(_delin(sum(m[i][j] * lin[j] for j in range(3))) for i in range(3))
+
+
+# ---------------------------------------------------------------- the theme (R22)
+#
+# The shared mechanism carries no project's brand. Every colour and both type stacks are read
+# from the project's own .milestones/config, with a neutral default here, so a project that wants
+# its design language states it in its own repository and vendors its own font file there. The
+# default below is greys plus a generic green and red for pass and fail: conventions, not a brand.
+
+THEME_COLOUR_KEYS = ("bg", "surface", "surface_alt", "text", "muted", "line", "accent",
+                     "pass", "fail")
+THEME_KEYS = THEME_COLOUR_KEYS + ("name", "radius", "font", "mono", "mono_font_file",
+                                  "mono_font_family")
+_RADIUS_RE = re.compile(r"^\d{1,3}(?:px|rem|em|%)?$")
+_STACK_RE = re.compile(r"^[A-Za-z0-9 ,'\"\.\-]{1,200}$")
+_PATH_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_\-./]{0,200}$")
+
+
+def theme_defaults() -> dict:
+    """Neutral. A value of None means "derive it from the ones that are set"."""
+    return {
+        "name": "milestone supervisor",
+        "bg": "#ffffff",
+        "surface": None,
+        "surface_alt": None,
+        "text": "#17171a",
+        "muted": None,
+        "line": None,
+        "accent": None,
+        "pass": "#2f7d4f",
+        "fail": "#b23c2e",
+        "radius": "8px",
+        "font": "system-ui, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif",
+        "mono": "ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace",
+        "mono_font_file": None,
+        "mono_font_family": None,
+    }
+
+
+def _theme_ok(key: str, raw: str):
+    """The value if it is the kind of thing this key may hold, else None. Nothing is interpolated
+    into the document unchecked: a config is a file anyone may edit, and a stylesheet is code."""
+    v = str(raw).strip()
+    if not v:
+        return None
+    if key in THEME_COLOUR_KEYS:
+        return v.lower() if _HEX_RE.match(v) else None
+    if key == "radius":
+        return v if _RADIUS_RE.match(v) else None
+    if key in ("font", "mono", "mono_font_family"):
+        return v if _STACK_RE.match(v) else None
+    if key == "mono_font_file":
+        return v if (_PATH_RE.match(v) and ".." not in v) else None
+    if key == "name":
+        return v[:120]
+    return None
+
+
+def report_theme(root: Path) -> tuple:
+    """The report's theme, and where each key came from: config, default, or rejected.
+
+    A brand font is never vendored in the mechanism. A project that wants one commits the woff2
+    in its own repository and names it in REPORT_THEME_MONO_FONT_FILE; it is base64-inlined here
+    so the report still opens with the network off. With no file the stack falls back to a local
+    monospace, which is what keeps the report readable on a machine that has fetched no webfont.
+    """
+    theme = theme_defaults()
+    sources = {k: "default" for k in THEME_KEYS}
+    cfg, _ = project_config(root) if root is not None else ({}, 0)
+    for k in THEME_KEYS:
+        raw = cfg.get("REPORT_THEME_" + k.upper())
+        if raw is None:
+            continue
+        ok = _theme_ok(k, raw)
+        if ok is None:
+            sources[k] = "rejected"
+        else:
+            theme[k], sources[k] = ok, "config"
+    theme["mono_font_data"], theme["font_state"] = None, "none"
+    if theme.get("mono_font_file"):
+        theme["font_state"] = "absent"
+        try:
+            blob = (Path(root) / theme["mono_font_file"]).read_bytes()
+        except OSError:
+            blob = None
+        if blob:
+            theme["mono_font_data"] = ("data:font/woff2;base64,"
+                                       + base64.b64encode(blob).decode("ascii"))
+            theme["font_state"] = "inlined"
+    return theme, sources
+
+
+def resolve_theme(theme: dict) -> dict:
+    """The drawn palette: every colour flat, every ink already proved against its ground."""
+    bg = srgb(theme.get("bg") or "#ffffff")
+    text_raw = srgb(theme.get("text") or "#17171a")
+    surface = srgb(theme["surface"]) if theme.get("surface") else mix(bg, text_raw, 0.045)
+    surface_alt = srgb(theme["surface_alt"]) if theme.get("surface_alt") else mix(surface, text_raw, 0.07)
+    grounds = [bg, surface, surface_alt]
+    adjusted = []
+    text = at_contrast(text_raw, grounds)
+    if hexed(text) != hexed(text_raw):
+        adjusted.append({"key": "text", "from": hexed(text_raw), "to": hexed(text),
+                         "floor": CONTRAST_FLOOR})
+    muted_raw = srgb(theme["muted"]) if theme.get("muted") else mix(text, bg, 0.42)
+    muted = at_contrast(muted_raw, grounds)
+    if hexed(muted) != hexed(muted_raw):
+        adjusted.append({"key": "muted", "from": hexed(muted_raw), "to": hexed(muted),
+                         "floor": CONTRAST_FLOOR})
+    line = srgb(theme["line"]) if theme.get("line") else mix(bg, text, 0.22)
+    accent_raw = srgb(theme["accent"]) if theme.get("accent") else mix(bg, text, 0.72)
+    # The accent carries no text. It is a rule, a focus ring and a hatch, so it is held to the
+    # 3:1 floor a meaningful boundary needs rather than the 4.5:1 a word needs.
+    accent = at_contrast(accent_raw, [bg, surface], MARK_FLOOR)
+    if hexed(accent) != hexed(accent_raw):
+        adjusted.append({"key": "accent", "from": hexed(accent_raw), "to": hexed(accent),
+                         "floor": MARK_FLOOR})
+
+    dark = relative_luminance(bg) < 0.4
+    # The two stated lightnesses the pass and fail fills are moved to. They are far enough apart
+    # that the pair still clears 3:1 after a protan, deutan, tritan or achromatic simulation, for
+    # every hue a theme is likely to give them -- which is the arithmetic that makes hue
+    # confirmation rather than the carrier. report_test.py recomputes it rather than trusting it.
+    pass_target, fail_target = (0.62, 0.08) if dark else (0.90, 0.12)
+    pass_fill = at_luminance(srgb(theme.get("pass") or "#2f7d4f"), pass_target)
+    fail_fill = at_luminance(srgb(theme.get("fail") or "#b23c2e"), fail_target)
+    return {
+        "bg": bg, "surface": surface, "surface_alt": surface_alt, "text": text, "muted": muted,
+        "line": line, "accent": accent, "pass_fill": pass_fill, "fail_fill": fail_fill,
+        "dark": dark, "adjusted": adjusted,
+    }
+
+
+def bucket_encoding(pal: dict) -> dict:
+    """What each bucket is drawn with, and which channel carries it.
+
+    Four channels, none of them hue: two fill lightnesses, no fill at all, and a hatch. The
+    glyphs differ as well, so the matrix reads with the colour removed entirely.
+    """
+    inks = [pal["text"], pal["bg"]]
+    return {
+        "ran-and-passed": {
+            "fill": hexed(pal["pass_fill"]), "ink": hexed(readable_ink(pal["pass_fill"], inks)),
+            "glyph": BUCKET_GLYPH["ran-and-passed"], "dashed": False, "mark": None,
+            "channel": "fill lightness, high",
+            "luminance": round(relative_luminance(pal["pass_fill"]), 4)},
+        "ran-and-failed": {
+            "fill": hexed(pal["fail_fill"]), "ink": hexed(readable_ink(pal["fail_fill"], inks)),
+            "glyph": BUCKET_GLYPH["ran-and-failed"], "dashed": False, "mark": None,
+            "channel": "fill lightness, low",
+            "luminance": round(relative_luminance(pal["fail_fill"]), 4)},
+        "did-not-run": {
+            "fill": "none", "ink": hexed(pal["muted"]), "glyph": BUCKET_GLYPH["did-not-run"],
+            "dashed": True, "mark": None, "channel": "no fill, dashed edge", "luminance": None},
+        "contradiction": {
+            "fill": hexed(pal["surface_alt"]),
+            "ink": hexed(readable_ink(pal["surface_alt"], inks)),
+            "glyph": BUCKET_GLYPH["contradiction"], "dashed": False, "mark": "diagonal-hatch",
+            "channel": "hatched mark",
+            "luminance": round(relative_luminance(pal["surface_alt"]), 4)},
+    }
+
+
+def contrast_pairs(pal: dict) -> list:
+    out = []
+    for ink_name, ink in (("text", pal["text"]), ("muted", pal["muted"])):
+        for gnd_name, gnd in (("bg", pal["bg"]), ("surface", pal["surface"]),
+                              ("surface-alt", pal["surface_alt"])):
+            # measured on the hex the document carries, not on the float the palette held before
+            # it was rounded to eight bits: the ratio a reader gets is the ratio of what shipped
+            i, g = hexed(ink), hexed(gnd)
+            out.append({"role": "%s on %s" % (ink_name, gnd_name), "ink": i, "ground": g,
+                        "ratio": round(contrast_ratio(srgb(i), srgb(g)), 3)})
+    return out
+
+
+# ---------------------------------------------------------------- views.py, as a subprocess
+
+VIEW_NAMES = ("timeline", "compare", "attempts", "approvals", "cost-split", "acceptance",
+              "data-quality", "bundle-arithmetic")
+
+
+def views_error(verb: str, reason: str) -> dict:
+    body = {"view": verb, "engine": "error", "answer": "unknown", "reason": reason,
+            "sources": {}, "denominators": {}, "rows": []}
+    body["views"] = {v: {"view": v, "engine": "error", "answer": "unknown", "reason": reason,
+                         "sources": {}, "denominators": {}, "rows": []} for v in VIEW_NAMES}
+    return body
+
+
+def run_views(root: Path, runs=None, gap=None, verb: str = "all", timeout: float = 900) -> dict:
+    """views.py, run rather than imported, so grade.py keeps its empty dependency list.
+
+    uv first, because views.py declares duckdb in PEP 723 metadata that only uv resolves; the
+    current interpreter second, which answers the `unavailable` envelope when duckdb is not
+    importable there. Both are answers the report draws. Neither is an error it dies on.
+    """
+    tail = ["--root", str(root)]
+    if runs:
+        tail += ["--runs", str(runs)]
+    if gap is not None:
+        tail += ["--observation-gap-minutes", str(gap)]
+    tail += ["--indent", "0", verb]
+    uv = shutil.which("uv")
+    tries = ([[uv, "run", "--quiet", str(VIEWS_SCRIPT)] + tail] if uv else []) \
+        + [[sys.executable, str(VIEWS_SCRIPT)] + tail]
+    reason = "views.py was not run"
+    for cmd in tries:
+        try:
+            p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        except (OSError, subprocess.SubprocessError) as exc:
+            reason = "%s: %s" % (type(exc).__name__, exc)
+            continue
+        if p.returncode == 0 and (p.stdout or "").strip():
+            try:
+                out = json.loads(p.stdout)
+            except json.JSONDecodeError as exc:
+                reason = "views.py printed something that is not JSON: %s" % exc
+                continue
+            if isinstance(out, dict):
+                return out
+            reason = "views.py printed a %s, not an object" % type(out).__name__
+            continue
+        reason = ((p.stderr or p.stdout or "exit %d" % p.returncode).strip() or
+                  "exit %d" % p.returncode)[:400]
+    return views_error(verb, reason)
+
+
+def _sub(views: dict, name: str) -> dict:
+    v = (views or {}).get("views")
+    body = v.get(name) if isinstance(v, dict) else None
+    if isinstance(body, dict):
+        return body
+    return {"view": name, "engine": (views or {}).get("engine") or "error",
+            "reason": (views or {}).get("reason") or "views.py returned no %s view" % name,
+            "sources": {}, "denominators": {}, "rows": []}
+
+
+def _rows(body: dict) -> list:
+    r = body.get("rows")
+    if isinstance(r, str) or not isinstance(r, (list, tuple)):
+        raise TypeError("the %s view's rows are a %s, not a list" % (body.get("view"), type(r).__name__))
+    return list(r)
+
+
+def _engine_state(body: dict):
+    eng = body.get("engine")
+    if eng in ("unavailable", "error"):
+        return "unavailable", str(body.get("reason") or "the query engine gave no answer")
+    return None, None
+
+
+# ---------------------------------------------------------------- drawing helpers
+
+
+def esc(s) -> str:
+    return html_mod.escape("" if s is None else str(s), quote=True)
+
+
+def num(v, places: int = 2) -> str:
+    """A number, or the word for not knowing it. Null is never printed as zero."""
+    if v is None:
+        return "unknown"
+    if isinstance(v, bool):
+        return str(v).lower()
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        return esc(v)
+    return ("%%.%df" % places % f).rstrip("0").rstrip(".") or "0"
+
+
+def _span(times) -> str:
+    ts = sorted({str(t)[:19] for t in times if t})
+    if not ts:
+        return "no window: nothing here is stamped"
+    return ts[0] if len(ts) == 1 else "%s to %s" % (ts[0], ts[-1])
+
+
+def bar(share, fill: str, title: str = "", height: int = 12) -> str:
+    """One horizontal bar, drawn as a div rather than a chart. Nothing is fetched to draw it."""
+    w = max(0.0, min(1.0, float(share or 0.0))) * 100.0
+    return ('<div style="height:%dpx;background:%s;width:%.4f%%" title="%s"></div>'
+            % (height, fill, w, esc(title)))
+
+
+def bar_row(label: str, inner: str, value: str = "") -> str:
+    return ('<div class="bar-row"><div class="label">%s</div><div>%s'
+            '<div class="mono" style="color:var(--muted)">%s</div></div></div>'
+            % (esc(label), inner, esc(value)))
+
+
+def table(headers, rows) -> str:
+    head = "".join("<th%s>%s</th>" % (' class="num"' if h.startswith("#") else "", esc(h.lstrip("#")))
+                   for h in headers)
+    body = []
+    for r in rows:
+        cells = []
+        for h, c in zip(headers, r):
+            cls = "num" if h.startswith("#") else ""
+            if c is None:
+                cls = (cls + " unknown").strip()
+                c = "unknown"
+            cells.append("<td%s>%s</td>" % (' class="%s"' % cls if cls else "", c))
+        body.append("<tr>%s</tr>" % "".join(cells))
+    return "<table><thead><tr>%s</tr></thead><tbody>%s</tbody></table>" % (head, "".join(body))
+
+
+def empty_state(producer: str, what: str) -> str:
+    return ('<div class="state" data-state="empty" data-producer="%s"><b>Nothing to draw.</b> %s '
+            'The producer this panel waits on is <code>%s</code>.</div>'
+            % (esc(producer), esc(what), esc(producer)))
+
+
+def unavailable_state(producer: str, reason: str) -> str:
+    return ('<div class="state" data-state="unavailable" data-producer="%s"><b>The query engine '
+            'gave no answer.</b> %s The producer this panel reads is <code>%s</code>.</div>'
+            % (esc(producer), esc(reason), esc(producer)))
+
+
+def degraded_state(pid: str, reason: str) -> str:
+    return ('<div class="state" data-state="degraded" data-producer="%s"><b>This panel could not '
+            'be drawn.</b> %s Every other panel on this page is unaffected.</div>'
+            % (esc(pid), esc(reason)))
+
+
+# ---------------------------------------------------------------- the panels
+
+PANELS = ("step-by-run", "attempts", "failure-class", "journey", "cost-split", "approvals",
+          "containment", "criteria", "data-quality")
+
+PANEL_SPEC = {
+    "step-by-run": {
+        "title": "Step by run",
+        "decision": "Is this step's failure a flake, or did something upstream of it move?",
+        "producer": "gate-step rows (.milestones/gate-steps.jsonl, projected from the evidence bundles)"},
+    "attempts": {
+        "title": "Attempts to push",
+        "decision": "How many attempts is a milestone taking before it pushes?",
+        "producer": "integrate events and gate FAIL findings (.milestones/events.jsonl)"},
+    "failure-class": {
+        "title": "Failure class",
+        "decision": "Which class of failure should the next correction be aimed at?",
+        "producer": "integrate.failure_class (.milestones/events.jsonl)"},
+    "journey": {
+        "title": "The milestone journey",
+        "decision": "Where did a milestone's wall-clock time go, and how much of it is unaccounted for?",
+        "producer": "grades.jsonl elapsed_minutes with the observed intervals from the run records"},
+    "cost-split": {
+        "title": "First pass against rework",
+        "decision": "How much of the gate's cost is the first attempt, and how much is doing it again?",
+        "producer": "gate-step durations and integrate events"},
+    "approvals": {
+        "title": "Approvals by granter",
+        "decision": "What did the supervisor approve unattended, and what did the owner decide?",
+        "producer": "approval events (.milestones/events.jsonl)"},
+    "containment": {
+        "title": "Containment",
+        "decision": "At which stage is a finding raised, and how far does one travel before it is caught?",
+        "producer": CONTAINMENT_WAITS_ON},
+    "criteria": {
+        "title": "Exit criteria",
+        "decision": "Which of this spec's criteria are met on evidence, and which are not?",
+        "producer": "acceptance events (.milestones/events.jsonl)"},
+    "data-quality": {
+        "title": "Data quality",
+        "decision": "Can the numbers on this page be trusted, and where do the sources disagree?",
+        "producer": "the committed ledgers and the evidence bundles"},
+}
+
+
+def _matrix_model(views: dict) -> dict:
+    """Every comparable step row as a cell, with the comparison's own answer attached.
+
+    No new measurement: the layer, the reach and both hashes are what views.py already puts on a
+    comparison group. This is an encoding of them, one cell per step per run.
+    """
+    body = _sub(views, "compare")
+    rows = _rows(body)
+    cells, steps, runs = [], [], {}
+    disagreeing = 0
+    out_of_vocab = 0
+    for g in rows:
+        step = g.get("step")
+        steps.append(step)
+        pairs = {}
+        for p in (g.get("disagreements") or []):
+            for side, other in ((p.get("a"), p.get("b")), (p.get("b"), p.get("a"))):
+                pairs[side] = "%s with %s, %s" % (p.get("layer"), other, p.get("verdict"))
+            disagreeing += 1
+        reach = g.get("reach") or {}
+        reach_txt = "%s of %s executed" % (reach.get("executed", 0), reach.get("total", 0))
+        members = [(o, True) for o in (g.get("observations") or [])] \
+            + [(o, False) for o in (g.get("unreached") or [])]
+        for o, executed in members:
+            status = o.get("status")
+            in_v = status in STEP_STATUSES
+            if not in_v:
+                out_of_vocab += 1
+            bucket = cell_bucket(status, o.get("exit"), o.get("id") in pairs)
+            run = o.get("bundle") or o.get("id")
+            runs.setdefault(run, o.get("run_started_at"))
+            cells.append({
+                "id": o.get("id"), "step": step, "run": run, "milestone": o.get("milestone"),
+                "status": status, "exit": o.get("exit"), "bucket": bucket,
+                "in_vocabulary": bool(in_v), "executed": executed,
+                "layer": g.get("layer"), "verdict": g.get("verdict"),
+                "reach": {"executed": reach.get("executed", 0), "total": reach.get("total", 0)},
+                "reach_text": reach_txt,
+                "tree": o.get("tree"), "gate_content_hash": o.get("gate_content_hash"),
+                "definition_hash": o.get("definition_hash"),
+                "glyph": BUCKET_GLYPH[bucket], "disagreement": pairs.get(o.get("id")),
+                "run_started_at": o.get("run_started_at"),
+            })
+    order = sorted(runs, key=lambda r: (str(runs.get(r) or ""), r))
+    excluded = body.get("excluded") if isinstance(body.get("excluded"), dict) else {}
+    return {"cells": cells, "steps": steps, "runs": order, "run_started": runs,
+            "disagreements": disagreeing, "excluded": excluded,
+            "out_of_vocabulary": out_of_vocab,
+            "denominators": body.get("denominators") or {}}
+
+
+def _matrix_svg(model: dict, enc: dict, pal: dict) -> str:
+    steps, runs = model["steps"], model["runs"]
+    by = {(c["step"], c["run"]): c for c in model["cells"]}
+    pitch, size, left, top = 28, 24, 152, 104
+    w = left + max(1, len(runs)) * pitch + 10
+    h = top + max(1, len(steps)) * pitch + 10
+    out = ['<svg width="%d" height="%d" viewBox="0 0 %d %d" role="img" '
+           'aria-label="step by run, %d steps by %d runs">' % (w, h, w, h, len(steps), len(runs))]
+    out.append('<defs><pattern id="hatch" width="6" height="6" patternUnits="userSpaceOnUse" '
+               'patternTransform="rotate(45)"><line x1="0" y1="0" x2="0" y2="6" '
+               'stroke="%s" stroke-width="2"/></pattern></defs>' % hexed(pal["accent"]))
+    for j, run in enumerate(runs):
+        x = left + j * pitch + size / 2
+        label = run.rsplit("/", 1)[-1]
+        out.append('<text class="axis-major" transform="rotate(-60 %d %d)" x="%d" y="%d">%s</text>'
+                   % (x, top - 8, x, top - 8, esc(label[:34])))
+    for i, step in enumerate(steps):
+        y = top + i * pitch + size / 2 + 4
+        out.append('<text class="axis-major" x="%d" y="%d" text-anchor="end">%s</text>'
+                   % (left - 10, y, esc(str(step)[:26])))
+        for j, run in enumerate(runs):
+            c = by.get((step, run))
+            x = left + j * pitch
+            yy = top + i * pitch
+            if c is None:
+                # No row at all for this pair: an absence of record, drawn as an absence.
+                out.append('<rect x="%d" y="%d" width="%d" height="%d" rx="3" fill="none" '
+                           'stroke="%s" stroke-width="1" stroke-dasharray="1 3" opacity="0.6"/>'
+                           % (x, yy, size, size, hexed(pal["line"])))
+                continue
+            e = enc[c["bucket"]]
+            attrs = [
+                'class="cell"', 'tabindex="0"', 'role="button"',
+                'aria-label="%s, %s: %s, %s"' % (esc(step), esc(c["run"].rsplit("/", 1)[-1]),
+                                                 esc(c["status"]), esc(BUCKET_LABEL[c["bucket"]])),
+                'data-step="%s"' % esc(step), 'data-run="%s"' % esc(c["run"]),
+                'data-status="%s"' % esc(c["status"]), 'data-bucket="%s"' % esc(c["bucket"]),
+                'data-layer="%s"' % esc(c["layer"]), 'data-verdict="%s"' % esc(c["verdict"]),
+                'data-reach="%s"' % esc(c["reach_text"]), 'data-tree="%s"' % esc(c["tree"]),
+                'data-gate-content-hash="%s"' % esc(c["gate_content_hash"]),
+                'data-definition-hash="%s"' % esc(c["definition_hash"]),
+            ]
+            if c["exit"] is not None:
+                attrs.append('data-exit="%s"' % esc(c["exit"]))
+            if c["disagreement"]:
+                attrs.append('data-disagreement="%s"' % esc(c["disagreement"]))
+            title = ("%s / %s\n%s (%s)\nlayer %s, verdict %s\nreach %s\ngate %s\ndefn %s"
+                     % (step, c["run"].rsplit("/", 1)[-1], c["status"],
+                        BUCKET_LABEL[c["bucket"]], c["layer"], c["verdict"], c["reach_text"],
+                        c["gate_content_hash"], c["definition_hash"]))
+            out.append("<g %s><title>%s</title>" % (" ".join(attrs), esc(title)))
+            dash = ' stroke-dasharray="3 2"' if e["dashed"] else ""
+            out.append('<rect class="body" x="%d" y="%d" width="%d" height="%d" rx="3" fill="%s" '
+                       'stroke="%s"%s/>'
+                       % (x, yy, size, size, e["fill"], hexed(pal["line"]) if e["fill"] == "none"
+                          else e["fill"], dash))
+            if e["mark"]:
+                out.append('<rect x="%d" y="%d" width="%d" height="%d" rx="3" fill="url(#hatch)" '
+                           'opacity="0.9"/>' % (x, yy, size, size))
+            out.append('<rect class="outline" x="%d" y="%d" width="%d" height="%d" rx="3" '
+                       'fill="none" stroke="none"/>' % (x, yy, size, size))
+            out.append('<text class="glyph" x="%d" y="%d" fill="%s">%s</text>'
+                       % (x + size / 2, yy + size / 2 + 4, e["ink"], e["glyph"]))
+            out.append("</g>")
+    out.append("</svg>")
+    return "".join(out)
+
+
+def _legend(enc: dict) -> str:
+    li = []
+    for b in MATRIX_BUCKETS:
+        e = enc[b]
+        style = ("background:%s" % e["fill"]) if e["fill"] != "none" \
+            else "background:transparent;border:1px dashed var(--line)"
+        li.append('<li><span class="swatch" style="%s"></span>%s <span class="mono">%s %s</span></li>'
+                  % (style, esc(BUCKET_LABEL[b]), esc(e["glyph"]), esc(e["channel"])))
+    return '<ul class="legend">%s</ul>' % "".join(li)
+
+
+def panel_step_by_run(views, pal, enc, meta):
+    body = _sub(views, "compare")
+    st, reason = _engine_state(body)
+    if st:
+        return unavailable_state(PANEL_SPEC["step-by-run"]["producer"], reason), 0, "no window", st, reason
+    model = _matrix_model(views)
+    meta["matrix"] = {k: model[k] for k in
+                      ("cells", "steps", "runs", "disagreements", "excluded", "out_of_vocabulary")}
+    if not model["cells"]:
+        return (empty_state(PANEL_SPEC["step-by-run"]["producer"],
+                            "No comparable step row was read."), 0,
+                "no window: no step row was read", "empty", None)
+    ex = model["excluded"] or {}
+    dis = model["disagreements"]
+    said = ("This matrix holds %d cross-run disagreement%s at the identical or environment-moved "
+            "layer" % (dis, "" if dis == 1 else "s")) if dis else \
+        ("This matrix holds no cross-run disagreement at the identical or environment-moved "
+         "layer; every group answers at the layer its own evidence reaches")
+    note = [
+        "<p class=\"note\">%s. A cell says what one run recorded; only a pair says whether two "
+        "runs of the same gate on the same tree disagreed, so each cell carries its comparison's "
+        "layer, its reach and both hashes. Open one with a click, with the Tab key, or with "
+        "Enter.</p>" % esc(said),
+        "<p class=\"note\">R15 kept %d step row%s out of the comparison: %s. A run that did not "
+        "demonstrably test the same bytes is excluded, not silently mixed in.</p>"
+        % (sum(ex.values()) if ex else 0, "" if sum(ex.values()) == 1 else "s",
+           ", ".join("%s %s" % (v, k) for k, v in sorted(ex.items())) or "none"),
+    ]
+    if model["out_of_vocabulary"]:
+        note.append('<p class="note">%d cell%s carries a status that is out of vocabulary — an '
+                    'older bundle sealed before the eight-value list. It is bucketed by what it '
+                    'says, not guessed into an outcome.</p>'
+                    % (model["out_of_vocabulary"],
+                       "" if model["out_of_vocabulary"] == 1 else "s"))
+    html = ('<div class="matrix-wrap">%s</div>%s'
+            '<div class="readout" aria-live="polite"><span class="hint">Pick a cell — click it, '
+            'or Tab to it and press Enter — and its run, status, comparison layer, reach and both '
+            'hashes appear here.</span></div>%s'
+            % (_matrix_svg(model, enc, pal), _legend(enc), "".join(note)))
+    window = _span(model["run_started"].values())
+    return html, len(model["cells"]), window, "ok", None
+
+
+def panel_attempts(views, pal, enc, meta):
+    body = _sub(views, "attempts")
+    st, reason = _engine_state(body)
+    if st:
+        return unavailable_state(PANEL_SPEC["attempts"]["producer"], reason), 0, "no window", st, reason
+    rows = _rows(body)
+    if not rows:
+        return (empty_state(PANEL_SPEC["attempts"]["producer"], "No attempt was recorded."), 0,
+                "no window: no attempt was recorded", "empty", None)
+    per = defaultdict(list)
+    for r in rows:
+        per[str(r.get("change_id"))].append(r)
+    total = len(rows)
+    out = []
+    for cid, att in sorted(per.items()):
+        marks = []
+        for a in sorted(att, key=lambda x: x.get("attempt") or 0):
+            e = enc["ran-and-passed"] if a.get("result") == "pass" else enc["ran-and-failed"]
+            marks.append('<span class="swatch" style="background:%s;color:%s;width:19px;'
+                         'height:19px;text-align:center;line-height:19px;font-size:11px" '
+                         'title="%s">%s</span>'
+                         % (e["fill"], e["ink"],
+                            esc("%s %s %s" % (a.get("attempt_kind"), a.get("result"),
+                                              a.get("failure_class") or "")),
+                            esc(e["glyph"])))
+        pushed = any(a.get("result") == "pass" for a in att)
+        out.append(bar_row(cid, '<div style="display:flex;gap:3px;flex-wrap:wrap">%s</div>'
+                           % "".join(marks),
+                           "%d of %d attempts; %s"
+                           % (len(att), total,
+                              "pushed on attempt %d" % next(a.get("attempt") for a in
+                                                            sorted(att, key=lambda x: x.get("attempt") or 0)
+                                                            if a.get("result") == "pass")
+                              if pushed else "not pushed in this window")))
+    note = ('<p class="note">Every mark is one attempt, in order. The denominator on each row is '
+            'the %d attempts in the window, so a row is read against the whole and not on its '
+            'own.</p>' % total)
+    return "".join(out) + note, total, _span(r.get("at") for r in rows), "ok", None
+
+
+def panel_failure_class(views, pal, enc, meta):
+    body = _sub(views, "attempts")
+    st, reason = _engine_state(body)
+    if st:
+        return unavailable_state(PANEL_SPEC["failure-class"]["producer"], reason), 0, "no window", st, reason
+    rows = [r for r in _rows(body) if r.get("result") == "fail"]
+    if not rows:
+        return (empty_state(PANEL_SPEC["failure-class"]["producer"],
+                            "No failing attempt was recorded."), 0,
+                "no window: no failing attempt was recorded", "empty", None)
+    classes = defaultdict(list)
+    for r in rows:
+        fc = r.get("failure_class")
+        classes[fc if isinstance(fc, str) and fc else "unclassified"].append(r)
+    total = len(rows)
+    items = []
+    for name, group in sorted(classes.items(), key=lambda kv: (-len(kv[1]), kv[0])):
+        by_change = defaultdict(int)
+        for r in group:
+            by_change[str(r.get("change_id"))] += 1
+        biggest = max(by_change.values())
+        bars = "".join(bar_row(cid, bar(n / float(biggest), hexed(pal["accent"]),
+                                        "%d of %d" % (n, total)), "%d of %d" % (n, total))
+                       for cid, n in sorted(by_change.items()))
+        items.append('<li><h3>%s</h3><p class="count">%d of %d failing attempts</p>%s</li>'
+                     % (esc(name), len(group), total, bars))
+    note = ('<p class="note">One small multiple per class, each on the same %d-attempt '
+            'denominator. <code>unclassified</code> is a class here, not a zero: a failure whose '
+            'class the ledger never recorded is still a failure.</p>' % total)
+    return '<ul class="multiples">%s</ul>%s' % ("".join(items), note), len(classes), \
+        _span(r.get("at") for r in rows), "ok", None
+
+
+def panel_journey(views, pal, enc, meta):
+    body = _sub(views, "timeline")
+    st, reason = _engine_state(body)
+    if st:
+        return unavailable_state(PANEL_SPEC["journey"]["producer"], reason), 0, "no window", st, reason
+    rows = _rows(body)
+    model = []
+    for r in rows:
+        elapsed = r.get("elapsed_wall_minutes")
+        observed = r.get("observed_minutes")
+        unattr = r.get("unattributed_minutes")
+        share = r.get("unattributed_share")
+        bands = []
+        if elapsed not in (None, 0) and unattr is not None:
+            obs_share = None if observed is None else max(0.0, min(1.0, observed / float(elapsed)))
+            if obs_share is not None:
+                bands.append({"key": "observed", "share": round(obs_share, 6),
+                              "minutes": observed, "residual": False})
+            bands.append({"key": "unattributed", "share": share, "minutes": unattr,
+                          "residual": True})
+        model.append({"change_id": r.get("change_id"), "grade_record": r.get("grade_record"),
+                      "elapsed_wall_minutes": elapsed, "container_minutes": r.get("container_minutes"),
+                      "observed_minutes": observed, "unattributed_minutes": unattr,
+                      "unattributed_share": share, "bands": bands,
+                      "state": "ok" if bands else "unknown",
+                      "window_start": r.get("window_start"), "window_end": r.get("window_end")})
+    meta["journey"] = {"rows": model}
+    if not model:
+        return (empty_state(PANEL_SPEC["journey"]["producer"], "No change was recorded."), 0,
+                "no window: no change was recorded", "empty", None)
+    out = []
+    for m in model:
+        if m["bands"]:
+            inner = ['<div style="display:flex;height:14px;border:1px solid var(--line);'
+                     'border-radius:3px;overflow:hidden">']
+            for b in m["bands"]:
+                fill = hexed(pal["accent"]) if b["key"] == "observed" else hexed(pal["surface_alt"])
+                style = "" if b["key"] == "observed" else \
+                    ";background-image:repeating-linear-gradient(45deg,%s 0 2px,transparent 2px 6px)" \
+                    % hexed(pal["muted"])
+                inner.append('<div style="width:%.4f%%;background:%s%s" title="%s"></div>'
+                             % (max(0.0, min(1.0, float(b["share"] or 0))) * 100.0, fill, style,
+                                esc("%s %s min" % (b["key"], num(b["minutes"], 3)))))
+            inner.append("</div>")
+            value = ("elapsed %s min, container %s min; observed %s min over the run records; "
+                     "unattributed %s min, a share of %s of elapsed, arrived at by subtraction"
+                     % (num(m["elapsed_wall_minutes"], 2), num(m["container_minutes"], 2),
+                        num(m["observed_minutes"], 3), num(m["unattributed_minutes"], 3),
+                        num(m["unattributed_share"], 4)))
+            body_html = "".join(inner)
+        else:
+            body_html = ('<div class="state" style="padding:6px 10px">No grade record for this '
+                         'change, so its elapsed time is unknown and nothing is drawn. '
+                         'An unknown is not a zero.</div>')
+            value = ("elapsed unknown, container unknown; observed %s min over the run records; "
+                     "unattributed unknown" % num(m["observed_minutes"], 3))
+        out.append('<div data-change="%s" data-unattributed="%s">%s</div>'
+                   % (esc(m["change_id"]),
+                      "unknown" if m["unattributed_minutes"] is None else esc(num(m["unattributed_minutes"], 3)),
+                      bar_row(str(m["change_id"]), body_html, value)))
+    note = ('<p class="note">The second band is a residual: elapsed wall-clock time minus the time '
+            'the run records actually observed. Its share is stated on every row that has one. '
+            'What happened in it is not recorded anywhere, so the report names it unattributed and '
+            'claims nothing further about it. Elapsed and container minutes are separate '
+            'quantities and container can exceed elapsed when milestones ran in parallel.</p>')
+    return "".join(out) + note, len(model), \
+        _span([m["window_start"] for m in model] + [m["window_end"] for m in model]), "ok", None
+
+
+def panel_cost_split(views, pal, enc, meta):
+    body = _sub(views, "cost-split")
+    st, reason = _engine_state(body)
+    if st:
+        return unavailable_state(PANEL_SPEC["cost-split"]["producer"], reason), 0, "no window", st, reason
+    rows = _rows(body)
+    if not rows:
+        return (empty_state(PANEL_SPEC["cost-split"]["producer"],
+                            "No change carried a first pass to split from its rework."), 0,
+                "no window: no change was recorded", "empty", None)
+    trs = []
+    for r in rows:
+        a = r.get("attempts") or {}
+        g = r.get("gate_runs") or {}
+        m = r.get("gate_step_minutes") or {}
+        biggest = max([m.get("total") or 0, 1])
+        strip = ('<div style="display:flex;height:11px;gap:1px">'
+                 '<div style="width:%.3f%%;background:%s"></div>'
+                 '<div style="width:%.3f%%;background:%s;background-image:'
+                 'repeating-linear-gradient(45deg,%s 0 2px,transparent 2px 6px)"></div></div>'
+                 % (100.0 * (m.get("first_pass") or 0) / biggest, hexed(pal["accent"]),
+                    100.0 * (m.get("rework") or 0) / biggest, hexed(pal["surface_alt"]),
+                    hexed(pal["muted"])))
+        trs.append([esc(r.get("change_id")),
+                    "%s of %s" % (a.get("first_pass", 0), a.get("total", 0)),
+                    "%s of %s" % (g.get("first_pass", 0), g.get("total", 0)),
+                    num(m.get("first_pass"), 2), num(m.get("rework"), 2), strip])
+    why = ((body.get("apportionment") or {}).get("why")
+           or "the ledgers carry no per-attempt spend")
+    note = ('<p class="note">Container minutes are stated per milestone and never apportioned '
+            'across attempts: %s. The split that can be measured is gate step time, and that is '
+            'what is drawn.</p>' % esc(why))
+    return table(["change", "first-pass attempts", "first-pass gate runs",
+                  "#first-pass min", "#rework min", "split"], trs) + note, \
+        len(rows), "every change with an attempt or a sealed gate run", "ok", None
+
+
+def panel_approvals(views, pal, enc, meta):
+    body = _sub(views, "approvals")
+    st, reason = _engine_state(body)
+    if st:
+        return unavailable_state(PANEL_SPEC["approvals"]["producer"], reason), 0, "no window", st, reason
+    rows = _rows(body)
+    if not rows:
+        return (empty_state(PANEL_SPEC["approvals"]["producer"], "No approval was recorded."), 0,
+                "no window: no approval was recorded", "empty", None)
+    total = sum(int(r.get("count") or 0) for r in rows)
+    biggest = max([int(r.get("count") or 0) for r in rows] + [1])
+    out = []
+    for r in sorted(rows, key=lambda x: (str(x.get("granted_by")), str(x.get("item_kind")))):
+        n = int(r.get("count") or 0)
+        fill = hexed(pal["accent"]) if r.get("granted_by") == "owner" else hexed(pal["muted"])
+        out.append(bar_row("%s / %s" % (r.get("granted_by"), r.get("item_kind")),
+                           bar(n / float(biggest), fill),
+                           "%d of %d, on %s" % (n, total,
+                                                ", ".join(r.get("change_ids") or []) or "no change")))
+    note = ('<p class="note">%d approval%s in all. The granter is a claim recorded on the line, '
+            'not an authenticated identity: both channels are host processes.</p>'
+            % (total, "" if total == 1 else "s"))
+    return "".join(out) + note, len(rows), "every approval in the ledger", "ok", None
+
+
+def panel_containment(views, pal, enc, meta):
+    """Deliberately empty, and deliberately here.
+
+    The capture for `finding.raised_stage` shipped; the field has no values yet, so there is no
+    containment metric to compute and none is computed. The panel says which producer it is
+    waiting on, which is the honest state and the reason it is drawn at all.
+    """
+    html = (empty_state(CONTAINMENT_WAITS_ON,
+                        "No finding carries a raised stage yet. The capture exists and is "
+                        "writing; until some milestones have run under it the field is empty by "
+                        "construction, and a view over a field that is empty by construction "
+                        "would report a shape rather than a fact.")
+            + '<p class="note">No containment metric is computed here. When '
+              '<code>finding.raised_stage</code> has values, the analysis this panel is a '
+              'placeholder for follows; drawing one now would be a picture of nothing.</p>')
+    return html, 0, "no window: the field has no values", "empty", None
+
+
+def panel_criteria(views, pal, enc, meta):
+    body = _sub(views, "acceptance")
+    st, reason = _engine_state(body)
+    if st:
+        meta["criteria"] = {"denominator": 0, "counts": {}, "critical": [],
+                            "critical_marker_present": False,
+                            "critical_producer": CRITICAL_WAITS_ON, "unmet": []}
+        return unavailable_state(PANEL_SPEC["criteria"]["producer"], reason), 0, "no window", st, reason
+    rows = _rows(body)
+    current = [r for r in rows if r.get("current")]
+    counts = defaultdict(int)
+    for r in current:
+        counts[str(r.get("verdict") or "unrecorded")] += 1
+    statuses = defaultdict(int)
+    for r in current:
+        statuses[str(r.get("status") or "unrecorded")] += 1
+    marker = any("critical" in r for r in rows)
+    critical = [r for r in current if r.get("critical") is True]
+    unmet = [r for r in current
+             if r.get("verdict") == "unmet" or r.get("status") == "contradicted"]
+    meta["criteria"] = {
+        "denominator": len(current), "counts": dict(counts),
+        "statuses": dict(statuses),
+        "critical": [{"criterion": r.get("criterion"), "verdict": r.get("verdict"),
+                      "status": r.get("status"), "change_id": r.get("change_id")}
+                     for r in critical],
+        "critical_marker_present": bool(marker),
+        "critical_producer": CRITICAL_WAITS_ON,
+        "unmet": [{"criterion": r.get("criterion"), "verdict": r.get("verdict"),
+                   "status": r.get("status")} for r in unmet],
+    }
+    if not current:
+        return (empty_state(PANEL_SPEC["criteria"]["producer"],
+                            "No acceptance event was recorded, so no criterion has an outcome."),
+                0, "no window: no acceptance event was recorded", "empty", None)
+    n = len(current)
+    # No bar and no percent sign anywhere in this panel. A criterion is met on the evidence
+    # cited for it or it is not, and a proportion drawn across a spec's criteria is exactly the
+    # single number R20b forbids standing in for fidelity to it.
+    verdict_rows = [[esc(k), "%d of %d" % (v, n)] for k, v in sorted(counts.items())]
+    status_rows = [[esc(k), "%d of %d" % (v, n)] for k, v in sorted(statuses.items())]
+    if marker:
+        crit_html = ('<h3 style="font-size:13px;margin:16px 0 4px">Criteria marked critical, '
+                     'one by one</h3><ul class="crit">%s</ul>'
+                     % ("".join('<li><span class="id">%s</span> &mdash; %s <span class="id">'
+                                'verdict %s, status %s</span></li>'
+                                % (esc(r.get("criterion")), esc(r.get("criterion_text") or ""),
+                                   esc(r.get("verdict")), esc(r.get("status")))
+                                for r in critical)
+                        or "<li>None of the criteria in this window is marked critical.</li>"))
+    else:
+        crit_html = ('<h3 style="font-size:13px;margin:16px 0 4px">Criteria marked critical</h3>'
+                     + empty_state(CRITICAL_WAITS_ON,
+                                   "No criterion carries the critical marker, so none can be "
+                                   "singled out. Every unmet criterion is still listed below by "
+                                   "name."))
+    unmet_html = ('<h3 style="font-size:13px;margin:16px 0 4px">Criteria not met, one by one</h3>'
+                  '<ul class="crit">%s</ul>'
+                  % ("".join('<li><span class="id">%s</span> &mdash; %s <span class="id">'
+                             'verdict %s, status %s</span></li>'
+                             % (esc(r.get("criterion")), esc(r.get("criterion_text") or ""),
+                                esc(r.get("verdict")), esc(r.get("status")))
+                             for r in unmet)
+                     or "<li>No criterion in this window is unmet or contradicted.</li>"))
+    note = ('<p class="note">Counts against their denominator, never one number standing in for '
+            'fidelity to the spec. A criterion is met on the evidence cited for it or it is not, '
+            'and the ones that are not are named rather than averaged away.</p>')
+    return (table(["verdict", "count"], verdict_rows)
+            + '<h3 style="font-size:13px;margin:16px 0 4px">By recorded status</h3>'
+            + table(["status", "count"], status_rows)
+            + crit_html + unmet_html + note), n, _span(r.get("at") for r in current), "ok", None
+
+
+def panel_data_quality(views, pal, enc, meta):
+    body = _sub(views, "data-quality")
+    st, reason = _engine_state(body)
+    if st:
+        return unavailable_state(PANEL_SPEC["data-quality"]["producer"], reason), 0, "no window", st, reason
+    checks = []
+
+    def add(name, block, count_key, what):
+        if not isinstance(block, dict):
+            return
+        den = block.get("denominator")
+        cnt = block.get(count_key)
+        if den is None and cnt is None:
+            return
+        checks.append([esc(name),
+                       "unknown" if cnt is None else "%s of %s" % (cnt, "unknown" if den is None else den),
+                       esc(what)])
+
+    add("duplicate step row ids", body.get("duplicate_step_row_ids"), "count",
+        "one id sealed twice; the ledger row wins over a projection")
+    add("conflicting evidence within one run", body.get("within_run_conflicts"), "count",
+        "a status and an exit code on the same row that do not agree")
+    ar = body.get("attempt_reconciliation")
+    if isinstance(ar, dict) and ar.get("denominator") is not None:
+        checks.append(["attempt counts that disagree across sources",
+                       "%s of %s" % (ar.get("disagreeing"), ar.get("denominator")),
+                       "chain log, grade record and budget guard count three different things"])
+    add("bundles missing a comparison identity", body.get("bundles_missing_comparison_identity"),
+        "count", "no tree or no gate content hash, so the bundle cannot be paired")
+    gn = body.get("gate_nostart")
+    if isinstance(gn, dict) and gn.get("count") is not None:
+        checks.append(["gate runs that never started", "%s" % gn.get("count"),
+                       "a run that produced no step row at all"])
+    vocab = body.get("step_status_vocabulary")
+    if isinstance(vocab, dict) and vocab.get("denominator") is not None:
+        out_of = vocab.get("out_of_vocabulary") or {}
+        checks.append(["step statuses outside the eight",
+                       "%d of %s" % (sum(out_of.values()), vocab.get("denominator")),
+                       esc(", ".join("%s %s" % (k, v) for k, v in sorted(out_of.items()))
+                           or "none")])
+    unparse = (body.get("denominators") or {}).get("unparseable_lines")
+    if isinstance(unparse, dict):
+        checks.append(["unparseable lines",
+                       "%d" % sum(v for v in unparse.values() if isinstance(v, int)),
+                       esc(", ".join("%s %s" % (k, v) for k, v in sorted(unparse.items())))])
+    if not checks:
+        return (empty_state(PANEL_SPEC["data-quality"]["producer"],
+                            "No source reported a denominator to check against."), 0,
+                "no window: nothing was read", "empty", None)
+    note = ('<p class="note">A disagreement inside one run is a data-quality defect and is named '
+            'here. It is a different fact from two runs of the same gate disagreeing with each '
+            'other, which is a comparison verdict and belongs to the matrix; neither panel uses '
+            'the other\'s word for it.</p>')
+    return table(["check", "count", "what it means"], checks) + note, len(checks), \
+        "every line of every source the views read", "ok", None
+
+
+PANEL_BUILDERS = {
+    "step-by-run": panel_step_by_run,
+    "attempts": panel_attempts,
+    "failure-class": panel_failure_class,
+    "journey": panel_journey,
+    "cost-split": panel_cost_split,
+    "approvals": panel_approvals,
+    "containment": panel_containment,
+    "criteria": panel_criteria,
+    "data-quality": panel_data_quality,
+}
+
+
+# ---------------------------------------------------------------- the document
+
+
+def _asset(name: str, fallback: str = "") -> str:
+    try:
+        return (REPORT_ASSETS / name).read_text(encoding="utf-8")
+    except OSError:
+        return fallback
+
+
+def build_html(views: dict, theme: dict, theme_sources: dict = None, root: Path = None) -> str:
+    """One file, no server, nothing fetched.
+
+    Every panel is built inside its own try, so a view whose shape is wrong costs its own panel
+    and nothing else (R21). The page's machine-readable meta island carries what the tests read:
+    each panel's state and the producer it waits on, the matrix's cells, the bucket encodings and
+    every contrast ratio the document relies on.
+    """
+    theme = dict(theme or theme_defaults())
+    sources = dict(theme_sources or {})
+    pal = resolve_theme(theme)
+    enc = bucket_encoding(pal)
+    meta = {
+        "engine": (views or {}).get("engine") or "error",
+        "reason": (views or {}).get("reason"),
+        "panels": list(PANELS),
+        "panel_state": {},
+        "bucket_encoding": enc,
+        "contrast": {"floor": CONTRAST_FLOOR, "mark_floor": MARK_FLOOR,
+                     "pairs": contrast_pairs(pal), "adjusted": pal["adjusted"]},
+        "theme": {k: (hexed(v) if isinstance(v, tuple) else v) for k, v in pal.items()
+                  if k != "adjusted"},
+        "theme_sources": sources,
+        "font": {"state": theme.get("font_state", "none"),
+                 "family": theme.get("mono_font_family")},
+        "deviations": [VEGA_DEVIATION],
+        "matrix": {"cells": [], "steps": [], "runs": [], "disagreements": 0, "excluded": {},
+                   "out_of_vocabulary": 0},
+        "journey": {"rows": []},
+        "criteria": {"denominator": 0, "counts": {}, "critical": [],
+                     "critical_marker_present": False,
+                     "critical_producer": CRITICAL_WAITS_ON, "unmet": []},
+    }
+    sections = []
+    for pid in PANELS:
+        spec = PANEL_SPEC[pid]
+        producer = spec["producer"]
+        reason = None
+        try:
+            body, rows, window, state, reason = PANEL_BUILDERS[pid](views, pal, enc, meta)
+        except Exception as exc:  # R21: one bad input, one bad panel, one good file
+            body = degraded_state(pid, "%s: %s" % (type(exc).__name__, exc))
+            rows, window, state = 0, "no window: the panel's own input was malformed", "degraded"
+            reason = "%s: %s" % (type(exc).__name__, exc)
+        meta["panel_state"][pid] = {"state": state, "producer": producer, "reason": reason,
+                                    "decision": spec["decision"], "rows": rows, "window": window}
+        sections.append(
+            '<section class="panel" data-panel="%s" data-state="%s" data-rows="%d" '
+            'data-producer="%s">\n<h2>%s</h2>\n<p class="decision"><b>Decision:</b> %s</p>\n'
+            '<p class="scope"><span>%d row%s</span><span>%s</span></p>\n%s\n</section>'
+            % (esc(pid), esc(state), rows, esc(producer), esc(spec["title"]),
+               esc(spec["decision"]), rows, "" if rows == 1 else "s", esc(window), body))
+
+    font_face = ""
+    if theme.get("mono_font_data") and theme.get("mono_font_family"):
+        font_face = ("@font-face{font-family:'%s';src:url(%s) format('woff2');font-display:swap}"
+                     % (theme["mono_font_family"], theme["mono_font_data"]))
+    mono_stack = theme.get("mono") or theme_defaults()["mono"]
+    if theme.get("mono_font_data") and theme.get("mono_font_family"):
+        mono_stack = "'%s', %s" % (theme["mono_font_family"], mono_stack)
+    root_vars = (":root{--bg:%s;--surface:%s;--surface-alt:%s;--text:%s;--muted:%s;--line:%s;"
+                 "--accent:%s;--pass:%s;--fail:%s;--radius:%s;--font:%s;--mono:%s}"
+                 % (hexed(pal["bg"]), hexed(pal["surface"]), hexed(pal["surface_alt"]),
+                    hexed(pal["text"]), hexed(pal["muted"]), hexed(pal["line"]),
+                    hexed(pal["accent"]), hexed(pal["pass_fill"]), hexed(pal["fail_fill"]),
+                    theme.get("radius") or "8px", theme.get("font") or theme_defaults()["font"],
+                    mono_stack))
+
+    engine = meta["engine"]
+    engine_line = "query engine: %s" % engine
+    if meta.get("reason"):
+        engine_line += " (%s)" % meta["reason"]
+    adj = pal["adjusted"]
+    footer_bits = [
+        "Built by <code>grade.py report --html</code> from the views <code>views.py</code> "
+        "computes over the committed ledgers and the sealed evidence bundles. It reads them and "
+        "writes neither, and it takes no decision.",
+        "Every asset is in this file. Nothing here is fetched, so the page is the same with the "
+        "network off as with it on.",
+        esc(engine_line),
+    ]
+    if adj:
+        footer_bits.append(
+            "Contrast corrections applied to the configured theme so every pair clears its "
+            "floor: " + esc(", ".join("%s %s to %s" % (a["key"], a["from"], a["to"]) for a in adj)))
+    footer_bits.append("Deviation: " + esc(VEGA_DEVIATION))
+
+    title = "%s — milestone measurement" % (theme.get("name") or "milestone supervisor")
+    return (
+        "<!doctype html>\n"
+        '<html lang="en"><head><meta charset="utf-8">'
+        '<meta name="viewport" content="width=device-width, initial-scale=1">'
+        "<title>%s</title>\n"
+        '<script type="application/json" id="report-meta">%s</script>\n'
+        "<style>%s\n%s\n%s</style>\n"
+        "</head><body><main>\n"
+        '<header class="report"><h1>%s</h1>'
+        '<p class="sub">%d panels over the committed ledgers and the sealed evidence bundles. '
+        "Every panel states the decision it drives, the rows it drew and the window it covers; a "
+        "panel that cannot draw says which producer it is waiting on. %s</p></header>\n"
+        "%s\n"
+        '<footer class="report"><ul><li>%s</li></ul></footer>\n'
+        "</main>\n<script>%s</script></body></html>\n"
+        % (esc(title),
+           json.dumps(meta, default=str).replace("</", "<\\/"),
+           root_vars, font_face, _asset("report.css"),
+           esc(title), len(PANELS), esc(engine_line),
+           "\n".join(sections),
+           "</li><li>".join(footer_bits),
+           _asset("report.js")))
 
 
 # ---------------------------------------------------------------- CLI
@@ -1784,9 +3050,25 @@ def parser() -> argparse.ArgumentParser:
     pr.add_argument("--minutes", type=float)
     pr.add_argument("--tokens", type=int)
 
-    rp = sub.add_parser("report", parents=[common], help="decision report over a window of changes")
+    rp = sub.add_parser(
+        "report", parents=[common], help="decision report over a window of changes",
+        epilog="examples:\n  grade.py report --last 20\n  grade.py report --html\n"
+               "  grade.py report --html --runs ~/agent-sandbox/runs --out /tmp/report.html\n"
+               "  grade.py report --html --views-json captured-views.json",
+        formatter_class=argparse.RawDescriptionHelpFormatter)
     rp.add_argument("--last", type=int, default=20)
     rp.add_argument("--json", action="store_true")
+    rp.add_argument("--html", action="store_true",
+                    help="write one self-contained offline HTML file instead of the text report; "
+                         "it needs no server and fetches nothing")
+    rp.add_argument("--out", help="where the HTML file lands "
+                                  "(default: <root>/logs/milestones/report.html)")
+    rp.add_argument("--views-json", help="read a captured `views.py all` object from this file "
+                                         "instead of running views.py")
+    rp.add_argument("--runs", help="the sandbox run records, passed to views.py for the observed "
+                                   "intervals the journey panel reports")
+    rp.add_argument("--observation-gap-minutes", type=float, default=None,
+                    help="passed to views.py: a gap wider than this ends an observed interval")
     return p
 
 

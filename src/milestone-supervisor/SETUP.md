@@ -164,3 +164,28 @@ python3 grade.py report --last 10
 ```
 
 `report` reads both ledgers and writes to neither, so it can be run as often as it is useful.
+
+For the one page to read between milestones, add `--html`:
+
+```
+python3 grade.py report --html --runs ~/agent-sandbox/runs
+```
+
+It writes `logs/milestones/report.html` (`--out` puts it elsewhere) and prints the path. The file is self-contained: it opens by double-clicking it with the network off, needs no server, and holds no reference a browser could fetch. Nine panels, each stating the decision it drives, the rows it drew and the window it covers; a panel whose producer has no values yet says so and names the producer instead of drawing an empty shape, and a panel whose own input is malformed degrades alone. The numbers come from `views.py`, which `grade.py` runs as a subprocess — through `uv` when `uv` is on `PATH`, so the one DuckDB dependency resolves; without it every panel renders its `unknown` state and the file is still written. `--views-json` renders a captured `views.py all` object instead of running it.
+
+Its theme is read from `.milestones/config`, so the shared mechanism carries no project's brand and a project states its own design language in its own repository. The keys, all optional, all defaulting to a neutral grey page:
+
+| key | what it sets |
+| --- | --- |
+| `REPORT_THEME_NAME` | the name in the page title and heading |
+| `REPORT_THEME_BG` | the page background |
+| `REPORT_THEME_SURFACE`, `REPORT_THEME_SURFACE_ALT` | the panel and inset backgrounds |
+| `REPORT_THEME_TEXT`, `REPORT_THEME_MUTED` | body ink and secondary ink |
+| `REPORT_THEME_LINE` | borders and rules |
+| `REPORT_THEME_ACCENT` | the rule, the focus ring and the hatch; it carries no text |
+| `REPORT_THEME_PASS`, `REPORT_THEME_FAIL` | the hues the matrix confirms pass and fail with |
+| `REPORT_THEME_RADIUS` | the corner radius |
+| `REPORT_THEME_FONT`, `REPORT_THEME_MONO` | the two type stacks |
+| `REPORT_THEME_MONO_FONT_FILE`, `REPORT_THEME_MONO_FONT_FAMILY` | a woff2 committed in *this* project, base64-inlined into the report |
+
+Colours are `#rgb` or `#rrggbb` and **must be quoted**, because this file is read as shell assignments and a bare `#` opens a comment: `REPORT_THEME_BG="#000000"`. A value that is not the kind of thing its key holds is rejected and the default is used. No font is vendored in the mechanism: with no `MONO_FONT_FILE` the stack falls back to a local monospace, which is what keeps the report readable offline on a machine that has fetched no webfont. The report does not take a theme's word on legibility either — every ink is measured against every ground it sits on, a configured colour that misses the 4.5:1 floor is corrected and the correction is named in the footer, and the matrix's pass and fail fills are moved to two stated lightnesses so they stay apart in a monochrome print and under a colour-vision deficiency.

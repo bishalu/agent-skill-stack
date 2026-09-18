@@ -84,9 +84,12 @@ def ledger_order(records: list[dict]) -> list[dict]:
 
 # The eight step statuses U4 settled. Anything else is out of vocabulary: reported by the
 # data-quality view, counted in reach as unclassified, and never silently read as a pass.
-STEP_STATUSES = ("pass", "fail", "fail: deadline spent", "not run: censored",
-                 "not run: deadline spent", "not run: not selected", "not run: sandbox-only",
-                 "not admitted")
+# grade.py holds the tuple, because the report buckets by it too and two copies would drift; the
+# literal here is the fallback for the path where grade.py could not be loaded at all.
+STEP_STATUSES = getattr(grade, "STEP_STATUSES", None) or (
+    "pass", "fail", "fail: deadline spent", "not run: censored",
+    "not run: deadline spent", "not run: not selected", "not run: sandbox-only",
+    "not admitted")
 # The statuses that mean the step actually executed and produced an outcome.
 EXECUTED_STATUSES = ("pass", "fail", "fail: deadline spent")
 # Reach bucket per non-executing status. A status outside the vocabulary lands in
@@ -740,10 +743,32 @@ def compare_group(step_name: str, selected: str, members: list[dict]) -> dict:
         "milestone": m.get("milestone"), "tree": m.get("tree"),
         "gate_content_hash": m.get("gate_content_hash"),
         "definition_hash": m.get("definition_hash"),
+        # The run's own start, so a reader ordering observations in time reads the record rather
+        # than the timestamp inside a bundle's directory name.
+        "run_started_at": m.get("run_started_at"),
         "environment_source": env_source(m.get("environment")),
         "environment_digest": env_digest(m.get("environment")),
-        "status": m.get("status"), "outcome": "pass" if m.get("status") == "pass" else "fail",
+        "status": m.get("status"), "exit": m.get("exit"),
+        "outcome": "pass" if m.get("status") == "pass" else "fail",
     } for m in sorted(executed, key=lambda x: x["id"])]
+
+    # The members the run never produced an outcome for, listed rather than only counted. `reach`
+    # says how many; this says which, so a reader (and the report's step-by-run matrix) can draw a
+    # cell that did not run as its own state instead of leaving a hole where a cell should be. It
+    # takes no part in any pair or verdict: a step with no outcome is not an observation.
+    # `exit` is carried because it is the one field that separates the two runs that share the
+    # status "not run: deadline spent" -- a step the deadline was already spent on when it was
+    # reached records exit 124, and a step the halt swept up after it never started and records
+    # none. R6 keeps that difference; dropping it here would lose it again.
+    unreached_rows = [{
+        "id": m["id"], "bundle": m.get("bundle"), "source": m.get("source"),
+        "milestone": m.get("milestone"), "status": m.get("status"), "exit": m.get("exit"),
+        "reach_bucket": REACH_BUCKET.get(m.get("status"), "not_run_unclassified"),
+        "in_vocabulary": m.get("status") in STEP_STATUSES,
+        "tree": m.get("tree"), "gate_content_hash": m.get("gate_content_hash"),
+        "definition_hash": m.get("definition_hash"),
+        "run_started_at": m.get("run_started_at"),
+    } for m in sorted(unreached, key=lambda x: x["id"])]
 
     answer = {
         "step": step_name, "selected": selected,
@@ -755,6 +780,7 @@ def compare_group(step_name: str, selected: str, members: list[dict]) -> dict:
         "pass_rate": {"passed": sum(1 for o in observations if o["outcome"] == "pass"),
                       "executed": len(observations)},
         "observations": observations,
+        "unreached": unreached_rows,
     }
 
     identified = [o for o in observations

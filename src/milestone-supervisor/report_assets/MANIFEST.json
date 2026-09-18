@@ -1,0 +1,13 @@
+{
+  "schema": 1,
+  "what": "Every asset the offline HTML report inlines. grade.py reads these files at render time and writes their bytes into the single output file, so the report opens from disk with the network off.",
+  "third_party": [],
+  "third_party_note": "None. KTD9 planned for pinned Vega / Vega-Lite / vega-embed builds to be vendored here. They are not, and the panels are self-contained inline SVG and CSS instead, for two reasons that are about the requirement rather than about the library. First, R19's test is that no external reference of any kind appears in the produced file, and a Vega-Lite view is identified by a remote schema URL (https://vega.github.io/schema/vega-lite/v6.json) carried inside the spec, while the minified builds carry project URLs in their license headers: a vendored bundle would put URLs in the file that the report then has to explain are not fetched. Second, R20a requires every hover detail to be reachable by keyboard focus and by click, and Vega's tooltip is a hover affordance whose keyboard path would have to be rebuilt around it anyway. Inline SVG satisfies both strictly and adds no dependency to a stdlib-only script. The substitution is recorded as a deviation in the report itself, under `deviations` in the machine-readable meta island.",
+  "local_files": [
+    "report.css",
+    "report.js"
+  ],
+  "local_files_note": "Written here, not vendored from anywhere. They are pinned by living in this directory beside the code that inlines them, and they are covered by report_test.py, which asserts that neither carries a reference a browser could fetch.",
+  "fonts": [],
+  "fonts_note": "No font binary is vendored in the shared mechanism. A project that wants its own face sets REPORT_THEME_MONO_FONT_FILE in its .milestones/config, pointing at a woff2 committed in that project; grade.py base64-inlines it into the report. With no such file the type stack falls back to a local monospace, which is what keeps the report readable offline on a machine that has never fetched a webfont."
+}
