@@ -1569,6 +1569,9 @@ def cmd_event(root: Path, args) -> int:
 # Milestone 14 invoked ce-code-review and then ran no review, so a Skill call alone proves nothing.
 # Each CE step a phase owns is checked in its phase's transcript, in order, with its outcome signal.
 
+# run-milestones.sh's PHASE_STEPS_<phase> is the brief's copy of this mapping and also names ce-commit;
+# ce-commit is left out here on purpose, because the phase handoff (committed last) already proves the
+# commits happened, and agents often commit without the skill. Change the two together.
 CE_STEPS = ("ce-plan", "ce-doc-review", "ce-work", "ce-simplify-code", "ce-code-review", "ce-compound", "ce-handoff")
 PHASE_CE_STEPS = {"plan": CE_STEPS[0:2], "implement": CE_STEPS[2:4], "review": CE_STEPS[4:7], "single": CE_STEPS}
 STRONG_LENSES = ("correctness", "security", "adversarial")
@@ -1772,8 +1775,10 @@ def loop_check(root: Path, n: str, sandbox: str | None = None, runs_dir: Path | 
     cands = [sandbox] if sandbox else list(reversed(chain.sandboxes.get(n, [])))
     res = {"milestone": n, "sandbox": None, "verdict": "unknown", "steps": [], "problems": [], "note": ""}
     chosen = None
+    files = {}
     for sb in cands:
-        if _session_files(runs / sb / "agent-home" / "claude" / "projects"):
+        files = _session_files(runs / sb / "agent-home" / "claude" / "projects")
+        if files:
             chosen = sb
             break
     if chosen is None:
@@ -1782,7 +1787,6 @@ def loop_check(root: Path, n: str, sandbox: str | None = None, runs_dir: Path | 
                        f"{', '.join(cands) if cands else 'any sandbox chain.log names for milestone ' + n}")
         return res
     res["sandbox"] = chosen
-    files = _session_files(runs / chosen / "agent-home" / "claude" / "projects")
     phases = _phase_sessions(chain, chosen, n)
     plan: list[tuple[str, str, list[Path]]] = []
     if not phases:

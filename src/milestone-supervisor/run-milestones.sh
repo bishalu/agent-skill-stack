@@ -2110,7 +2110,9 @@ secret_scan() {
 # branch after each phase; a phase that is not done stops the unit before the next phase and the gate.
 PHASE_NAMES=(plan implement review)
 PHASE_ORDINAL=(first second third)
-# The CE steps each phase owns. A brief names only its own phase's steps (KTD5).
+# The CE steps each phase owns. A brief names only its own phase's steps (KTD5). grade.py's
+# PHASE_CE_STEPS is the loop-check's copy and leaves out ce-commit on purpose: committing is
+# checked by the phase handoff, not by a Skill call. Change the two together.
 PHASE_STEPS_plan="ce-plan ce-doc-review"
 PHASE_STEPS_implement="ce-work ce-simplify-code"
 PHASE_STEPS_review="ce-code-review ce-compound ce-commit ce-handoff"
@@ -2965,9 +2967,9 @@ resume_command() {
     vanished)
       CMD=("${self_cmd[@]}" --sandbox "$id" --continue "The previous turn of milestone $m ended without a record: its container vanished (${4}). Read git status and git log in the worktree, finish the milestone's exit criteria, write $REPORT_DIR/milestone-$m.md and commit.") ;;
     auth-expired)
-      NOTE_LINE="owner: the token this agent held was revoked (a 401 ends its segment; a host re-login does that). Log in again on the host before issuing:"
+      local revoked_in=""; (( J_PHASE_OPEN )) && revoked_in=" in $where"
+      NOTE_LINE="owner: the token this agent held was revoked$revoked_in (a 401 ends its segment; a host re-login does that). Log in again on the host before issuing:"
       if (( J_PHASE_OPEN )); then
-        NOTE_LINE="owner: the token this agent held was revoked in $where (a 401 ends its segment; a host re-login does that). Log in again on the host before issuing:"
         CMD=("${self_cmd[@]}" --sandbox "$id" --from-phase "$J_PHASE")
       else
         CMD=("${self_cmd[@]}" --sandbox "$id" --continue "The previous turn of milestone $m ended when its credentials were revoked (401). Read git status and git log in the worktree, finish the milestone's exit criteria, write $REPORT_DIR/milestone-$m.md and commit.")
