@@ -706,3 +706,180 @@ def test_report_counts_approvals_by_who_granted_them(tmp_path, capsys):
     assert rep["approvals"]["budget:failed_gates"] == {"owner": 0, "supervisor": 1}
     assert run(["report", "--last", "5", "--project", str(root), "--no-mlflow"]) == 0
     assert "3 granted by the supervisor" in capsys.readouterr().out
+
+
+# ---------------------------------------------------------------- U2: the ledger line schema (R9)
+# Every appended line says which channel wrote it (written_by), when the thing it describes
+# happened (at), when the line was written (written_at) and where it sits in the file's write
+# order (seq, one counter per ledger file allocated under the append's lock).
+
+RACE_WRITER = '''\
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("grade", sys.argv[1])
+mod = importlib.util.module_from_spec(spec)
+sys.modules["grade"] = mod
+spec.loader.exec_module(mod)
+grade_py, root, channel, count, tag = sys.argv[1:6]
+for i in range(int(count)):
+    rc = mod.main(["event", "stage", "--change", "milestone:7", "--project", root, "--no-mlflow",
+                   "--written-by", channel, "stage=%s-%d" % (tag, i)])
+    if rc != 0:
+        raise SystemExit("event %d exited %d" % (i, rc))
+'''
+
+PLAN_RACE_WRITER = '''\
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("grade", sys.argv[1])
+mod = importlib.util.module_from_spec(spec)
+sys.modules["grade"] = mod
+spec.loader.exec_module(mod)
+grade_py, root, sha, count = sys.argv[1:5]
+for i in range(int(count)):
+    rc = mod.main(["plan-review", "13", "--commit", sha, "--project", root, "--no-mlflow"])
+    if rc != 0:
+        raise SystemExit("plan-review %d exited %d" % (i, rc))
+'''
+
+
+def _writer_script(tmp_path: Path, name: str, body: str) -> Path:
+    p = tmp_path / name
+    p.write_text(body)
+    return p
+
+
+def _wait_all(procs, timeout=120):
+    for p in procs:
+        out, err = p.communicate(timeout=timeout)
+        assert p.returncode == 0, (out, err)
+
+
+def test_racing_appends_land_whole_and_get_distinct_increasing_seq(tmp_path):
+    """Four host processes appending at once: no torn line, no repeated or skipped seq."""
+    root = make_project(tmp_path, "")
+    script = _writer_script(tmp_path, "race.py", RACE_WRITER)
+    each, procs = 12, []
+    for w in range(4):
+        procs.append(subprocess.Popen([sys.executable, str(script), str(GRADE), str(root), "driver", str(each),
+                                       f"w{w}"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True))
+    _wait_all(procs)
+    lines = (root / ".milestones" / "events.jsonl").read_text().splitlines()
+    assert len(lines) == 4 * each
+    events = [json.loads(ln) for ln in lines]  # every line is whole JSON, or this raises
+    seqs = [e["seq"] for e in events]
+    assert sorted(seqs) == list(range(1, 4 * each + 1)), seqs
+    assert seqs == sorted(seqs), "seq is allocated in append order"
+    assert {e["stage"] for e in events} == {f"w{w}-{i}" for w in range(4) for i in range(each)}
+
+
+def test_a_plan_review_batch_racing_single_events_stays_consecutive(tmp_path):
+    """The batch writer holds the lock for all of its lines: no other writer lands inside one."""
+    root = plan_repo(tmp_path, PLAN_V1, PLAN_V2)
+    sha = subprocess.run(["git", "-C", str(root), "rev-parse", "HEAD"], capture_output=True, text=True,
+                         check=True).stdout.strip()
+    batch = _writer_script(tmp_path, "batch.py", PLAN_RACE_WRITER)
+    single = _writer_script(tmp_path, "single.py", RACE_WRITER)
+    batches = 8
+    procs = [subprocess.Popen([sys.executable, str(batch), str(GRADE), str(root), sha, str(batches)],
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True),
+             subprocess.Popen([sys.executable, str(single), str(GRADE), str(root), "driver", "24", "s"],
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)]
+    _wait_all(procs)
+    events = read_jsonl(root / ".milestones" / "events.jsonl")
+    assert len(events) == batches * 3 + 24
+    assert [e["seq"] for e in events] == list(range(1, len(events) + 1))
+    runs, cur = [], 0
+    for e in events:
+        if e.get("stage") == "plan-doc-review":
+            cur += 1
+        elif cur:
+            runs.append(cur)
+            cur = 0
+    if cur:
+        runs.append(cur)
+    assert runs and all(r % 3 == 0 for r in runs), runs
+    # Each batch's three lines are consecutive in seq: two findings then its stage event.
+    batch_seqs = [e["seq"] for e in events if e.get("stage") == "plan-doc-review"]
+    for i in range(0, len(batch_seqs), 3):
+        block = batch_seqs[i:i + 3]
+        assert block == list(range(block[0], block[0] + 3)), block
+
+
+def test_the_channel_is_the_one_the_writer_claims(tmp_path):
+    root = make_project(tmp_path, "")
+    assert ev(root, "stage", "--change", "milestone:7", "stage=finishing-turn", "--written-by", "driver") == 0
+    assert ev(root, "stage", "--change", "milestone:7", "stage=simplify") == 0  # a direct call is the supervisor
+    events = read_jsonl(root / ".milestones" / "events.jsonl")
+    assert [e["written_by"] for e in events] == ["driver", "supervisor"]
+
+
+def test_plan_review_lines_are_written_by_the_supervisor(tmp_path):
+    root = plan_repo(tmp_path, PLAN_V1, PLAN_V2)
+    sha = subprocess.run(["git", "-C", str(root), "rev-parse", "HEAD"], capture_output=True, text=True,
+                         check=True).stdout.strip()
+    assert run(["plan-review", "13", "--commit", sha, "--project", str(root), "--no-mlflow"]) == 0
+    events = read_jsonl(root / ".milestones" / "events.jsonl")
+    assert {e["written_by"] for e in events} == {"supervisor"}
+    assert [e["seq"] for e in events] == [1, 2, 3]
+
+
+def test_milestone_agent_is_not_an_accepted_channel(tmp_path):
+    """No agent line can reach a ledger: integrate refuses a candidate branch touching
+    .milestones/, so a value only a sandboxed agent could claim is one nothing can produce."""
+    root = make_project(tmp_path, "")
+    p = subprocess.run([sys.executable, str(GRADE), "event", "stage", "--change", "milestone:7", "stage=x",
+                        "--project", str(root), "--no-mlflow", "--written-by", "milestone-agent"],
+                       capture_output=True, text=True, check=False)
+    assert p.returncode != 0
+    assert "milestone-agent" in p.stderr
+    assert not (root / ".milestones" / "events.jsonl").exists()
+
+
+def test_a_caller_cannot_set_seq_or_the_written_at_field(tmp_path):
+    root = make_project(tmp_path, "")
+    assert ev(root, "stage", "--change", "milestone:7", "stage=x", "seq=999") == 2
+    assert ev(root, "stage", "--change", "milestone:7", "stage=x", "written_at=2020-01-01T00:00:00+00:00") == 2
+    assert ev(root, "stage", "--change", "milestone:7", "stage=x", "written_by=driver") == 2
+    assert ev(root, "stage", "--change", "milestone:7", "--json", '{"stage": "x", "seq": 999}') == 2
+    assert ev(root, "stage", "--change", "milestone:7", "--json",
+              '{"stage": "x", "written_at": "2020-01-01T00:00:00+00:00"}') == 2
+    assert not (root / ".milestones" / "events.jsonl").exists()
+    assert ev(root, "stage", "--change", "milestone:7", "stage=x") == 0
+    [line] = read_jsonl(root / ".milestones" / "events.jsonl")
+    assert line["seq"] == 1 and line["written_at"] != "2020-01-01T00:00:00+00:00"
+
+
+def test_occurrence_time_and_written_at_are_separate_fields(tmp_path):
+    """`at` is when the thing happened; `written_at` is when the line was written; seq is
+    write order, not occurrence order."""
+    root = make_project(tmp_path, "")
+    assert ev(root, "stage", "--change", "milestone:7", "stage=late", "at=2026-09-17T10:00:00-05:00") == 0
+    assert ev(root, "stage", "--change", "milestone:7", "stage=backdated", "at=2026-09-01T08:00:00-05:00") == 0
+    first, second = read_jsonl(root / ".milestones" / "events.jsonl")
+    assert first["at"] == "2026-09-17T10:00:00-05:00" and second["at"] == "2026-09-01T08:00:00-05:00"
+    assert second["seq"] > first["seq"], "seq is the write order, not the occurrence order"
+    assert grade.parse_iso(first["written_at"]) is not None
+    assert first["written_at"] != first["at"] or second["written_at"] != second["at"]
+    assert grade.parse_iso(second["written_at"]) >= grade.parse_iso(first["written_at"])
+
+
+def test_lines_written_before_seq_existed_still_parse_and_order(tmp_path):
+    """The live ledger holds 135 lines with no seq and no written_by, and 27 findings share
+    one timestamp with three pairs already inverted: old lines parse, and a reader orders old
+    and new together on (at, seq) with the file position standing in for a missing seq."""
+    root = make_project(tmp_path, "")
+    p = root / ".milestones" / "events.jsonl"
+    old = [{"type": "stage", "change_id": "milestone:7", "stage": f"old-{i}", "at": "2026-09-14T09:00:00-05:00"}
+           for i in range(1, 6)]
+    p.write_text("".join(json.dumps(o) + "\n" for o in old))
+    assert ev(root, "stage", "--change", "milestone:7", "stage=new", "at=2026-09-14T09:00:00-05:00") == 0
+    records = grade.read_ledger(p, "events")
+    assert len(records) == 6
+    assert [r.get("seq") for r in records[:5]] == [None] * 5
+    assert records[5]["seq"] == 6, "the counter clears the unsequenced lines already in the file"
+    ordered = grade.ledger_order(records)
+    assert [r["stage"] for r in ordered] == ["old-1", "old-2", "old-3", "old-4", "old-5", "new"]
+    # An older occurrence sorts first however late it was written.
+    assert ev(root, "stage", "--change", "milestone:7", "stage=earlier", "at=2026-09-13T09:00:00-05:00") == 0
+    ordered = grade.ledger_order(grade.read_ledger(p, "events"))
+    assert ordered[0]["stage"] == "earlier" and ordered[-1]["stage"] == "new"
+    assert grade.build_report(root, last=5)["window"]["changes"] == ["milestone:7"]

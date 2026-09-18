@@ -2910,7 +2910,8 @@ PY
   while IFS=$'\t' read -r kind js; do
     [[ -n "$kind" ]] || continue
     if [[ ! -f "$grade" ]]; then log "  no grade.py beside the driver; $kind event not written"; continue; fi
-    python3 "$grade" event "$kind" --change "milestone:$n" --project "$REPO" --no-mlflow --json "$js" >> "$CHAIN" 2>&1 \
+    python3 "$grade" event "$kind" --change "milestone:$n" --project "$REPO" --no-mlflow \
+      --written-by driver --json "$js" >> "$CHAIN" 2>&1 \
       || log "  grade.py refused the $kind event (see chain.log); the mutation record stands"
   done <<< "$events"
 }
@@ -3513,9 +3514,13 @@ emit_event() {
   # emit_event <type> <milestone> <json object>: one grade.py event for milestone:<n> appended to
   # .milestones/events.jsonl, grade.py's own line in chain.log. A missing grade.py or a refused event
   # is logged and never fails the caller: chain.log keeps the decision either way.
+  # --written-by driver names the channel on the appended line (R9). It is a claim, not an
+  # authenticated identity: the driver and a direct grade.py call are both host processes running
+  # the same script, and grade.py records whichever channel its caller states.
   local grade; grade="$(dirname "$SELF")/grade.py"
   if [[ ! -f "$grade" ]]; then log "  no grade.py beside the driver; $1 event not written"; return 0; fi
-  python3 "$grade" event "$1" --change "milestone:$2" --project "$REPO" --no-mlflow --json "$3" >> "$CHAIN" 2>&1 \
+  python3 "$grade" event "$1" --change "milestone:$2" --project "$REPO" --no-mlflow \
+    --written-by driver --json "$3" >> "$CHAIN" 2>&1 \
     || log "  grade.py refused the $1 event for milestone $2 (see chain.log)"
   return 0
 }

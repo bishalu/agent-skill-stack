@@ -708,6 +708,20 @@ assert_eq "$(remote_head)" "$(g rev-parse HEAD)" "the remote's main equals the l
 assert_grep "pushed .*$(g rev-parse --short=12 HEAD)" "$ICHAIN" "the pushed sha is logged"
 assert_grep "pre-merge $PRE" "$ICHAIN" "the pre-merge sha is logged"
 
+# ================================================================ R9 ledger line schema
+# Reads the ledger the happy path above just wrote: the accept/approve records from mk_irepo and
+# every event of the integrate run, all of them written by the driver through emit_event.
+scenario "ledger (R9): every driver-written line says which channel wrote it and where it sits in the file"
+EVR="$IR/.milestones/events.jsonl"
+ELINES="$(wc -l < "$EVR")"
+[[ "$ELINES" -ge 2 ]] && pass "the run left $ELINES ledger lines to check" || fail "the ledger has $ELINES lines"
+assert_eq "$(jq -r '.written_by' "$EVR" | sort -u | tr '\n' ' ')" "driver " "every line the driver wrote records written_by=driver"
+assert_eq "$(jq -r '.seq' "$EVR" | tr '\n' ' ')" "$(seq 1 "$ELINES" | tr '\n' ' ')" "seq numbers the lines from one counter per ledger file, in append order"
+assert_eq "$(jq -r 'select(.at == null or .written_at == null) | .type' "$EVR" | wc -l)" "0" "every line carries both the occurrence time and the time it was written"
+[[ -f "$IR/logs/milestones/ledgers/events.jsonl.lock" ]] && pass "the append lock sits in logs/milestones/ledgers/, the gitignored directory ports.registry.lock lives in" \
+  || { ls -R "$IR/logs/milestones" >&2; fail "no lock file beside the port registry's"; }
+assert_eq "$(g ls-files -- logs .milestones/ledgers | wc -l)" "0" "the lock is tracked by nothing: it is not in .milestones/, whose contents integrate inspects"
+
 # ================================================================ U3.2 gate failure
 scenario "integrate: a failing gate keeps the merge local and pushes nothing"
 mk_irepo; istatus irepo-0000000a:7; iconfig 'GATE="false"'

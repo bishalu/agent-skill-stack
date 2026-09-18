@@ -15,9 +15,10 @@ record --change ID --started ISO --accepted ISO [--range A..B | --merge REF] [--
         --missed "[stage: ]text"        repeatable, appends
         --regression "[stage: ]text"    repeatable, appends
     --refresh recomputes automatic fields on an existing line and keeps owner fields.
-event TYPE --change ID [key=value ...] [--json OBJECT]
+event TYPE --change ID [key=value ...] [--json OBJECT] [--written-by driver|supervisor]
     Validate and append one typed event to .milestones/events.jsonl. Exit 2 on a
-    validation error, with nothing written.
+    validation error, with nothing written. --written-by names the channel writing the
+    line (default supervisor, which is what a direct call is).
 plan-review N --commit SHA [--plan PATH] [--minutes M] [--tokens T]
     One plan-doc-review finding (confirmation reviewer) per changed section of the plan
     file that commit modifies, plus a stage event carrying its minutes and tokens. It
@@ -74,7 +75,19 @@ recorded_at          when automatic fields were last computed
 
 events.jsonl line (append only; aligned with the seeded ledger)
 ---------------------------------------------------------------
-Every event: type, change_id, at (filled with now when absent). Per type, see EVENT_SPECS:
+Every event: type, change_id, at (filled with now when absent). Every appended line also
+carries, stamped by the writer under the lock that guards the append and never accepted from
+a caller (R9):
+seq            the line's place in this ledger file's write order, from one counter per file
+               (see next_seq for the rule a bash writer must match). It is write order, not
+               occurrence order: a backdated event keeps its own `at` and still takes the next
+               seq. Lines written before seq existed have none; a reader orders old and new
+               together on (at, seq) with a line's file position standing in for a missing seq
+               (see ledger_order).
+written_at     when the line was written, as against `at`, when the thing it describes happened
+written_by     "driver" | "supervisor": the channel that wrote the line. A claim, not an
+               authenticated identity (see LEDGER_CHANNELS).
+Per type, see EVENT_SPECS:
 finding        stage (one of STAGES), title, confirmation (executable|reviewer|owner);
                optional reviewer, severity, outcome, raised_stage, step, bundle, detail, minutes, tokens,
                and kind (conflict|reinterpretation|uncovered-appendix) on a spec-clarification
@@ -113,6 +126,7 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import fcntl
 import json
 import math
 import os
@@ -644,6 +658,128 @@ def read_ledger(path: Path, what: str) -> list[dict]:
     return out
 
 
+def ledger_order(records: list[dict]) -> list[dict]:
+    """Ledger lines in reading order: (at, seq), given them in the order read_ledger returned
+    them (file order).
+
+    Occurrence time first, write order second: a line's seq breaks a tie between two lines that
+    say they happened at the same moment, and a line written before seq existed has its file
+    position stand in for one. The tiebreak is not decoration: the live events ledger has 27
+    findings sharing one timestamp, three pairs of them already inverted against write order.
+    A seq allocated by append_ledger always exceeds every position in the file it was appended
+    to, so an unsequenced line never sorts after a sequenced one it preceded.
+    A line whose `at` cannot be parsed sorts first, as it did before ordering existed.
+    """
+    def key(pair: tuple[int, dict]):
+        i, r = pair
+        s = r.get("seq")
+        if not isinstance(s, int) or isinstance(s, bool):
+            s = i
+        t = parse_iso(r.get("at"))
+        return (t.timestamp() if t is not None else float("-inf"), s)
+
+    return [r for _, r in sorted(enumerate(records, 1), key=key)]
+
+
+# Channels allowed to claim a ledger line. Both are host processes running this script, so
+# written_by is a CLAIM, not an authenticated identity: nothing here distinguishes them that
+# the writer does not itself supply, and a caller that lies is recorded as it claims. Read it
+# as "who said they wrote this", never as proof. "milestone-agent" is deliberately absent: a
+# sandboxed agent cannot contribute a line at all, because integrate refuses any candidate
+# branch whose own range touches .milestones/ (run-milestones.sh, "supervisor files come only
+# from host commits"), and a value nothing can produce would be a lie waiting to be believed.
+LEDGER_CHANNELS = ("driver", "supervisor")
+# Fields the writer allocates. A caller may not supply them: seq and written_at are the file's
+# own record of its append order and the moment of the append, not anything a caller knows.
+WRITER_ALLOCATED = ("seq", "written_at", "written_by")
+
+
+def ledger_lock_path(root: Path, ledger: Path) -> Path:
+    """The lock guarding appends to one ledger file.
+
+    Under <root>/logs/milestones/ (gitignored, never committed, and already where
+    ports.registry and its .lock live), never inside .milestones/, which is tracked and whose
+    contents integrate inspects. One lock file per ledger, named after it, so a bash writer can
+    take the same lock with `flock` on the same path: fcntl.flock and flock(1) are the same
+    advisory lock on Linux, so a Python appender and a bash appender block against each other.
+    """
+    return root / "logs" / "milestones" / "ledgers" / (ledger.name + ".lock")
+
+
+def next_seq(path: Path) -> int:
+    """The seq to give the next line appended to this ledger. Call it holding the lock.
+
+    THE ALLOCATION RULE (a bash writer must implement exactly this):
+      Read the ledger as lines. A line's effective seq is its top-level "seq" member when the
+      line is JSON carrying an integer one, and otherwise its 1-based position in the file
+      (counting every line, blank ones included). The next seq is the largest effective seq
+      plus one; an absent or unreadable file gives 1. A batch of k lines takes the next k
+      consecutive values.
+
+    Deriving it from the ledger rather than from a separate counter file means a deleted or
+    truncated ledger cannot desynchronise a counter from it, and a bash writer needs no shared
+    state with this one. Treating a missing seq as the line's position is what lets a ledger
+    already holding unsequenced lines carry on without a collision, and makes every old line's
+    effective seq equal to its line number, which is the tiebreak ledger_order uses.
+
+    The equivalent in bash (awk over the same file, under the same flock):
+      awk 'BEGIN { m = 0 } { s = NR
+             if (match($0, /"seq"[ \t]*:[ \t]*[0-9]+/)) {
+               t = substr($0, RSTART, RLENGTH); sub(/[^0-9]*/, "", t); s = t + 0 }
+             if (s > m) m = s } END { print m + 1 }' "$ledger"
+    """
+    try:
+        lines = path.read_text(errors="replace").splitlines()
+    except OSError:
+        return 1
+    top = 0
+    for i, ln in enumerate(lines, 1):
+        s = i
+        try:
+            d = json.loads(ln)
+        except ValueError:
+            d = None
+        if isinstance(d, dict) and isinstance(d.get("seq"), int) and not isinstance(d["seq"], bool):
+            s = d["seq"]
+        top = max(top, s)
+    return top + 1
+
+
+def append_ledger(root: Path, path: Path, records: list[dict], written_by: str) -> list[dict]:
+    """Append one or more lines to a ledger under its lock, stamping seq, written_at and
+    written_by. The single appender: every writer of this ledger goes through it.
+
+    The lock is the substance, and the fields ride along with it. Several host processes append
+    at once (parallel milestones), and a batch writes several lines inside one open, so the seq
+    allocation and the write both happen while the lock is held: the batch's lines come out
+    consecutive, with no other writer's line among them.
+    """
+    if written_by not in LEDGER_CHANNELS:
+        raise UsageError(f"written_by must be one of {', '.join(LEDGER_CHANNELS)}")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    lock = ledger_lock_path(root, path)
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    with open(lock, "a") as lk:
+        fcntl.flock(lk.fileno(), fcntl.LOCK_EX)
+        try:
+            seq = next_seq(path)
+            at = now_iso()
+            out = []
+            for i, rec in enumerate(records):
+                r = {k: v for k, v in rec.items() if k not in WRITER_ALLOCATED}
+                r["seq"] = seq + i
+                r["written_at"] = at
+                r["written_by"] = written_by
+                out.append(r)
+            with path.open("a") as fh:
+                fh.write("".join(json.dumps(r) + "\n" for r in out))
+                fh.flush()
+                os.fsync(fh.fileno())
+        finally:
+            fcntl.flock(lk.fileno(), fcntl.LOCK_UN)
+    return out
+
+
 def write_grades(path: Path, records: list[dict]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".jsonl.tmp")
@@ -1044,6 +1180,10 @@ def build_event(args) -> dict:
             raise UsageError(f"--json: {e}") from None
         if not isinstance(extra, dict):
             raise UsageError("--json must be an object")
+        forged = [k for k in WRITER_ALLOCATED if k in extra]
+        if forged:
+            raise UsageError(f"--json: {', '.join(forged)} {'is' if len(forged) == 1 else 'are'} allocated by the "
+                             f"writer, never supplied (the channel comes from --written-by)")
         ev.update(extra)
         ev["type"] = t
         if args.change:
@@ -1054,6 +1194,9 @@ def build_event(args) -> dict:
             raise UsageError(f"field {pair!r}: expected key=value")
         if k in ("type", "change_id"):
             raise UsageError(f"{k} comes from the subcommand and --change")
+        if k in WRITER_ALLOCATED:
+            raise UsageError(f"{k} is allocated by the writer, never supplied "
+                             f"(the channel comes from --written-by)")
         if k == "at":
             ev["at"] = v
             continue
@@ -1088,10 +1231,9 @@ def cmd_event(root: Path, args) -> int:
             print(f"grade.py: event {args.type}: {e}", file=sys.stderr)
         return 2
     p = milestones_dir(root) / "events.jsonl"
-    p.parent.mkdir(parents=True, exist_ok=True)
-    with p.open("a") as fh:
-        fh.write(json.dumps(ev) + "\n")
-    print(f"grade.py: {ev['type']} event for {ev['change_id']} appended to {p}")
+    [line] = append_ledger(root, p, [ev], getattr(args, "written_by", "supervisor"))
+    print(f"grade.py: {ev['type']} event for {ev['change_id']} appended to {p} "
+          f"(seq {line['seq']}, written_by {line['written_by']})")
     return 0
 
 
@@ -1202,10 +1344,9 @@ def cmd_plan_review(root: Path, args) -> int:
                 print(f"grade.py: plan-review: {msg}", file=sys.stderr)
             return 2
     p = milestones_dir(root) / "events.jsonl"
-    p.parent.mkdir(parents=True, exist_ok=True)
-    with p.open("a") as fh:
-        for e in events:
-            fh.write(json.dumps(e) + "\n")
+    # plan-review is always the supervisor: it is run at a terminal against a commit, never by
+    # the driver. The batch takes the lock once, so its lines land consecutive.
+    append_ledger(root, p, events, "supervisor")
     print(f"grade.py: plan-review: {len(sections)} {PLAN_STAGE} findings for {change} from {sha[:12]} "
           f"({', '.join(sections)}) appended to {p}")
     return 0
@@ -1244,7 +1385,7 @@ def build_report(root: Path, last: int = 20) -> dict:
     window = [c for c, _ in sorted(activity.items(), key=lambda kv: kv[1])][-last:] if last > 0 else []
     win = set(window)
     grades = [g for g in grades if g.get("change_id") in win]
-    events = sorted((e for e in events if e["change_id"] in win), key=lambda e: _latest(e.get("at")))
+    events = ledger_order([e for e in events if e["change_id"] in win])
 
     # Findings: one issue per (change, title); the earliest event raises it. A "gate FAIL ..."
     # finding at stage gate is the driver's own record of a failed sandbox gate (it feeds the
@@ -1631,6 +1772,11 @@ def parser() -> argparse.ArgumentParser:
     e.add_argument("type", choices=sorted(EVENT_SPECS))
     e.add_argument("--change", required=True, help="milestone:<N> or host:<id>")
     e.add_argument("--json", help="fields as a JSON object (key=value pairs override)")
+    e.add_argument("--written-by", choices=LEDGER_CHANNELS, default="supervisor",
+                   help="the channel writing the line (default: supervisor). A claim, not an authenticated "
+                        "identity: both channels are host processes running this script, so a caller that lies "
+                        "is recorded as it claims. No agent value exists: integrate refuses a candidate branch "
+                        "that touches .milestones/, so no agent line can reach a ledger.")
     e.add_argument("fields", nargs="*", help="key=value")
 
     pr = sub.add_parser("plan-review", parents=[common],
