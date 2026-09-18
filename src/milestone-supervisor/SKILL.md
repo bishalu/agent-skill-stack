@@ -80,6 +80,14 @@ Right after launching, read `run-milestones.sh status`. Done when it lists the n
 
 A launch and a `--continue` both run as systemd units, which report to `status` and to nothing else. Only the watch or the roll call below turns one of them finishing into something you find out about.
 
+**Silence is not a pass.** Take every verdict from the thing that produced it, because this project keeps manufacturing green readings three ways and has been burned by all three: a watch that knows only the happy path stays quiet through a crash; a suite whose gitignored inputs are absent skips its exit tests while `pytest -q` prints green; and a long command read through `| tail` hands back the exit status of `tail`. So run a long command with its output to a file, read the status from the command itself, then read the file:
+
+```
+cmd > "$out" 2>&1; echo "EXIT=$?"; grep -cE '^(PASS|FAIL)' "$out"; tail -20 "$out"
+```
+
+A count of both outcomes beats a glance at the end: a run that died halfway prints no failure at all, and only the missing passes show it.
+
 A vanished run is usually not a crash: the agent finished one long assistant turn partway through the loop, which is a limit of headless runs. Turns end soonest when the agent dispatches subagents and waits on them, so the standing rules tell the agent to implement inline and commit per unit; a finishing turn that repeats that instruction ends the pattern. `run-milestones.sh resume` reads the log's last output, prints the diagnosis and the finishing command per sandbox, and issues it with `--issue`. A finishing turn lists the remaining steps in order (suite green, commit the applied fixes, compound, the report as the last commit, handoff) and continues the sandbox's conversation; a relaunch would re-brief and lose it. Every `--continue` counts against the milestone's finishing-turn budget. Auth-expired needs the owner's re-login before the finishing turn.
 
 While a sandbox runs, the supervisor stays light on the host: at most two of its own subagents at once, no `agent-sandbox build` (the guard refuses it while a container runs), no second milestone unless the lane test above clears it, and no full `install.sh` of the skill stack (it reinstalls plugins the sandboxes mount; switch only the skill link). The memory log under `agent-sandbox memlog show` tells whether the run approached the floor; write that into the review.
