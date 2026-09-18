@@ -22,6 +22,8 @@
 #   run-milestones.sh integrate app-1a2b3c4d [6] --evidence logs/milestones/evidence/<bundle>
 #                                                # recovery: every integrate check, the sealed bundle in place of the gate run
 #   run-milestones.sh audit                      # each STATUS.md Merged commit: verified, stale, unverified or pre-evidence
+#   run-milestones.sh backfill                   # gate-step rows for the bundles already on disk, into
+#                                                # .milestones/gate-steps.jsonl; re-runnable, adds no row twice
 #   run-milestones.sh mutate 6 .milestones/mutations/6-drop-limit.patch [--ref REF] [--steps api,lint]
 #                                                # does the gate catch a planted defect in what integrate would gate
 #   run-milestones.sh mutate 6 <patch> --where sandbox   # this run's route, overriding INTEGRATE_GATE_WHERE
@@ -132,7 +134,8 @@
 #
 # Every gate run runs each step as its own invocation (a `bash -c` child on the host, an
 # `agent-sandbox enter` per step in a sandbox) and takes the step's exit code from that
-# invocation, stopping at the first failure; later steps are recorded "not run". A run gets
+# invocation, stopping at the first failure; later steps are recorded "not run: censored" (or
+# "not run: deadline spent" when the deadline, not a failure, stopped the run). A run gets
 # a fresh TMPDIR and, on the host, GATE_PORT_1..4 registered in logs/milestones/ports.registry
 # until it ends (in a sandbox the container's own namespace isolates them). Before any step
 # the host reads the gated commit's tree, a definition hash (the step list, GATE_SETUP,
@@ -145,6 +148,14 @@
 # logged as the seal. Its
 # produced_by names the verb that made it (gate, integrate, check, mutate); only an
 # integrate bundle is ever delivery evidence.
+# Each step's status says what happened to it, set where that is known rather than inferred from a
+# duration afterwards: pass, fail, "fail: deadline spent" (killed mid-run by GATE_TIMEOUT),
+# "not run: censored" (an earlier step failed), "not run: deadline spent" (the deadline was
+# already gone), "not run: not selected", "not run: sandbox-only", "not admitted".
+# At the seal, one row per step is appended to .milestones/gate-steps.jsonl, the second host-owned
+# ledger, under the lock and the seq rule grade.py's append_ledger uses; a run that could not start
+# leaves one bundle-level row there naming the reason and no step rows. `backfill` writes the same
+# rows for the bundles already on disk, marked source=backfill.
 # Each run appends to its gate log and chain.log:
 #   gate pass|FAIL exit=N milestone=N sha=<12> tree=<12> def=<12> dirty=yes|no
 #     where=sandbox|host-integrate|sandbox-integration|local|host-mutate|sandbox-mutate setup=yes|none
@@ -160,7 +171,8 @@
 # integrate <id> [N] [--evidence <bundle>], run from the host checkout on the integration branch. N is
 # the sandbox record's milestone tag, else the positional number; the two must agree. In order:
 #   0. the attempt budgets of N (budget_guard; see "attempt budgets" below);
-#   1. refuse on tracked changes outside METADATA_ALLOWLIST (STATUS.md, events.jsonl, grades.jsonl,
+#   1. refuse on tracked changes outside METADATA_ALLOWLIST (STATUS.md, events.jsonl,
+#      gate-steps.jsonl, grades.jsonl,
 #      acceptance/, approvals/, mutations/ under .milestones/), a detached HEAD, a branch other than INTEGRATION_BRANCH,
 #      no agent-sandbox/<id> branch, no upstream, a branch behind its upstream, or a branch
 #      ahead of its upstream with a commit that is not (a) reachable from agent-sandbox/<id>,
@@ -1123,6 +1135,245 @@ print(" ".join("%s:%d/%d" % (k, counts[k]["passed"], counts[k]["total"]) for k i
 PY
 }
 
+# ---------------------------------------------------------------- the gate-step ledger
+# .milestones/gate-steps.jsonl: one durable line per gate step of every sealed bundle, plus one
+# bundle-level line for a gate run that could not start (R4, R5). A second ledger beside
+# events.jsonl, not more lines in it: events.jsonl has a typed schema and one line per decision,
+# and one row per gate step multiplies its append rate by the step count for facts that are not
+# decisions. Keeping them apart keeps the decision ledger readable.
+#
+# No merge driver and no .gitattributes entry: integrate refuses any candidate branch whose own
+# range touches .milestones/ (supervisor files come only from host commits), so a sandboxed agent
+# can never contribute a line, no branch ever carries one, and two copies of this file never meet.
+# Every line is written on the host, under the same lock and by the same seq rule grade.py's
+# append_ledger uses, so a bash writer and a python one block against each other.
+GATE_STEPS_LEDGER=".milestones/gate-steps.jsonl"
+
+ledger_append() {
+  # ledger_append <ledger path, repository-relative> <file of JSON rows, one per line>
+  # Appends every row the ledger does not already hold, stamping seq, written_at and written_by
+  # inside the lock. A row carrying an "id" is skipped when that id is already in the file, so
+  # both the projection at seal and a re-run of the backfill are idempotent on it.
+  # Returns 1 and logs when the lock, the directory or the append fails; never fails its caller.
+  local rel="$1" rows="$2" ledger="$REPO/$1" lock="$LOGS/ledgers/${1##*/}.lock" fd n at rc=0
+  [[ -s "$rows" ]] || return 0
+  if ! mkdir -p "$(dirname "$ledger")" "$LOGS/ledgers"; then log "  could not create $LOGS/ledgers; $rel not appended"; return 1; fi
+  exec {fd}>> "$lock" || { log "  could not open $lock; $rel not appended"; return 1; }
+  if ! flock -w 60 "$fd"; then exec {fd}>&-; log "  could not lock $lock within 60s; $rel not appended"; return 1; fi
+  # The seq rule, exactly as grade.py's next_seq states it: a line's effective seq is its own
+  # "seq" when it carries an integer one, and its 1-based file position otherwise; the next seq
+  # is the largest plus one, and a batch takes that many consecutive values. Read inside the
+  # lock, from the file itself: no cached counter, and no counter file to fall out of step.
+  if [[ -f "$ledger" ]]; then
+    n="$(awk 'BEGIN { m = 0 } { s = NR
+           if (match($0, /"seq"[ \t]*:[ \t]*[0-9]+/)) {
+             t = substr($0, RSTART, RLENGTH); sub(/[^0-9]*/, "", t); s = t + 0 }
+           if (s > m) m = s } END { print m + 1 }' "$ledger" 2> /dev/null)" || n=""
+  else
+    n=1
+  fi
+  [[ "$n" =~ ^[0-9]+$ ]] || n=1
+  at="$(date -Is)"
+  python3 - "$ledger" "$rows" "$n" "$at" <<'PY' || rc=$?
+import json, os, sys
+ledger, rows, n, at = sys.argv[1:5]
+have = set()
+try:
+    with open(ledger, errors="replace") as fh:
+        for ln in fh:
+            try:
+                d = json.loads(ln)
+            except ValueError:
+                continue
+            if isinstance(d, dict) and d.get("id") is not None:
+                have.add(d["id"])
+except OSError:
+    pass
+out = []
+with open(rows, errors="replace") as fh:
+    for ln in fh:
+        if not ln.strip():
+            continue
+        r = json.loads(ln)
+        rid = r.get("id")
+        if rid is not None and rid in have:
+            continue
+        if rid is not None:
+            have.add(rid)
+        for k in ("seq", "written_at", "written_by"):
+            r.pop(k, None)
+        r["seq"] = int(n) + len(out)
+        # written_by is a claimed channel, not an authenticated identity: the driver states it.
+        r["written_at"], r["written_by"] = at, "driver"
+        out.append(r)
+if out:
+    with open(ledger, "a") as fh:
+        fh.write("".join(json.dumps(r) + "\n" for r in out))
+        fh.flush()
+        os.fsync(fh.fileno())
+print(len(out))
+PY
+  exec {fd}>&-
+  (( rc == 0 )) || log "  could not append to $rel (python3)"
+  return "$rc"
+}
+
+gate_step_rows() {
+  # gate_step_rows <evidence.json> <bundle, repository-relative> <seal|""> <sealed|backfill>
+  # One JSON row per step on stdout, without seq/written_at/written_by (ledger_append stamps
+  # those). The stable identity is id = "<bundle>#<step index>#<source>": nothing else tells a
+  # duplicate apart, because a backfilled row carries no seq from a live run.
+  python3 - "$@" <<'PY'
+import hashlib, json, os, re, sys
+ej, rel, seal, source = sys.argv[1:5]
+b = os.path.dirname(ej)
+d = json.load(open(ej))
+ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+# Toolchains a pre-U1 bundle can be read for: the probe did not exist when it was sealed, so its
+# only environment evidence is what its own sealed step logs and enter sidecars happen to say.
+TOOLS = (r"node|npm|pnpm|yarn|corepack|python|ruby|golang|go|java|deno|bun|vitest|jest|"
+         r"playwright|pytest|uv|cargo|rustc|docker|gradle|maven|dotnet|php|composer")
+VER = re.compile(r"(?<![A-Za-z0-9_.-])(%s)[ /@_-]{0,3}v?(\d+(?:\.\d+){1,3})(?![0-9.])" % TOOLS, re.I)
+
+
+def read(p):
+    try:
+        return open(p, "rb").read()
+    except OSError:
+        return None
+
+
+def enter_env(step):
+    """image, cpus and memory from this step's enter sidecar, else the run's env probe's."""
+    out = {}
+    names = []
+    if step.get("log"):
+        names.append(os.path.join(b, step["log"][:-4] + ".enter.json"))
+    names.append(os.path.join(b, "steps", "env.enter.json"))
+    for p in names:
+        raw = read(p)
+        if raw is None:
+            continue
+        try:
+            j = json.loads(raw.decode("utf-8", "replace"))
+        except ValueError:
+            continue
+        res = j.get("resources") or {}
+        for k, v in (("image", j.get("image")), ("cpus_configured", res.get("cpus")),
+                     ("memory_configured", res.get("memory"))):
+            if v is not None and k not in out:
+                out[k] = str(v)
+        if out:
+            break
+    env = d.get("environment") or {}
+    res = env.get("resources") or {}
+    for k, v in (("image", env.get("image")), ("cpus_configured", res.get("cpus_configured")),
+                 ("memory_configured", res.get("memory_configured"))):
+        if v is not None and k not in out:
+            out[k] = str(v)
+    return out
+
+
+def log_facts(step, verified):
+    """Toolchain facts read from this step's own sealed log. A log whose sha256 does not match
+    the one sealed with evidence.json is not read at all: a backfill that trusted it would record
+    an environment the bundle never attested."""
+    if not verified or not step.get("log"):
+        return {}
+    raw = read(os.path.join(b, step["log"]))
+    if raw is None:
+        return {}
+    text = ANSI.sub("", raw.decode("utf-8", "replace"))
+    found = {}
+    for name, ver in VER.findall(text):
+        found.setdefault(name.lower(), set()).add(ver)
+    return {k: ",".join(sorted(v)) for k, v in sorted(found.items())}
+
+
+for s in d.get("steps") or []:
+    if not isinstance(s, dict):
+        continue
+    i = s.get("index")
+    log = s.get("log")
+    verified = None
+    if log:
+        raw = read(os.path.join(b, log))
+        verified = bool(raw is not None and s.get("log_sha256")
+                        and hashlib.sha256(raw).hexdigest() == s.get("log_sha256"))
+    facts, status = s.get("environment") or {}, s.get("environment_status")
+    if source == "backfill" and not facts and status in (None, "", "unknown"):
+        # Sealed before U1: no probe ran, so the digest is derived from what the bundle itself
+        # holds, and stamped log-derived so it is never read as a probe's answer.
+        env = enter_env(s)
+        facts = log_facts(s, verified)
+        env.update({"source": "log-derived", "status": "recorded" if facts else "unavailable",
+                    "facts": facts})
+    else:
+        # What the run itself recorded. "none" when no probe was configured, so a view can tell
+        # "this run had no probe" from "the probe answered"; neither is ever log-derived.
+        env = enter_env(s)
+        env.update({"source": "probe" if (facts or status not in (None, "", "unknown")) else "none",
+                    "status": status or "unknown", "facts": facts})
+    row = {
+        "schema": 1, "kind": "gate-step",
+        "id": "%s#%s#%s" % (rel, i, source), "source": source,
+        # The run this step belonged to.
+        "bundle": rel, "seal": seal or None, "milestone": str(d.get("milestone")),
+        "where": d.get("where"), "produced_by": d.get("produced_by"),
+        "sha": d.get("sha"), "tree": d.get("tree"),
+        "definition_hash": d.get("definition_hash"), "gate_content_hash": d.get("gate_content_hash"),
+        "run_verdict": d.get("verdict"), "run_exit": d.get("exit"),
+        "run_started_at": d.get("started_at"), "run_finished_at": d.get("finished_at"),
+        "at": d.get("finished_at") or d.get("started_at"),
+        # The step.
+        "step_index": i, "step": s.get("name"), "step_kind": s.get("kind"),
+        "sandbox_only": bool(s.get("sandbox_only")),
+        "status": s.get("status"), "exit": s.get("exit"), "duration_ms": s.get("duration_ms"),
+        "log": log, "log_sha256": s.get("log_sha256"), "log_verified": verified,
+        "failure_signature": s.get("failure_signature"),
+        "environment": env,
+    }
+    print(json.dumps(row))
+PY
+}
+
+gate_steps_project() {
+  # gate_steps_project <bundle dir> <seal>: append this sealed bundle's step rows to the ledger.
+  local b="$1" seal="$2" rel="${1#"$REPO"/}" tmp rc=0
+  tmp="$(mktemp "${TMPDIR:-/tmp}/gate-steps.XXXXXX")" || { log "  could not write the gate-step rows of $rel"; return 1; }
+  if gate_step_rows "$b/evidence.json" "$rel" "$seal" sealed > "$tmp" 2> /dev/null; then
+    ledger_append "$GATE_STEPS_LEDGER" "$tmp" > /dev/null || rc=$?
+  else
+    rc=1; log "  could not read $rel/evidence.json for the gate-step rows"
+  fi
+  rm -f "$tmp"
+  return "$rc"
+}
+
+GATE_NOSTART_N=0
+gate_steps_nostart() {
+  # gate_steps_nostart <milestone> <where> <sha> <reason>: the one bundle-level line a gate run
+  # that never started leaves (R5). No step rows: no step ran, and a zero-step run and a run
+  # whose steps are all absent are different facts.
+  # The id carries the writing process and an attempt counter as well as the moment: a bundle-level
+  # row is written once per attempt and never re-derived, so it needs to be unique, not stable, and
+  # two attempts that fail to start inside one second must not silently become one row.
+  local tmp rc=0
+  GATE_NOSTART_N=$(( GATE_NOSTART_N + 1 ))
+  tmp="$(mktemp "${TMPDIR:-/tmp}/gate-nostart.XXXXXX")" || return 1
+  python3 - "$1" "$2" "$3" "$4" "$(date -Is)" "$$.$GATE_NOSTART_N" > "$tmp" <<'PY' || rc=$?
+import json, sys
+n, where, sha, reason, at, nonce = sys.argv[1:7]
+print(json.dumps({"schema": 1, "kind": "gate-nostart", "source": "sealed",
+                  "id": "nostart:%s:%s:%s:%s" % (n, where or "-", at, nonce),
+                  "milestone": n, "where": where or None, "bundle": None, "seal": None,
+                  "sha": sha or None, "reason": reason, "at": at}))
+PY
+  (( rc )) || ledger_append "$GATE_STEPS_LEDGER" "$tmp" > /dev/null || rc=$?
+  rm -f "$tmp"
+  return "$rc"
+}
+
 # ---- one gate run
 GATE_RC=0; GATE_BUNDLE=""; GATE_FAILED_STEP=""; GATE_COUNTS=""; GATE_TREE=""; GATE_DEF=""; GATE_ADMISSION=0
 # The content hash of the gate the last run ran, and that hash's own coverage (one path per line).
@@ -1130,7 +1381,12 @@ GATE_CONTENT=""; GATE_CONTENT_RESOLVED=""; GATE_CONTENT_UNRESOLVED=""
 # GATE_NOSTART: why the last gate run wrote no bundle (empty when it wrote one). Every such
 # path also logs that reason to chain.log.
 GATE_NOSTART=""
-gate_nostart() { GATE_NOSTART="$1"; log "milestone $2: gate could not start: $1; no gate step ran"; }
+# Where and what the run that could not start was for, so its bundle-level record can name them.
+GATE_WHERE=""; GATE_SHA=""
+gate_nostart() {
+  GATE_NOSTART="$1"; log "milestone $2: gate could not start: $1; no gate step ran"
+  gate_steps_nostart "$2" "$GATE_WHERE" "$GATE_SHA" "$1" || true
+}
 # Set by a caller for its next gate_run: GATE_SELECT holds step names (space separated; empty
 # runs every step, and setup always runs), the rest are recorded "not run: not selected".
 # GATE_KEEP_GOING=1 runs the later steps after a failure (mutate's patched run needs to
@@ -1147,6 +1403,7 @@ gate_run() {
   # Sets GATE_BUNDLE, GATE_FAILED_STEP,
   # GATE_COUNTS, GATE_TREE, GATE_DEF and GATE_ADMISSION (a step enter not admitted).
   local where="$1" n="$2" dir="$3" sha="$4" sb="${5:-}" route=host target="$3" produced_by
+  GATE_WHERE="$where"; GATE_SHA="$sha"
   case "$where" in sandbox|sandbox-integration|sandbox-mutate) route=sandbox; target="$sb" ;; esac
   case "$where" in
     sandbox) produced_by=gate ;;
@@ -1183,6 +1440,10 @@ gate_run() {
 
   local started seed_kept="" seed_read=0 dirty=no env="-" probed=0 total deadline rem k rc t0 report="" halt=0 pf
   local s_status=() s_exit=() s_ms=() s_log=() s_envst=() s_env=() s_sig=()
+  # Why the run stopped, so a censored step can say whether the deadline or an ordinary failure
+  # took it. Set where the condition is known: no later reader can tell a step the deadline killed
+  # from one that never started from a duration alone (R6).
+  local deadline_halt=0 unstarted
   started="$(date -Is)"
   gate_dirty "$dir" "$b" "$sha" || log "  could not read the dirt of $dir; the bundle counts as dirty"
   [[ -z "$GATE_ENV" ]] || env="unavailable"
@@ -1192,7 +1453,8 @@ gate_run() {
     # pair whose only difference is an unknown must answer at the no-data layer.
     s_log[k]=""; s_exit[k]=""; s_ms[k]=""; s_envst[k]=unknown; s_env[k]=""; s_sig[k]=""
     if (( GATE_RC )) && [[ "$GATE_KEEP_GOING" != 1 || "$halt" == 1 ]]; then
-      s_status[k]="not run"; continue
+      if (( deadline_halt )); then s_status[k]="not run: deadline spent"; else s_status[k]="not run: censored"; fi
+      continue
     fi
     if [[ -n "$GATE_SELECT" && "${ST_NAME[k]}" != setup && " $GATE_SELECT " != *" ${ST_NAME[k]} "* ]]; then
       s_status[k]="not run: not selected"; continue
@@ -1233,9 +1495,9 @@ gate_run() {
         s_envst[k]=unavailable
       fi
     fi
-    rem=$(( deadline - SECONDS )); rc=0; t0="${EPOCHREALTIME//[.,]/}"
+    rem=$(( deadline - SECONDS )); rc=0; t0="${EPOCHREALTIME//[.,]/}"; unstarted=0
     if (( rem <= 0 )); then
-      rc=124; echo "not started: GATE_TIMEOUT $GATE_TIMEOUT was spent" > "$b/${s_log[k]}"
+      rc=124; unstarted=1; echo "not started: GATE_TIMEOUT $GATE_TIMEOUT was spent" > "$b/${s_log[k]}"
     elif [[ "$route" == host ]]; then
       gate_invoke host "$dir" "$(host_step_script "${ST_CMD[k]}")" "$b/${s_log[k]}" "$rem" || rc=$?
     else
@@ -1245,12 +1507,18 @@ gate_run() {
     fi
     s_ms[k]=$(( (${EPOCHREALTIME//[.,]/} - t0) / 1000 )); s_exit[k]="$rc"
     if (( rc == 0 )); then s_status[k]=pass; continue; fi
-    s_status[k]=fail
+    # The deadline's two facts, set here where the difference is still known (R6): a step the
+    # deadline killed mid-run failed, a step that never started because the deadline was already
+    # gone did not run. Afterwards nothing tells them apart -- both end at rc 124, and the second
+    # one's duration is the same near-zero a fast failure has.
+    if (( unstarted )); then s_status[k]="not run: deadline spent"
+    elif (( rc == 124 )); then s_status[k]="fail: deadline spent"
+    else s_status[k]=fail; fi
     # A short, single-line signature of the failure, so a moving upstream can be named from the
     # record rather than inferred by re-reading the log (R3).
     s_sig[k]="$(gate_record signature "$b/${s_log[k]}" 2> /dev/null || true)"
     if [[ "$route" == sandbox ]] && (( rc == 3 && ADMISSION_REFUSED )); then s_status[k]="not admitted"; GATE_ADMISSION=1; halt=1; fi
-    (( rc != 124 )) || halt=1
+    (( rc != 124 )) || { halt=1; deadline_halt=1; }
     if (( ! GATE_RC )); then GATE_RC="$rc"; GATE_FAILED_STEP="${ST_NAME[k]}"; fi
   done
   if [[ "$where" == sandbox ]]; then
@@ -1298,6 +1566,9 @@ gate_run() {
   echo "$line" >> "$LOGS/milestone-$n.gate.log"
   log "$line"
   log "seal $seal $rel"
+  # One durable row per step, after the seal so each row carries it (R4). Written here, not
+  # derived later: a bundle can be deleted, and the ledger is what survives it.
+  gate_steps_project "$b" "$seal" || true
   release_ports
   rm -rf "$GATE_TMP" 2> /dev/null || true
   GATE_TMP=""
@@ -1365,7 +1636,7 @@ VERB=""; INTEGRATE_ID=""; SANDBOX=""; DEPLOY=0; NOTE=""; CONTINUE=""; INSIDE="";
 MILESTONES=(); RES=(); TAGS=(); AGENT_OPTS=()
 while (($#)); do
   case "$1" in
-    status|resume|config|prompt|audit) VERB="$1"; shift ;;
+    status|resume|config|prompt|audit|backfill) VERB="$1"; shift ;;
     init) die "init takes no other arguments: run-milestones.sh init" ;;
     integrate) VERB=integrate; shift; INTEGRATE_ID="${1-}"; if (($#)); then shift; fi ;;   # the next argument is the id
     accept) VERB=accept; shift
@@ -1752,8 +2023,8 @@ do_resume() {
 SANDBOX_ID_RE='^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$'   # agent-sandbox's own id rule
 # Host metadata written beside a gate, never code: integrate's clean-tree checks ignore these paths
 # (a trailing "/" is a directory). Defined once; the delivery guard reads the same list.
-METADATA_ALLOWLIST=(.milestones/STATUS.md .milestones/events.jsonl .milestones/grades.jsonl
-  .milestones/acceptance/ .milestones/approvals/ .milestones/mutations/)
+METADATA_ALLOWLIST=(.milestones/STATUS.md .milestones/events.jsonl .milestones/gate-steps.jsonl
+  .milestones/grades.jsonl .milestones/acceptance/ .milestones/approvals/ .milestones/mutations/)
 METADATA_EXCLUDES=()
 for _p in "${METADATA_ALLOWLIST[@]}"; do METADATA_EXCLUDES+=(":(top,exclude)${_p%/}"); done
 unset _p
@@ -2077,7 +2348,11 @@ host_gate() {
   INTEGRATE_TREE="$(mktemp -d "${TMPDIR:-/tmp}/integrate-$PROJECT-$n.XXXXXX")"
   GATE_NOSTART=""
   git worktree add -q --detach "$INTEGRATE_TREE/tree" "$sha" > /dev/null \
-    || { GATE_NOSTART="could not add a worktree of ${sha:0:12}"; log "  $GATE_NOSTART"; return 1; }
+    || { GATE_NOSTART="could not add a worktree of ${sha:0:12}"; log "  $GATE_NOSTART"
+         # The other path on which a gate run never starts: the bundle-level record is R5's, whether
+         # the run died before gate_run or inside it.
+         gate_steps_nostart "$n" "$where" "$sha" "$GATE_NOSTART" || true
+         return 1; }
   seed_worktree "$INTEGRATE_TREE/tree"
   log "  host gate in $INTEGRATE_TREE/tree (timeout $GATE_TIMEOUT)"
   gate_run "$where" "$n" "$INTEGRATE_TREE/tree" "$sha" || rc=$?
@@ -2484,7 +2759,10 @@ do_integrate() {
   local sha12="${DV_SHA:0:12}" lane final p cn paths=(.milestones/STATUS.md)
   lane="$(resolve_lane "$n")"
   status_upsert "$n" "$lane" "$id" "$sha12" "pass $sha12 tree=${GATE_TREE:0:12} def=${GATE_DEF:0:12} $GATE_COUNTS $(date +%Y-%m-%d)"
-  for p in .milestones/events.jsonl ".milestones/acceptance/$n.json"; do
+  # gate-steps.jsonl is named here as well as allowlisted: this commit names its paths explicitly,
+  # so a file left out of the list is never committed, and the gate's own step rows -- written by
+  # the integrate that is committing -- would not survive the run that produced them.
+  for p in .milestones/events.jsonl "$GATE_STEPS_LEDGER" ".milestones/acceptance/$n.json"; do
     [[ -f "$REPO/$p" ]] && ! git check-ignore -q -- "$p" && paths+=("$p")
   done
   git add -- "${paths[@]}" || { kept "refused: could not stage ${paths[*]}"; exit 2; }
@@ -2870,7 +3148,9 @@ sys.exit(1)' "$appendix_section" \
 import json, sys
 steps = json.load(open(sys.argv[1]))["steps"]
 real = ("integration", "replay")
-fails = [s for s in steps if s["status"] == "fail"]
+# The whole fail family, not the bare word: a step the deadline killed mid-run is recorded
+# "fail: deadline spent" and is the same failure to this verdict as any other.
+fails = [s for s in steps if s["status"] == "fail" or s["status"].startswith("fail:")]
 real_fail = [s for s in fails if s["kind"] in real]
 real_unrun = [s for s in steps if s["kind"] in real and s["status"].startswith("not run") and s["status"] != "not run: not selected"]
 if real_fail:
@@ -3821,6 +4101,42 @@ verify_delivery() {
   DELIVERED="$head"
   emit_event push "$n" "$(json_obj sha="$head" branch="$branch" remote="$remote" tree="$DV_TREE" gate_hash="$DV_DEF" \
     approved_gate_hash="$DV_APPROVED" seal="$DV_SEAL" bundle="$DV_REL" where="$DV_WHERE" produced_by="$DV_PRODUCED" evidence_sha="$DV_SHA")"
+}
+
+do_backfill() {
+  # backfill: the gate-step rows of every bundle already under logs/milestones/evidence/, for the
+  # runs that sealed before this ledger existed. Re-runnable by design: a row whose id the ledger
+  # already holds is skipped, so running it twice moves no derived count.
+  # One line per bundle on stdout:
+  #   backfill <bundle> steps=<n> appended=<n> present=<n> seal=<12|none> env=<log-derived|probe>
+  local ev="$LOGS/evidence" b rel seal tmp total=0 appended=0 wrote n_steps n_new n_have envsrc seal12
+  [[ -d "$ev" ]] || { echo "no $ev; nothing to backfill"; return 0; }
+  tmp="$(mktemp "${TMPDIR:-/tmp}/gate-steps-backfill.XXXXXX")" || die "backfill: could not create a temporary file"
+  for b in "$ev"/*/; do
+    b="${b%/}"
+    [[ -f "$b/evidence.json" ]] || continue
+    rel="${b#"$REPO"/}"
+    seal="$(seal_of "$rel")"
+    if ! gate_step_rows "$b/evidence.json" "$rel" "$seal" backfill > "$tmp" 2> /dev/null; then
+      echo "backfill $rel SKIPPED: evidence.json is unreadable" >&2
+      continue
+    fi
+    n_steps="$(grep -c . "$tmp" || true)"
+    wrote=0
+    ledger_append "$GATE_STEPS_LEDGER" "$tmp" > "$tmp.n" || true
+    n_new="$(cat "$tmp.n" 2> /dev/null || true)"; [[ "$n_new" =~ ^[0-9]+$ ]] || n_new=0
+    rm -f "$tmp.n"
+    wrote="$n_new"; n_have=$(( n_steps - n_new ))
+    envsrc="$(python3 -c '
+import json, sys
+srcs = sorted({(json.loads(l).get("environment") or {}).get("source") or "-" for l in open(sys.argv[1]) if l.strip()})
+print(",".join(srcs) or "-")' "$tmp" 2> /dev/null || echo "-")"
+    seal12="${seal:0:12}"; seal12="${seal12:-none}"
+    echo "backfill $rel steps=$n_steps appended=$wrote present=$n_have seal=$seal12 env=$envsrc"
+    total=$(( total + n_steps )); appended=$(( appended + wrote ))
+  done
+  rm -f "$tmp"
+  echo "backfill: $total step rows over $(ls -d "$ev"/*/ 2> /dev/null | wc -l | tr -d ' ') bundles; $appended appended, $(( total - appended )) already in $GATE_STEPS_LEDGER"
 }
 
 do_audit() {

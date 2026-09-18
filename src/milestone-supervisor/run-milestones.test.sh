@@ -663,7 +663,7 @@ sb_do() {  # id "shell in the checkout" message: one commit on agent-sandbox/<id
   # never ride on a sandbox commit: the host writes them as it works and commits them at integrate.
   (cd "$IR" && bash -c "$2") \
     && g add -A -- . ':(exclude).milestones/acceptance' ':(exclude).milestones/mutations' \
-         ':(exclude).milestones/events.jsonl' ':(exclude).milestones/grades.jsonl' \
+         ':(exclude).milestones/events.jsonl' ':(exclude).milestones/gate-steps.jsonl' ':(exclude).milestones/grades.jsonl' \
     && g commit -q -m "$3"
   g switch -q main
 }
@@ -706,7 +706,7 @@ assert_grep "irepo-0000000a" <(g log -1 --format=%B "$MERGE") "the merge message
 assert_grep "milestone 7" <(g log -1 --format=%B "$MERGE") "the merge message names the milestone"
 assert_grep "^gate pass exit=0 milestone=7 sha=$M12 $EVLINE dirty=no where=host-integrate setup=none steps=integration:0/0 replay:0/0 static:1/1 skipped:sandbox-only:0 env=\"-\" evidence=logs/milestones/evidence/7-host-integrate-[0-9T.]+ at=" "$ICHAIN" "host evidence line for the merge"
 assert_grep "^gate pass exit=0 milestone=7 sha=$M12 $EVLINE dirty=no where=host-integrate " "$IR/logs/milestones/milestone-7.gate.log" "evidence in the gate log"
-assert_eq "$(g show --name-only --format= HEAD | tr '\n' ' ')" ".milestones/STATUS.md .milestones/acceptance/7.json .milestones/events.jsonl " "the last commit touches only STATUS.md, the acceptance record and the events ledger"
+assert_eq "$(g show --name-only --format= HEAD | tr '\n' ' ')" ".milestones/STATUS.md .milestones/acceptance/7.json .milestones/events.jsonl .milestones/gate-steps.jsonl " "the last commit touches only STATUS.md, the acceptance record and the two ledgers"
 g show HEAD:.milestones/STATUS.md > "$T/st" 2>/dev/null || : > "$T/st"
 assert_grep '^\| Milestone \| Lane \| Sandbox \| Merged \| Gate \| Unmet criteria \| Open blockers \| Next action \|$' "$T/st" "STATUS.md created with its header"
 assert_grep "^\| 7 \| main \| irepo-0000000a \| $M12 \| pass $M12 $EVLINE integration:0/0 replay:0/0 static:1/1 skipped:sandbox-only:0 [0-9]{4}-[0-9]{2}-[0-9]{2} \| - \| - \| - \|$" "$T/st" "row for milestone 7"
@@ -1271,7 +1271,7 @@ assert_eq "$(remote_head)" "$RPRE" "nothing pushed"
 assert_grep "^gate FAIL exit=3 milestone=7 .* steps=integration:0/1 replay:0/1 static:1/1 skipped:sandbox-only:0 " "$ICHAIN" "FAIL with the step's own exit and the counts"
 assert_grep 'milestone 7: host gate FAILED at b' "$ICHAIN" "the failing step is named"
 REL="$(bundle_of "$ICHAIN")"; B="$IR/$REL"; EJ="$B/evidence.json"
-assert_eq "$(jq -r '[.steps[] | "\(.status):\(.exit)"] | join(",")' "$EJ" 2>/dev/null)" "pass:0,fail:3,not run:null" "statuses: pass, fail 3, not run"
+assert_eq "$(jq -r '[.steps[] | "\(.status):\(.exit)"] | join(",")' "$EJ" 2>/dev/null)" "pass:0,fail:3,not run: censored:null" "statuses: pass, fail 3, not run: censored"
 assert_eq "$(jq -r '[.verdict, .exit, .failed_step] | map(tostring) | join(" ")' "$EJ" 2>/dev/null)" "fail 3 b" "verdict fail, exit 3, failed step b"
 [[ -e "$T/c-ran" ]] && fail "the third step ran" || pass "the third step did not run"
 assert_grep '^b-out$' "$B/steps/2-b.log" "the failed step's log survives the worktree's removal"
@@ -2180,7 +2180,7 @@ sb_do irepo-0000000a "echo 'app v2' > app.txt" "milestone 7 work"; sb_report ire
 run_int irepo-0000000a
 assert_eq "$IRC" 0 "integrate pushes ($(tail -n 3 "$T/int.out" | tr '\n' ' '))"
 assert_not_grep 'tracked changes|tree changed' "$T/int.out" "the append did not trip the clean-tree checks"
-assert_eq "$(g show --name-only --format= HEAD | tr '\n' ' ')" ".milestones/STATUS.md .milestones/acceptance/7.json .milestones/events.jsonl " "the STATUS commit holds only STATUS.md, the acceptance record and the events ledger"
+assert_eq "$(g show --name-only --format= HEAD | tr '\n' ' ')" ".milestones/STATUS.md .milestones/acceptance/7.json .milestones/events.jsonl .milestones/gate-steps.jsonl " "the STATUS commit holds only STATUS.md, the acceptance record and the two ledgers"
 g show HEAD:.milestones/events.jsonl > "$T/evc" 2>/dev/null || : > "$T/evc"
 assert_grep '"stage": "gate-probe"' "$T/evc" "the line the step appended is committed"
 assert_grep '"type": "integrate".*"result": "pass"' "$T/evc" "with the integrate pass event"
@@ -2850,3 +2850,223 @@ assert_eq "$(jq -r '.steps[0].environment_status' "$EJ" 2>/dev/null)" "truncated
   || fail "recorded $(jq -r '.steps[0].environment | length' "$EJ" 2>/dev/null) facts"
 grep -rq 'ghp_ZzZz' "$B" && fail "the exported credential reached the bundle" \
   || pass "the exported credential is in no file of the bundle"
+
+# ================================================================ U4 the gate-step ledger
+# .milestones/gate-steps.jsonl: one durable row per gate step, written on the host at the seal,
+# plus one bundle-level row for a run that could not start. Every assertion below reads the
+# status string, never a duration: R6 exists because a duration cannot tell a step the deadline
+# killed from one that never started.
+GSL="$IR/.milestones/gate-steps.jsonl"
+gsq() { jq -s -r "$1" "$GSL" 2> /dev/null; }      # jq over the ledger slurped into one array
+u4_work() {  # the milestone 7 work every scenario below gates
+  sb_do irepo-0000000a "echo 'app v2' > app.txt" "milestone 7 work"; sb_report irepo-0000000a 7
+}
+
+scenario "gate steps (R4): one row per step, the failure recorded once and its successors censored"
+mk_irepo; istatus irepo-0000000a:7
+iconfig 'GATE=""' 'GATE_STEPS=("static|a|true" "replay|b|exit 3" "integration|c|true")'
+u4_work
+run_int irepo-0000000a
+assert_eq "$IRC" 1 "the gate fails, so integrate exits 1 ($(tail -n 2 "$T/int.out" | tr '\n' ' '))"
+REL="$(bundle_of "$ICHAIN")"
+[[ -f "$GSL" ]] && pass ".milestones/gate-steps.jsonl was written" || fail "no $GSL"
+assert_eq "$(gsq '[.[] | select(.bundle == "'"$REL"'") | "\(.step):\(.status)"] | join(" ")')" \
+  "a:pass b:fail c:not run: censored" "pass, fail, and the successor censored"
+assert_eq "$(gsq '[.[] | select(.bundle == "'"$REL"'" and .status == "fail")] | length')" 1 "the failure is one row, not two"
+assert_eq "$(gsq '[.[] | select(.bundle == "'"$REL"'") | "\(.step_kind):\(.exit):\(.source):\(.written_by):\(.kind)"] | join(" ")')" \
+  "static:0:sealed:driver:gate-step replay:3:sealed:driver:gate-step integration:null:sealed:driver:gate-step" \
+  "each row carries kind, exit, source, channel and row kind"
+assert_eq "$(gsq '[.[] | select(.bundle == "'"$REL"'") | .seq] | join(",")')" "1,2,3" "the batch took consecutive seqs from one"
+assert_eq "$(gsq '[.[] | select(.bundle == "'"$REL"'") | .id] | join(" ")')" \
+  "$REL#1#sealed $REL#2#sealed $REL#3#sealed" "the identity is bundle, step index and source"
+assert_eq "$(gsq '[.[] | select(.bundle == "'"$REL"'") | .seal] | unique | join(" ")')" "$(seal_in "$ICHAIN" "$REL")" "every row carries the run's seal"
+assert_eq "$(gsq '[.[] | select(.bundle == "'"$REL"'") | "\(.milestone):\(.where):\(.produced_by)"] | unique | join(" ")')" \
+  "7:host-integrate:integrate" "every row names the run it belonged to"
+assert_eq "$(gsq '[.[] | select(.bundle == "'"$REL"'") | (.duration_ms | type)] | join(" ")')" "number number null" "a step that ran has a duration; one that did not has none"
+assert_eq "$(gsq '[.[] | select(.bundle == "'"$REL"'") | (.written_at | type)] | unique | join(" ")')" "string" "every row says when it was written"
+# R12: the counts block the evidence bundle carries is the same predicate as before the vocabulary moved.
+EJ="$IR/$REL/evidence.json"
+assert_eq "$(jq -c '.counts' "$EJ" 2>/dev/null)" '{"integration":{"passed":0,"total":1},"replay":{"passed":0,"total":1},"static":{"passed":1,"total":1},"skipped_sandbox_only":0}' \
+  "R12: the counts block is unmoved by the censored step's new status"
+assert_grep '^gate FAIL exit=3 milestone=7 .* steps=integration:0/1 replay:0/1 static:1/1 skipped:sandbox-only:0 ' "$ICHAIN" "R12: the gate line's kind counts are unmoved"
+
+scenario "gate steps (R6): a step the deadline killed is 'fail: deadline spent' and its successor 'not run: deadline spent'"
+mk_irepo; istatus irepo-0000000a:7
+iconfig 'GATE=""' 'GATE_STEPS=("static|a|true" "integration|slow|sleep 30" "static|z|true")' 'GATE_TIMEOUT=3s'
+u4_work
+run_int irepo-0000000a
+assert_eq "$IRC" 1 "the gate fails on the deadline"
+REL="$(bundle_of "$ICHAIN")"
+assert_eq "$(gsq '[.[] | select(.bundle == "'"$REL"'") | "\(.step):\(.status)"] | join(" ")')" \
+  "a:pass slow:fail: deadline spent z:not run: deadline spent" "the killed step failed on the deadline; the next never ran on it"
+assert_eq "$(gsq '[.[] | select(.bundle == "'"$REL"'" and .step == "slow") | .exit] | join("")')" "124" "the killed step's exit is the deadline's"
+assert_eq "$(gsq '[.[] | select(.bundle == "'"$REL"'" and .status == "not run: censored")] | length')" 0 "a deadline never reads as an ordinary censoring"
+assert_eq "$(jq -c '.counts' "$IR/$REL/evidence.json" 2>/dev/null)" '{"integration":{"passed":0,"total":1},"replay":{"passed":0,"total":0},"static":{"passed":1,"total":2},"skipped_sandbox_only":0}' \
+  "R12: a deadline-killed step still counts as no pass and no sandbox-only skip"
+# R12, do_accept: a step that did not pass binds no criterion, whatever its status says.
+idrv accept 7 --criterion 7.c1 --evidence "bundle:$REL#slow:some-test"
+assert_eq "$DRC" 2 "R12: accept still refuses a step that did not pass"
+assert_grep 'did not pass \(fail: deadline spent\)' "$T/drv.out" "the refusal names the new status, not a bare fail"
+
+scenario "gate steps (R6): a step that never started because the deadline was already gone is 'not run: deadline spent'"
+mk_irepo; istatus irepo-0000000a:7
+iconfig 'GATE=""' 'GATE_STEPS=("static|a|true" "static|b|true")' 'GATE_ENV="sleep 30"' 'GATE_TIMEOUT=3s'
+u4_work
+run_int irepo-0000000a
+assert_eq "$IRC" 1 "the gate fails: the deadline went before the first step"
+REL="$(bundle_of "$ICHAIN")"
+assert_eq "$(gsq '[.[] | select(.bundle == "'"$REL"'") | "\(.step):\(.status)"] | join(" ")')" \
+  "a:not run: deadline spent b:not run: deadline spent" "neither step ran, and the record says why"
+assert_eq "$(gsq '[.[] | select(.bundle == "'"$REL"'" and (.status | startswith("fail")))] | length')" 0 "a step that never started is never recorded as a failure"
+assert_grep 'not started: GATE_TIMEOUT 3s was spent' "$IR/$REL/steps/1-a.log" "the step's own log says the deadline was spent"
+
+scenario "gate steps (R5): a gate that could not start leaves one bundle row naming the reason and no step rows"
+mk_irepo; istatus irepo-0000000a:7
+iconfig 'GATE=""' 'GATE_STEPS=("static|a|true")' 'GATE_PORT_RANGE=1-2'
+u4_work
+run_int irepo-0000000a
+assert_eq "$IRC" 1 "integrate exits 1 when the gate cannot start"
+assert_eq "$(gsq '[.[] | select(.kind == "gate-nostart")] | length')" 1 "exactly one bundle-level row"
+assert_eq "$(gsq '[.[] | select(.kind == "gate-step")] | length')" 0 "and no step rows, because no step ran"
+assert_eq "$(gsq '[.[] | select(.kind == "gate-nostart") | "\(.milestone):\(.where):\(.bundle)"] | join("")')" "7:host-integrate:null" "the row names the milestone and where the run would have been"
+assert_grep 'GATE_PORT_RANGE' <(gsq '.[0].reason') "the row names the reason the run could not start"
+assert_eq "$(gsq '[.[] | select(.kind == "gate-nostart") | .written_by] | join("")')" "driver" "the bundle row names its channel too"
+
+scenario "gate steps (P0): an integrate whose own gate wrote step rows is not refused for a tracked change outside the metadata allowlist"
+mk_irepo; istatus irepo-0000000a:7
+iconfig 'GATE=""' 'GATE_STEPS=("static|a|true" "replay|b|true")'
+u4_work
+run_int irepo-0000000a
+assert_eq "$IRC" 0 "integrate exits 0 with its own gate's step rows in the tree ($(tail -n 3 "$T/int.out" | tr '\n' ' '))"
+assert_not_grep 'tracked changes outside the metadata allowlist' "$T/int.out" "the pre-merge clean-tree check ignores gate-steps.jsonl"
+assert_not_grep 'HEAD or the tracked tree changed while the' "$T/int.out" "the post-gate check ignores it too, although the gate just wrote it"
+assert_not_grep 'delivery guard' "$T/int.out" "the delivery guard's metadata comparison accepts it"
+U4REL="$(bundle_of "$ICHAIN")"
+
+scenario "gate steps (P0): after a passing integrate the step rows of that gate are in the pushed commit"
+git --git-dir="$BARE" show "main:.milestones/gate-steps.jsonl" > "$T/gsl.pushed" 2> /dev/null || : > "$T/gsl.pushed"
+[[ -s "$T/gsl.pushed" ]] && pass "the pushed commit carries .milestones/gate-steps.jsonl" || fail "the pushed commit has no .milestones/gate-steps.jsonl"
+assert_eq "$(jq -s -r '[.[] | select(.bundle == "'"$U4REL"'") | "\(.step):\(.status)"] | join(" ")' "$T/gsl.pushed" 2>/dev/null)" \
+  "a:pass b:pass" "both rows of the gate that delivered are in the pushed commit"
+assert_eq "$(jq -s -r '[.[] | select(.bundle == "'"$U4REL"'") | .seal] | unique | join("")' "$T/gsl.pushed" 2>/dev/null)" "$(seal_in "$ICHAIN" "$U4REL")" "the pushed rows carry the gate's seal"
+
+scenario "gate steps: the backfill gives each bundle on disk the step count its counts block implies"
+mk_irepo; istatus irepo-0000000a:7
+iconfig 'GATE=""' 'GATE_STEPS=("static|a|true" "replay|b|true" "integration|c|exit 4")'
+u4_work
+run_int irepo-0000000a
+assert_eq "$IRC" 1 "the first gate fails, leaving one bundle"
+echo "fix" >> "$IR/app.txt"; g commit -q -am "fix forward on the integration branch"
+iconfig 'GATE=""' 'GATE_STEPS=("static|a|true" "replay|b|true")' "GATE_ENV_PROBE=\"echo pnpm=12.4.1\""
+run_int irepo-0000000a
+assert_eq "$IRC" 0 "the second gate passes, leaving a second bundle ($(tail -n 3 "$T/int.out" | tr '\n' ' '))"
+rm -f "$GSL"
+idrv backfill
+assert_eq "$DRC" 0 "backfill exits 0 ($(tail -n 2 "$T/drv.out" | tr '\n' ' '))"
+cat > "$T/bfcheck.py" <<'PY'
+import json, os, sys
+repo, ledger = sys.argv[1:3]
+rows = [json.loads(l) for l in open(ledger) if l.strip()]
+bad = []
+ev = os.path.join(repo, "logs/milestones/evidence")
+for name in sorted(os.listdir(ev)):
+    b = os.path.join(ev, name)
+    ej = os.path.join(b, "evidence.json")
+    if not os.path.isfile(ej):
+        continue
+    rel = os.path.relpath(b, repo)
+    d = json.load(open(ej))
+    mine = [r for r in rows if r.get("bundle") == rel]
+    if len(mine) != len(d["steps"]):
+        bad.append("%s: %d rows for %d steps" % (rel, len(mine), len(d["steps"])))
+        continue
+    c = d["counts"]
+    for k in ("integration", "replay", "static"):
+        got = [r for r in mine if r["step_kind"] == k]
+        if len(got) != c[k]["total"] or sum(r["status"] == "pass" for r in got) != c[k]["passed"]:
+            bad.append("%s: %s %d/%d rows vs %s" % (rel, k, sum(r["status"] == "pass" for r in got), len(got), c[k]))
+    if sum(r["status"] == "not run: sandbox-only" for r in mine) != c["skipped_sandbox_only"]:
+        bad.append("%s: sandbox-only skips disagree" % rel)
+print("OK" if not bad else "; ".join(bad))
+PY
+assert_eq "$(python3 "$T/bfcheck.py" "$IR" "$GSL")" "OK" "every bundle's rows match its counts block, kind by kind"
+assert_eq "$(gsq '[.[] | select(.source != "backfill")] | length')" 0 "every row the backfill wrote says so"
+assert_eq "$(gsq '[.[] | .id | endswith("#backfill")] | all')" "true" "and its identity says so too"
+assert_eq "$(gsq '[.[] | select(.seq == null)] | length')" 0 "a backfilled row still takes a seq from the ledger"
+assert_eq "$(gsq '[.[] | select(.environment.source == "log-derived")] | length > 0')" "true" "a bundle sealed before the probe existed gets a log-derived digest"
+assert_eq "$(gsq '[.[] | select(.environment.source == "probe")] | length > 0')" "true" "a bundle that probed keeps its probe digest, not a log-derived one"
+assert_eq "$(gsq '[.[] | select(.environment.source == "probe") | .environment.facts.pnpm] | unique | join("")')" "12.4.1" "the probe's own facts ride on the row"
+
+scenario "gate steps: running the backfill twice changes nothing"
+cp "$GSL" "$T/gsl.once"
+BEFORE="$(python3 "$T/bfcheck.py" "$IR" "$GSL")"
+idrv backfill
+assert_eq "$DRC" 0 "the second backfill exits 0"
+cmp -s "$T/gsl.once" "$GSL" && pass "the second backfill appended no line" || { diff "$T/gsl.once" "$GSL" | head -n 5 >&2; fail "the second backfill changed the ledger"; }
+assert_eq "$(python3 "$T/bfcheck.py" "$IR" "$GSL")" "$BEFORE" "every derived count is unchanged"
+assert_grep 'already in \.milestones/gate-steps\.jsonl' "$T/drv.out" "the run says how many rows were already there"
+
+scenario "gate steps: a file already holding a duplicated row reports the same counts as one without it"
+N_BEFORE="$(gsq 'length')"
+D_BEFORE="$(gsq '[.[] | .id] | unique | length')"
+head -n 1 "$GSL" >> "$GSL"
+assert_eq "$(gsq 'length')" "$(( N_BEFORE + 1 ))" "the seeded file really holds one line more"
+assert_eq "$(gsq '[.[] | .id] | unique | length')" "$D_BEFORE" "de-duplicating on the identity key gives the same denominator"
+idrv backfill
+assert_eq "$DRC" 0 "a backfill over a file holding a duplicate exits 0"
+assert_eq "$(gsq '[.[] | .id] | unique | length')" "$D_BEFORE" "and adds nothing, because every id is already there"
+
+scenario "gate steps: a bundle whose step log fails its sha256 is not backfilled as if it had passed the check"
+mk_irepo; istatus irepo-0000000a:7
+iconfig 'GATE=""' 'GATE_STEPS=("static|a|echo node v22.3.0" "replay|b|echo pnpm 12.4.1")'
+u4_work
+run_int irepo-0000000a
+REL="$(bundle_of "$ICHAIN")"
+rm -f "$GSL"
+echo 'tampered: pnpm 99.9.9' >> "$IR/$REL/steps/1-a.log"
+idrv backfill
+assert_eq "$DRC" 0 "backfill exits 0 over a tampered bundle"
+assert_eq "$(gsq '[.[] | select(.bundle == "'"$REL"'" and .step == "a") | .log_verified] | join("")')" "false" "the tampered step's row says its log did not verify"
+assert_eq "$(gsq '[.[] | select(.bundle == "'"$REL"'" and .step == "a") | .environment.status] | join("")')" "unavailable" "no environment is read out of a log that failed its check"
+assert_eq "$(gsq '[.[] | select(.bundle == "'"$REL"'" and .step == "a") | (.environment.facts | has("pnpm"))] | join("")')" "false" "and the tampered line's fact is not recorded"
+assert_eq "$(gsq '[.[] | select(.bundle == "'"$REL"'" and .step == "a") | (.environment.facts | length)] | join("")')" "0" "nor any other fact from that log"
+assert_eq "$(gsq '[.[] | select(.bundle == "'"$REL"'" and .step == "b") | .log_verified] | join("")')" "true" "a step whose log is intact still verifies"
+assert_eq "$(gsq '[.[] | select(.bundle == "'"$REL"'" and .step == "b") | .environment.facts.pnpm] | join("")')" "12.4.1" "and its own log-derived fact is recorded"
+
+scenario "gate steps: two gates sealing at once both write their rows whole, with no interleaved line"
+reset
+config_with 'GATE=""' 'GATE_STEPS=("static|a|true" "static|b|true" "static|c|true" "static|d|true" "static|e|true")'
+PGSL="$PROJ/.milestones/gate-steps.jsonl"; rm -f "$PGSL"
+(cd "$PROJ" && FAKE_ENTER_EXEC=1 "$DRIVER" --inside 6 --sandbox proj-1a2b3c4d --unit u1 --gate) > "$T/cc1.out" 2>&1 &
+CC1=$!
+(cd "$PROJ" && FAKE_ENTER_EXEC=1 "$DRIVER" --inside 6 --sandbox proj-deadbeef --unit u2 --gate) > "$T/cc2.out" 2>&1 &
+CC2=$!
+wait "$CC1" || true; wait "$CC2" || true
+[[ -f "$PGSL" ]] && pass "both concurrent gates wrote to one ledger" || { cat "$T/cc1.out" "$T/cc2.out" >&2; fail "no $PGSL"; }
+python3 - "$PGSL" > "$T/cc.check" <<'PY'
+import json, sys
+lines = [l for l in open(sys.argv[1]) if l.strip()]
+rows = []
+for i, l in enumerate(lines, 1):
+    try:
+        rows.append(json.loads(l))
+    except ValueError:
+        print("line %d is not whole JSON: %r" % (i, l[:80])); raise SystemExit
+bundles, order = {}, []
+for i, r in enumerate(rows):
+    b = r.get("bundle")
+    if b not in bundles:
+        bundles[b] = []
+        order.append(b)
+    bundles[b].append(i)
+bad = []
+for b, idx in bundles.items():
+    if idx != list(range(idx[0], idx[0] + len(idx))):
+        bad.append("%s is interleaved at %s" % (b, idx))
+seqs = [r.get("seq") for r in rows]
+if seqs != list(range(1, len(rows) + 1)):
+    bad.append("seqs %s" % seqs)
+print("OK %d rows %d bundles" % (len(rows), len(bundles)) if not bad else "; ".join(bad))
+PY
+assert_eq "$(cat "$T/cc.check")" "OK 10 rows 2 bundles" "ten whole rows, two contiguous blocks, seqs 1..10 with none repeated"
+rm -f "$PGSL"
