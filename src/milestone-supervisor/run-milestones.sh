@@ -2006,6 +2006,30 @@ do_status() {
       printf '  milestone %-3s %s\n    %s integrate %s\n' "${w%%:*}" "${w#*:}" "$SELF" "${w#*:}"
     done
   fi
+  gate_in_flight_warning
+}
+
+gate_in_flight_warning() {
+  # An evidence bundle with no seal in chain.log is a gate still running. Say so, because a gate
+  # ends by checking that HEAD and the tracked tree are what it gated: a commit or an edit made
+  # while it runs refuses the delivery and spends the whole run. Three of milestone 13's five
+  # integrate attempts died that way, twice on a commit and once on an uncommitted edit to
+  # .milestones/config, each after the gate itself had passed.
+  # evidence.json lands only at the end of a run, so a gate in progress is a bundle directory with
+  # no seal yet. Recency separates that from one a crash abandoned: the directory is touched as
+  # each step writes its log, so a stale bundle stops being a live warning.
+  local d rel running=() now cutoff
+  now="$(date +%s)"; cutoff=$((now - 3600))
+  for d in "$LOGS"/evidence/*/; do
+    [[ -d "$d" ]] || continue
+    rel="${d#"$REPO"/}"; rel="${rel%/}"
+    (( $(find "$d" -maxdepth 2 -newermt "@$cutoff" -print -quit 2> /dev/null | wc -l) )) || continue
+    bundle_sealed "$rel" || running+=("$rel")
+  done
+  ((${#running[@]})) || return 0
+  echo
+  echo "gate in flight (${#running[@]}) -- leave the working tree alone until it reports:"
+  for rel in "${running[@]}"; do echo "  $rel"; done
 }
 
 resume_command() {
