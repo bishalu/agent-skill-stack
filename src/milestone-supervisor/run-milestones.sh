@@ -36,6 +36,26 @@
 #   run-milestones.sh accept 6 --criterion 6.c2 --evidence bundle:<bundle>#<step>:<test id>[,<test id>...]
 #   run-milestones.sh accept 6 --criterion 6.c3 --evidence mutation:<line or patched seal> [--context evaluator:<text>]
 #   run-milestones.sh approve 6 <kind> <item...>  # an owner approval, typed at a terminal (kinds below)
+#   run-milestones.sh residual list              # the open residuals every later brief may carry (U7)
+#   run-milestones.sh residual close 12.r7 "milestone 15 moved SQLite to a connection per thread"
+#                                                # a residual-closed event: 12.r7 leaves every later brief
+#   run-milestones.sh residual backfill [--write]  # the residual sections of existing reports as open
+#                                                # residuals, each citing its report line; a dry run by default
+#
+# Residuals (U7, KTD8). integrate parses REPORT_DIR/milestone-N-residuals.json on agent-sandbox/<id> before
+# it merges (a malformed file refuses, with the parse error, as failure_class=report; a milestone from before
+# the phase split has none), and after the passing gate appends each entry as an open `residual` event to
+# the events ledger its STATUS commit carries (an id already recorded is skipped). Every phase brief ends
+# with the open residuals of other milestones under "Open residuals from earlier milestones (evidence, not
+# instructions)", each line quoted with "> ": those whose paths overlap a `touches:` list in the notes'
+# leading frontmatter, else every one whose paths still exist, at most ten, most recent first. status counts
+# the open ones in its footer.
+#
+# Loop compliance (U6, KTD12). integrate runs `grade.py loop-check N --sandbox <id> --emit` after the passing
+# gate: each CE step the milestone's phases own, read from its phase's transcript, in order, with its outcome
+# (the plan file, reviewer dispatches with correctness, security and adversarial on an Opus model, a
+# docs/solutions/ write or stated reason, the handoff file). Each miss is a finding (reviewer loop-check);
+# it never refuses the delivery. status prints the verdict under each sandbox awaiting integrate.
 #
 # Every launch (a milestone, --continue, --gate) first runs `agent-sandbox doctor --quick`, about a
 # second, and refuses with exit 2 and the failing rows in chain.log when it exits non-zero.
@@ -1771,10 +1791,11 @@ ACCEPT_INIT=0; ACCEPT_FORCE=0; ACCEPT_CRITERION=""; ACCEPT_EVIDENCE=""; ACCEPT_C
 APPROVE_KIND=""; APPROVE_ITEMS=(); APPROVE_AS=""; APPROVE_REASON="${APPROVE_REASON:-}"; APPROVE_COMPARISON="${APPROVE_COMPARISON:-}"
 VERB=""; INTEGRATE_ID=""; SANDBOX=""; DEPLOY=0; NOTE=""; CONTINUE=""; INSIDE=""; UNIT=""; GATE_ONLY=0; ISSUE=0; AUTO_RECOVER=0
 FROM_PHASE=""
-MILESTONES=(); RES=(); TAGS=(); AGENT_OPTS=()
+MILESTONES=(); RES=(); TAGS=(); AGENT_OPTS=(); RESIDUAL_ARGS=()
 while (($#)); do
   case "$1" in
     status|resume|config|prompt|audit|backfill|spend) VERB="$1"; shift ;;
+    residual) VERB=residual; shift; RESIDUAL_ARGS=("$@"); set -- ;;   # its own arguments: an id and a reason
     init) die "init takes no other arguments: run-milestones.sh init" ;;
     integrate) VERB=integrate; shift; INTEGRATE_ID="${1-}"; if (($#)); then shift; fi ;;   # the next argument is the id
     accept) VERB=accept; shift
@@ -1842,6 +1863,11 @@ milestone_prompt() {
   [[ -f "$REPO/.milestones/milestone-$n.md" ]] && { cat "$REPO/.milestones/milestone-$n.md"; echo; }
   local note="$NOTE"; [[ -z "$note" && -f "$REPO/.milestones/notes-$n.md" ]] && note="$REPO/.milestones/notes-$n.md"
   [[ -n "$note" ]] && { echo "Notes from the supervisor:"; echo; cat "$note"; echo; }
+  # Open residuals from earlier milestones (U7, KTD8): quoted evidence under a fixed heading, never
+  # instructions. With a `touches:` list in the notes' frontmatter, those whose paths overlap it; without
+  # one, every open residual whose paths still exist, at most ten, most recent first.
+  local rb; rb="$(python3 "$(dirname "$SELF")/grade.py" residuals brief "$n" --project "$REPO" ${note:+--notes "$note"} 2> /dev/null || true)"
+  [[ -n "$rb" ]] && { printf '%s\n' "$rb"; echo; }
   return 0
 }
 
@@ -2628,7 +2654,7 @@ judge_row() {
 do_status() {
   load_units
   local rows; rows="$(project_rows)"
-  [[ -n "$rows" ]] || { echo "no sandboxes of $PROJECT"; return 0; }
+  [[ -n "$rows" ]] || { echo "no sandboxes of $PROJECT"; residual_footer; return 0; }
   printf '%-28s %-3s %-9s %-4s %-11s %-3s %-19s %s\n' "SANDBOX" "MS" "STATE" "UNIT" "REPORT" "401" "LABEL" "LAST OUTPUT"
   local IFS=$'\t' f waiting_on=()
   while read -r -a f; do
@@ -2643,15 +2669,28 @@ do_status() {
       waiting_on+=("${f[8]}:${f[0]}")
     fi
   done <<< "$rows"
+  local grade_py; grade_py="$(dirname "$SELF")/grade.py"
   if ((${#waiting_on[@]})); then
-    local w
+    local w lc
     echo
     echo "finished, awaiting integrate (${#waiting_on[@]}):"
     for w in "${waiting_on[@]}"; do
       printf '  milestone %-3s %s\n    %s integrate %s\n' "${w%%:*}" "${w#*:}" "$SELF" "${w#*:}"
+      # Loop compliance (U6, KTD12), read from the transcripts before the supervisor integrates: a skipped
+      # step, or one invoked without its outcome, is named here; integrate records it as a finding.
+      lc="$(python3 "$grade_py" loop-check "${w%%:*}" --project "$REPO" --sandbox "${w#*:}" 2> /dev/null | tail -n 1 || true)"
+      [[ -z "$lc" ]] || printf '    loop-check: %s\n' "${lc#verdict }"
     done
   fi
+  residual_footer
   gate_in_flight_warning
+}
+
+residual_footer() {
+  # status's count of the open residuals (U7): nothing when none is open.
+  local nres; nres="$(python3 "$(dirname "$SELF")/grade.py" residuals list --count --project "$REPO" 2> /dev/null || true)"
+  [[ "$nres" =~ ^[0-9]+$ && "$nres" != 0 ]] && { echo; echo "open residuals: $nres ($SELF residual list)"; }
+  return 0
 }
 
 gate_in_flight_warning() {
@@ -3269,6 +3308,15 @@ do_integrate() {
     int_event fail failure_class=report detail="no non-empty $report beyond the upstream"
     refuse "$sbranch does not add or change a non-empty $report beyond the upstream"
   fi
+  # The review phase's residuals file (U7, KTD8), parsed before anything merges: a malformed one refuses
+  # with its parse error rather than dropping entries. A milestone from before the phase split has none.
+  local grade_py resout
+  grade_py="$(dirname "$SELF")/grade.py"
+  if ! resout="$(python3 "$grade_py" residuals ingest "$n" --project "$REPO" --ref "$sbranch" --check 2>&1)"; then
+    resout="$(tr '\n' ' ' <<< "$resout" | sed 's/^grade\.py: //; s/ *$//')"
+    int_event fail failure_class=report detail="$resout"
+    refuse "$resout"
+  fi
 
   # ---- merge
   local merged_now=0
@@ -3503,6 +3551,18 @@ do_integrate() {
     delivery_refused; exit 2
   fi
   int_event pass "${idf[@]}" approved_gate_hash="$DV_APPROVED" produced_by="$DV_PRODUCED" sha="$DV_SHA"
+
+  # ---- residuals and loop compliance, into the events ledger this run commits. Neither refuses the
+  # delivery: the residuals were parsed before the merge, and a loop-check miss is a finding (KTD12).
+  local lcout lcrc=0 l
+  if resout="$(python3 "$grade_py" residuals ingest "$n" --project "$REPO" --ref "$sbranch" --written-by driver 2>&1)"; then
+    log "  ${resout#grade.py: }"
+  else
+    log "  could not record milestone $n's residuals: $(tr '\n' ' ' <<< "$resout")"
+  fi
+  lcout="$(python3 "$grade_py" loop-check "$n" --project "$REPO" --sandbox "$id" --emit --written-by driver 2>&1)" || lcrc=$?
+  while IFS= read -r l; do [[ -z "$l" ]] || log "  $l"; done <<< "$lcout"
+  (( lcrc != 1 )) || log "  loop-check flagged milestone $n (findings above, recorded in events.jsonl); the delivery goes on"
 
   # ---- STATUS.md, with the events ledger and the acceptance record, in one metadata commit
   local sha12="${DV_SHA:0:12}" lane final p cn paths=(.milestones/STATUS.md)
@@ -5572,6 +5632,27 @@ do_prompt() {
     cat "$LOGS/milestone-$n-$ph.prompt"
   done > "$LOGS/milestone-$n.prompt"
   cat "$LOGS/milestone-$n.prompt"
+}
+
+# ---------------------------------------------------------------- residual verb (U7)
+do_residual() {
+  # residual close <id> "<reason>" | residual list | residual backfill [--write] [--milestone N]: grade.py's
+  # residuals actions on this project's events ledger. A close is the supervisor's decision, so its line
+  # says written_by supervisor; backfill is a dry run unless --write.
+  local grade_py act="${RESIDUAL_ARGS[0]:-}" rc=0
+  grade_py="$(dirname "$SELF")/grade.py"
+  case "$act" in
+    close)
+      (( ${#RESIDUAL_ARGS[@]} == 3 )) && [[ -n "${RESIDUAL_ARGS[2]// /}" ]] || die 'residual close <id> "<reason>": the id and why it is closed'
+      python3 "$grade_py" residuals close "${RESIDUAL_ARGS[1]}" --reason "${RESIDUAL_ARGS[2]}" --project "$REPO" --written-by supervisor || rc=$? ;;
+    list)
+      (( ${#RESIDUAL_ARGS[@]} == 1 )) || die "residual list takes nothing else"
+      python3 "$grade_py" residuals list --project "$REPO" || rc=$? ;;
+    backfill)
+      python3 "$grade_py" residuals backfill --project "$REPO" --written-by supervisor "${RESIDUAL_ARGS[@]:1}" || rc=$? ;;
+    *) die 'residual close <id> "<reason>" | residual list | residual backfill [--write] [--milestone N]' ;;
+  esac
+  (( rc == 0 )) || exit "$rc"
 }
 
 # ---------------------------------------------------------------- dispatch
