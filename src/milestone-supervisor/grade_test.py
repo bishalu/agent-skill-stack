@@ -1534,6 +1534,29 @@ def test_a_phase_line_matches_no_launch_turn_or_continue_pattern_on_either_side(
     assert ch.sandboxes["8"] == ["demo-cccc3333"]
 
 
+def test_a_from_phase_relaunch_is_counted_once_by_budget_state_and_the_chain():
+    """KTD7: `--from-phase` writes a continue launch with its phase after the closing ===. Neither
+    side's launch pattern is end-anchored, so it is one attempt and one finishing turn, as a
+    --continue is; a new launch kind would go uncounted and a wall-hours budget never exhaust."""
+    relaunch = ("=== launch continue 8 in demo-cccc3333 as milestone-demo-8-20260914T050000: "
+                "2026-09-14T05:00:00-05:00 === phase=implement\n"
+                "=== continue in demo-cccc3333 (unit milestone-demo-8-20260914T050000): "
+                "2026-09-14T05:00:02-05:00 === phase=implement\n"
+                + phase("implement", S_IMPL, "claude-sonnet-5", "started", "2026-09-14T05:00:03-05:00")
+                + phase("implement", S_IMPL, "claude-sonnet-5", "done", "2026-09-14T05:30:00-05:00"))
+    text = CHAIN_M8.replace("milestone 8 PUSHED", relaunch + "milestone 8 PUSHED")
+    launch_re, cont_re = _budget_state_patterns("8")
+    lines = text.splitlines()
+    assert sum(1 for l in lines if launch_re.match(l)) == 2          # the first launch and the relaunch
+    assert sum(1 for l in lines if cont_re.match(l)) == 1            # one finishing turn
+    m = launch_re.match(lines[lines.index(relaunch.splitlines()[0])])
+    assert m and m.group(1) == "2026-09-14T05:00:00-05:00"          # its time is read, for wall hours
+    assert grade.RE_LAUNCH.match(relaunch.splitlines()[0]).group(1) == "continue"
+    ch = grade.Chain(text)
+    assert ch.turn_units["8"] == {"milestone-demo-8-20260914T050000"}
+    assert ch.phases["demo-cccc3333"][S_IMPL]["result"] == "done"
+
+
 def test_the_cost_split_panel_shows_each_phase_cost_beside_first_pass_and_rework():
     row = {"change_id": "milestone:8",
            "attempts": {"first_pass": 1, "rework": 0, "total": 1},

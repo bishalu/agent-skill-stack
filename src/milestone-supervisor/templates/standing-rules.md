@@ -1,11 +1,4 @@
-Run this milestone through the Compound Engineering loop, hands-off. There is nobody to ask: make every decision yourself and record it in the report. Resolve each skill name against the available-skills list (some hosts namespace them, as compound-engineering:ce-plan).
-
-1. ce-plan with the milestone section below as the request. Take the Durable contract: write the plan file, grounded in docs/solutions/ and the milestones pack. Commit the plan before running ce-doc-review on it, and commit that review's corrections as their own commit: the supervisor counts them from that commit, and a plan whose review is folded into the commit that adds it cannot be counted.
-2. ce-work mode:return-to-caller <plan path>. Implementation and local verification, unit-scoped commits.
-3. ce-simplify-code on the branch diff.
-4. ce-code-review apply:local plan:<plan path>. Never add mode:agent: with apply:local it is a conflict that stops the review. The review is its reviewers: dispatch them as subagents, with correctness, security and adversarial on your own model and every other lens on sonnet. A review that dispatched no reviewer did not run. Apply and commit the findings; list residuals in the report.
-5. ce-compound mode:non-interactive for every non-obvious lesson this milestone produced, so the next milestone's plan reads it.
-6. ce-commit for what remains. The report is the last commit. Then ce-handoff create, and copy the handoff file into docs/handoffs/milestone-N.md and commit it: the container's /tmp does not survive the run.
+Run this milestone through the Compound Engineering loop, hands-off. The loop runs as three processes, plan, implement and review, each on its own model and each starting from the handoff the one before it committed; the section headed "Your phase" at the end of this brief says which one you are and the steps you own. There is nobody to ask: make every decision yourself and record it. Resolve each skill name against the available-skills list (some hosts namespace them, as compound-engineering:<skill>).
 
 ## The report
 
@@ -31,4 +24,4 @@ Extend earlier milestones' modules; do not rewrite them. Keep the full suite and
 
 ## Headless turns end early
 
-You run as one headless turn, and a turn can end while the orchestrating agent waits on a subagent it dispatched, leaving half-applied edits uncommitted. Implement inline: do each implementation unit yourself rather than dispatching subagents for it (review and simplification dispatch theirs, as step 4 says), commit each unit as soon as its tests pass, and never leave the tree dirty at a point where you might stop. A follow-up turn can resume the conversation, but every early end costs a re-brief and a gate run.
+Each phase runs as one headless turn, and a turn can end while the orchestrating agent waits on a subagent it dispatched, leaving half-applied edits uncommitted. Implement inline: do each implementation unit yourself rather than dispatching subagents for it (review and simplification dispatch theirs), commit each unit as soon as its tests pass, and never leave the tree dirty at a point where you might stop. A follow-up turn can resume the conversation, but every early end costs a re-brief and a gate run.

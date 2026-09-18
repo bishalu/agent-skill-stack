@@ -53,13 +53,32 @@ case "$1" in
   enter)  rc="${FAKE_ENTER_RC:-0}"
           # agent-sandbox --json reports the image and the resources it was asked for; the driver
           # records both as the run's environment envelope.
-          ent=("$@"); f_mem=null; f_cpus=null
+          ent=("$@"); f_mem=null; f_cpus=null; after=0; is_claude=0; c_prompt=""; c_sid=""; c_resume=""; c_model=""
           for ((i = 0; i < ${#ent[@]}; i++)); do
+            if (( after )); then
+              case "${ent[i]}" in
+                claude) (( i == after )) && is_claude=1 ;;
+                -p) c_prompt="${ent[i + 1]}" ;;
+                --session-id) c_sid="${ent[i + 1]}" ;;
+                --resume) c_resume="${ent[i + 1]}" ;;
+                --model) c_model="${ent[i + 1]}" ;;
+              esac
+              continue
+            fi
             case "${ent[i]}" in
               --memory) f_mem="\"${ent[i + 1]}\"" ;;
               --cpus)   f_cpus="\"${ent[i + 1]}\"" ;;
+              --) after=$((i + 1)) ;;
             esac
           done
+          # A claude turn is a phase when its prompt names one ("the plan phase of milestone 6").
+          c_phase=""; c_n=""
+          if (( is_claude )) && [[ "$c_prompt" =~ (plan|implement|review)\ phase\ of\ milestone\ ([0-9]+) ]]; then
+            c_phase="${BASH_REMATCH[1]}"; c_n="${BASH_REMATCH[2]}"
+          fi
+          (( is_claude )) && printf 'phase=%s sandbox=%s session-id=%s resume=%s model=%s\n' "${c_phase:--}" "$2" "${c_sid:--}" "${c_resume:--}" "${c_model:--}" >> "$FAKE_DIR/claude.calls"
+          # FAKE_REFUSE_PHASE="review": admission refuses that phase's enter.
+          [[ -n "$c_phase" && " ${FAKE_REFUSE_PHASE:-} " == *" $c_phase "* ]] && rc=3
           # FAKE_ENTER_NOADMIT=1: exit 3 is the command's own exit, with an ordinary result JSON.
           if [[ "$rc" == 3 && -z "${FAKE_ENTER_NOADMIT:-}" ]]; then
             echo "[agent-sandbox] effective budget 16 GiB (config), request 12g (flag)" >&2
@@ -78,6 +97,10 @@ JSON
             exit 3
           fi
           id="$2"; ws="${FAKE_WS_ROOT:-/nonexistent}/$id"; runs="$FAKE_DIR/runs/$id"; mkdir -p "$runs"
+          # A phase's agent commits what its brief asks, unless a FAKE_* variable says otherwise.
+          if [[ -n "$c_phase" && "$rc" == 0 ]]; then
+            rc=0; "$FAKE_DIR/bin/fake-phase" "$ws" "$c_phase" "$c_n" >> "$runs/stdout.log" 2>> "$runs/stderr.log" || rc=$?
+          fi
           # FAKE_ENTER_EXEC=1: a bash -lc command really runs, in the fake worktree, with
           # its stdout going only to the run's stdout.log (what --json does for real).
           if [[ -n "${FAKE_ENTER_EXEC:-}" ]]; then
@@ -93,6 +116,48 @@ JSON
           echo ' "logs": {"dir": "'"$runs"'", "stdout": "'"$runs"'/stdout.log", "stderr": "'"$runs"'/stderr.log"}}'
           exit "$rc" ;;
 esac
+EOF
+# fake-phase <ws> <phase> <n>: what a phase's agent commits in its worktree. FAKE_SKIP_HANDOFF,
+# FAKE_PLAN_NO_REVIEW, FAKE_COMMIT_AFTER, FAKE_DIRTY, FAKE_401 and FAKE_KILL each name the phases
+# (space separated) that skip their handoff, write a plan handoff naming neither doc_review_commit nor
+# no_corrections, commit after their handoff, leave the tree dirty, end on a 401, or die mid-phase.
+cat > "$FAKE_DIR/bin/fake-phase" <<'EOF'
+#!/usr/bin/env bash
+ws="$1" ph="$2" n="$3" rd="${FAKE_REPORT_DIR:-docs/reports}"
+git -C "$ws" rev-parse -q --verify HEAD > /dev/null 2>&1 || exit 0
+cd "$ws" || exit 0
+has() { [[ " ${!1:-} " == *" $ph "* ]]; }
+gc() { git -c user.name=agent -c user.email=a@a "$@" > /dev/null 2>&1; }
+stamp="$(date +%s%N)"
+has FAKE_401 && { echo 'API Error: 401 {"type":"error","error":{"type":"authentication_error"}}'; exit 1; }
+has FAKE_KILL && { echo "working on the $ph phase"; exit 137; }
+mkdir -p "$rd"
+case "$ph" in
+  plan)
+    mkdir -p docs/plans; echo "# plan for milestone $n ($stamp)" > "docs/plans/milestone-$n-plan.md"
+    gc add docs/plans; gc commit -m "plan"
+    echo "a correction ($stamp)" >> "docs/plans/milestone-$n-plan.md"; gc commit -am "doc review corrections"
+    if has FAKE_PLAN_NO_REVIEW; then review=''
+    else review=", \"doc_review_commit\": \"$(git rev-parse HEAD)\""; fi
+    body="{\"schema\": 1, \"milestone\": $n, \"phase\": \"plan\", \"plan_path\": \"docs/plans/milestone-$n-plan.md\"$review}" ;;
+  implement)
+    echo "work $stamp" >> "impl-$n.txt"; gc add "impl-$n.txt"; gc commit -m "U1"
+    body="{\"schema\": 1, \"milestone\": $n, \"phase\": \"implement\", \"at\": \"$stamp\", \"units_done\": [\"U1\"], \"simplify\": \"nothing to simplify\"}" ;;
+  review)
+    mkdir -p "$rd/milestone-$n-review"
+    printf '# Milestone %s report\n\n%s\n' "$n" "$stamp" > "$rd/milestone-$n.md"
+    echo "{\"schema\": 1, \"milestone\": $n, \"residuals\": []}" > "$rd/milestone-$n-residuals.json"
+    echo "{\"schema\": 1, \"milestone\": $n, \"criteria\": []}" > "$rd/milestone-$n-acceptance.json"
+    for l in correctness security adversarial; do echo "{\"lens\": \"$l\", \"model\": \"claude-opus-5\", \"findings\": []}" > "$rd/milestone-$n-review/$l.json"; done
+    gc add "$rd"; gc commit -m "review, report and residuals ($stamp)"
+    body="{\"schema\": 1, \"milestone\": $n, \"phase\": \"review\", \"at\": \"$stamp\", \"learnings\": [], \"no_learnings_reason\": \"a test milestone\"}" ;;
+esac
+has FAKE_SKIP_HANDOFF && exit 0
+printf '%s\n' "$body" > "$rd/milestone-$n-$ph-handoff.json"
+gc add "$rd/milestone-$n-$ph-handoff.json"; gc commit -m "$ph handoff ($stamp)"
+has FAKE_COMMIT_AFTER && { echo "late $stamp" >> "late-$ph.txt"; gc add "late-$ph.txt"; gc commit -m "after the handoff"; }
+has FAKE_DIRTY && echo "uncommitted $stamp" >> "dirty-$ph.txt"
+exit 0
 EOF
 # uv: the driver consults `uv run grade.py compare` at a gate attempt after a failed gate and before
 # a budget extension. By default it fails, which is the "the verb is not there" path every older
@@ -157,7 +222,7 @@ fail() { echo "FAIL: $*" >&2; [[ -n "${KEEP_GOING:-}" ]] || exit 1; FAILS=$((FAI
 assert_grep() { grep -Eq -- "$1" "$2" && pass "$3" || { echo "--- $2:" >&2; cat "$2" >&2 || true; fail "$3 (no match for '$1')"; }; }
 assert_not_grep() { grep -Eq -- "$1" "$2" && { echo "--- $2:" >&2; cat "$2" >&2 || true; fail "$3 (unexpected match for '$1')"; } || pass "$3"; }
 assert_eq() { [[ "$1" == "$2" ]] && pass "$3" || fail "$3 (got '$1', want '$2')"; }
-reset() { rm -rf "$FAKE_DIR"/systemd-run.* "$FAKE_DIR/agent-sandbox.calls" "$FAKE_DIR/docker.calls" "$FAKE_DIR/units" "$FAKE_DIR/runs" "$CHAIN" "$PROJ/logs/milestones"/*.log "$PROJ/.milestones/STATUS.md" "$PROJ/.milestones/config.local" "$PROJ/.milestones/events.jsonl" "$PROJ/.milestones/acceptance"; mk_pspec; }
+reset() { rm -rf "$FAKE_DIR"/systemd-run.* "$FAKE_DIR/agent-sandbox.calls" "$FAKE_DIR/claude.calls" "$FAKE_DIR/docker.calls" "$FAKE_DIR/units" "$FAKE_DIR/runs" "$CHAIN" "$PROJ/logs/milestones"/*.log "$PROJ/.milestones/STATUS.md" "$PROJ/.milestones/config.local" "$PROJ/.milestones/events.jsonl" "$PROJ/.milestones/acceptance"; mk_pspec; }
 argv_line() { tr '\n' ' ' < "$FAKE_DIR/systemd-run.argv" > "$FAKE_DIR/argv.line"; echo "$FAKE_DIR/argv.line"; }
 run_driver() { (cd "$PROJ" && "$DRIVER" "$@"); }
 
@@ -167,7 +232,7 @@ reset
 run_driver 6 > "$T/out1" 2>&1 || fail "launch exited $? : $(cat "$T/out1")"
 A="$(argv_line)"
 assert_grep '^--user --collect --unit=milestone-proj-6-[0-9]{8}T[0-9]{6} ' "$A" "unit name carries project, milestone and stamp"
-assert_grep '--property=RuntimeMaxSec=9300 ' "$A" "RuntimeMaxSec = 7200 + 1800 + 300"
+assert_grep '--property=RuntimeMaxSec=23700 ' "$A" "RuntimeMaxSec = three phases of 7200 + 1800 + 300"
 assert_grep "--property=StandardOutput=append:$PROJ/logs/milestones/unit-milestone-proj-6-" "$A" "stdout appended under logs/milestones/"
 assert_grep "--property=StandardError=append:$PROJ/logs/milestones/unit-milestone-proj-6-" "$A" "stderr appended to the same file"
 assert_grep '--memory 12g --cpus 4 ' "$A" "per-milestone MEMORY_6 wins over MEMORY; CPUS falls back"
@@ -204,7 +269,7 @@ reset
 run_driver 5 > /dev/null 2>&1
 A="$(argv_line)"
 assert_grep '--memory 8g --cpus 4 ' "$A" "milestone 5 falls back to MEMORY and CPUS"
-assert_grep '--property=RuntimeMaxSec=9300 ' "$A" "milestone 5 gets the same ceiling"
+assert_grep '--property=RuntimeMaxSec=23700 ' "$A" "milestone 5 gets the same ceiling"
 cp "$PROJ/.milestones/config" "$T/config.bak"
 grep -v -E '^(MEMORY|CPUS)' "$T/config.bak" > "$PROJ/.milestones/config"
 reset
@@ -355,15 +420,16 @@ assert_grep '^run .* --new --memory 12g --cpus 4 --tag unit=milestone-proj-6-T -
 assert_grep '^sandbox: proj-deadbeef$' "$CHAIN" "the new id read from the result JSON"
 assert_grep '^enter proj-deadbeef --timeout 2h --memory 12g --cpus 4 --tag unit=milestone-proj-6-T --tag milestone=6 --json -- claude ' "$FAKE_DIR/agent-sandbox.calls" "milestone turn tagged with resources"
 assert_grep '^enter proj-deadbeef --timeout 1[78][0-9]{2}s --memory 12g --cpus 4 --tag unit=milestone-proj-6-T --tag milestone=6 --json -- bash -lc .*true' "$FAKE_DIR/agent-sandbox.calls" "gate tagged as a second call, bounded by GATE_TIMEOUT's 1800 seconds"
-assert_eq "$(grep -c '^enter ' "$FAKE_DIR/agent-sandbox.calls")" 2 "exactly two enter calls"
+assert_eq "$(grep -c '^enter ' "$FAKE_DIR/agent-sandbox.calls")" 4 "exactly four enter calls: three phases, then the gate"
 assert_grep 'milestone 6: gate passed' "$CHAIN" "gate result in chain.log"
-assert_grep 'Milestone 6 of docs/spec/11-milestones.md' "$PROJ/logs/milestones/milestone-6.prompt" "prompt assembled"
-assert_grep '^six\.$' "$PROJ/logs/milestones/milestone-6.prompt" "prompt holds the milestone section"
+assert_grep 'Milestone 6 of docs/spec/11-milestones.md' "$PROJ/logs/milestones/milestone-6-plan.prompt" "prompt assembled"
+assert_grep '^six\.$' "$PROJ/logs/milestones/milestone-6-plan.prompt" "prompt holds the milestone section"
 
 reset
-(cd "$PROJ" && FAKE_ENTER_RC=1 "$DRIVER" --inside 6 --sandbox proj-1a2b3c4d --unit u) > /dev/null 2>&1 && fail "failed gate must exit non-zero" || pass "failed gate exits non-zero"
+(cd "$PROJ" && FAKE_ENTER_RC=1 "$DRIVER" --inside 6 --sandbox proj-1a2b3c4d --unit u) > /dev/null 2>&1 && fail "a failed turn must exit non-zero" || pass "a failed turn exits non-zero"
 assert_grep 'milestone 6: claude exited 1' "$CHAIN" "claude's exit recorded"
-assert_grep 'milestone 6: gate FAILED' "$CHAIN" "gate failure recorded"
+assert_grep '^phase plan milestone=6 .* result=incomplete ' "$CHAIN" "the failed turn leaves its phase incomplete (no handoff)"
+assert_not_grep '^gate (pass|FAIL) ' "$CHAIN" "  and no gate runs after an incomplete phase"
 
 reset
 echo "milestone-proj-6-A.service loaded active running /path/run-milestones.sh --inside 6" > "$FAKE_DIR/units"
@@ -516,7 +582,7 @@ for ph in PLAN IMPLEMENT REVIEW; do
     && pass "MODEL_${ph}_ID $id is a key in grade.PRICES" || fail "MODEL_${ph}_ID '$id' is not a key in grade.PRICES"
 done
 run_driver 14 > "$T/outp14" 2>&1 || fail "a launch under the ceiling exited $?: $(cat "$T/outp14")"
-assert_grep '--model opus ' "$(argv_line)" "today's single turn still runs on MODEL, not a phase key"
+assert_grep '--model opus ' "$(argv_line)" "the launcher passes the base MODEL; each phase resolves its own key inside the unit"
 reset; config_with 'MODEL=claude-opus-4-8'
 run_driver 14 > "$T/outp14b" 2>&1 || fail "a full id under the ceiling exited $?: $(cat "$T/outp14b")"
 assert_grep '--model claude-opus-4-8 ' "$(argv_line)" "a full Opus id under the ceiling launches as given"
@@ -557,7 +623,7 @@ A="$(argv_line)"
 assert_grep '--tag milestone=13 --tag lane=main' "$A" "no LANE_13: lane=main"
 reset; config_with 'GATE="echo gate"'
 (cd "$PROJ" && "$DRIVER" --inside 6 --sandbox proj-1a2b3c4d --unit u) > /dev/null 2>&1 || fail "inside without tags failed"
-assert_eq "$(grep -c -- '--tag milestone=6 --tag lane=main' "$FAKE_DIR/agent-sandbox.calls")" 2 "an untagged body tags both enters with lane=main"
+assert_eq "$(grep -c -- '--tag milestone=6 --tag lane=main' "$FAKE_DIR/agent-sandbox.calls")" 4 "an untagged body tags every enter, three phases and the gate, with lane=main"
 
 # ================================================================ 17. creation logs per launch
 scenario "two creations each read their own sandbox id"
@@ -630,9 +696,10 @@ assert_grep 'milestone 6: gate FAILED \(exit 3' "$CHAIN" "the chain says the gat
 assert_not_grep 'admission refused|not admitted' "$CHAIN" "no admission refusal is claimed"
 reset
 set +e; (cd "$PROJ" && FAKE_ENTER_RC=3 FAKE_ENTER_NOADMIT=1 "$DRIVER" --inside 6 --sandbox proj-1a2b3c4d --unit u) > "$T/out21b" 2>&1; rc=$?; set -e
-assert_eq "$rc" 1 "a turn and a gate exiting 3: the unit fails at the gate"
+assert_eq "$rc" 1 "a turn exiting 3: the unit fails at its phase"
 assert_grep 'milestone 6: claude exited 3' "$CHAIN" "the turn's exit 3 is claude's exit"
-assert_eq "$(grep -c '^enter ' "$FAKE_DIR/agent-sandbox.calls")" 2 "the gate still ran after the turn"
+assert_grep '^phase plan milestone=6 .* result=incomplete ' "$CHAIN" "  the phase is incomplete, not not-admitted"
+assert_eq "$(grep -c '^enter ' "$FAKE_DIR/agent-sandbox.calls")" 1 "  and nothing ran after it: no later phase, no gate"
 assert_not_grep 'admission refused|not admitted' "$CHAIN" "no admission refusal is claimed"
 
 # ================================================================ 22. three-digit milestones
@@ -2419,7 +2486,7 @@ run_init() {  # init <args> from <dir>; output in $T/init.out, exit code in INRC
   local dir="$1"; shift
   set +e; (cd "$dir" && "$DRIVER" init "$@") > "$T/init.out" 2>&1; INRC=$?; set -e
 }
-INIT_TARGETS=(.milestones/config .milestones/standing-rules.md .milestones/STATUS.md .compound-engineering/config.yaml compound-packs/milestones/README.md .gitignore)
+INIT_TARGETS=(.milestones/config .milestones/standing-rules.md .milestones/STATUS.md .milestones/phases/plan.md .milestones/phases/implement.md .milestones/phases/review.md .compound-engineering/config.yaml compound-packs/milestones/README.md .gitignore)
 
 scenario "init in an empty git repo writes every target, and config 1 reads the template"
 mk_newrepo
@@ -2442,13 +2509,14 @@ HDR="$(sed -n 's/^#   \(| Milestone | Lane .*|\)$/\1/p' "$DRIVER")"
 [[ -n "$HDR" ]] && grep -Fqx -- "$HDR" "$NR_/.milestones/STATUS.md" && pass "STATUS.md header matches the driver's" || fail "STATUS.md header differs from the driver's ('$HDR')"
 assert_grep 'Test expectation changes' "$NR_/.milestones/standing-rules.md" "standing rules carry the test-integrity rule"
 assert_grep 'gate pass' "$NR_/.milestones/standing-rules.md" "standing rules carry the evidence-line rule"
-assert_grep 'ce-work mode:return-to-caller' "$NR_/.milestones/standing-rules.md" "standing rules carry the CE sequence with headless tokens"
+assert_grep 'ce-work mode:return-to-caller' "$NR_/.milestones/phases/implement.md" "the implement phase carries its CE steps with headless tokens"
+assert_not_grep '(^|[^a-z-])ce-(plan|doc-review|work|simplify-code|code-review|compound|commit|handoff)([^a-z-]|$)' "$NR_/.milestones/standing-rules.md" "the general standing rules name no CE step: each phase's section owns its own"
 assert_grep 'nobody to ask' "$NR_/.milestones/standing-rules.md" "standing rules say there is nobody to ask"
 assert_grep 'Owner actions needed' "$NR_/.milestones/standing-rules.md" "standing rules carry the report contract"
 assert_grep '[Ii]nline' "$NR_/.milestones/standing-rules.md" "standing rules carry the inline-work rule"
-assert_grep 'ce-code-review apply:local plan:' "$NR_/.milestones/standing-rules.md" "standing rules name the valid review invocation"
-if grep -Eq 'ce-code-review mode:agent|mode:agent apply:local' "$NR_/.milestones/standing-rules.md"; then fail "standing rules pair mode:agent with apply:local"; else pass "standing rules never pair mode:agent with apply:local"; fi
-assert_grep 'correctness, security and adversarial on your own model' "$NR_/.milestones/standing-rules.md" "standing rules put the three strong lenses on the agent's model"
+assert_grep 'ce-code-review apply:local plan:' "$NR_/.milestones/phases/review.md" "the review phase names the valid review invocation"
+if grep -Eq 'ce-code-review mode:agent|mode:agent apply:local' "$NR_/.milestones/phases/review.md"; then fail "the review phase pairs mode:agent with apply:local"; else pass "the review phase never pairs mode:agent with apply:local"; fi
+assert_grep 'correctness, security and adversarial on your own model' "$NR_/.milestones/phases/review.md" "the review phase puts the three strong lenses on the agent's model"
 assert_grep 'Implement inline: do each implementation unit' "$NR_/.milestones/standing-rules.md" "the inline rule names implementation only"
 set +e; (cd "$NR_" && "$DRIVER" config 1) > "$T/init.cfg" 2>&1; rc=$?; set -e
 assert_eq "$rc" 0 "config 1 exits 0 after init"
@@ -2504,11 +2572,17 @@ assert_grep '^Milestone 1 of docs/milestones\.md\.' "$T/init.prompt" "pointer to
 assert_grep '^## Milestone 1$' "$T/init.prompt" "the spec section, verbatim"
 assert_grep 'Build the first thing' "$T/init.prompt" "the section's body"
 assert_not_grep 'second\.' "$T/init.prompt" "only milestone 1's section"
-assert_grep 'ce-work mode:return-to-caller' "$T/init.prompt" "the standing rules"
+assert_grep 'nobody to ask' "$T/init.prompt" "the standing rules"
+assert_grep 'ce-work mode:return-to-caller' "$T/init.prompt" "the implement phase's steps"
 assert_grep 'docs/reports/milestone-1\.md' "$T/init.prompt" "REPORT_DIR and milestone-N substituted"
-assert_not_grep 'milestone-N' "$T/init.prompt" "no unsubstituted milestone-N"
-assert_grep '^When the exit criteria are met, or you have measured why one is not, stop\.$' "$T/init.prompt" "the stop rule last"
-assert_eq "$(tail -n 1 "$T/init.prompt")" "When the exit criteria are met, or you have measured why one is not, stop." "stop rule is the last line"
+assert_not_grep 'milestone-N|MILESTONE_NUMBER|IMPLEMENT_HANDOFF_PATH|PLAN_PATH' "$T/init.prompt" "no unsubstituted placeholder"
+assert_eq "$(grep -c '^===== the [a-z]* phase.s brief: ' "$T/init.prompt")" 3 "three briefs, one per phase"
+for ph in plan implement review; do
+  PF="$NR_/logs/milestones/milestone-1-$ph.prompt"
+  assert_eq "$(grep -c '^## Milestone 1$' "$PF" 2>/dev/null)" 1 "  the $ph brief carries the spec section"
+  assert_eq "$(tail -n 1 "$PF" 2>/dev/null)" "Stop when docs/reports/milestone-1-$ph-handoff.json is committed as this phase's last commit, with nothing after it: the driver reads that file, not your exit, to decide whether the next phase starts." "  the $ph brief's stop rule, its handoff, is its last line"
+done
+assert_eq "$(tail -n 1 "$T/init.prompt")" "Stop when docs/reports/milestone-1-review-handoff.json is committed as this phase's last commit, with nothing after it: the driver reads that file, not your exit, to decide whether the next phase starts." "the printed briefs end with review's stop rule"
 cmp -s "$T/init.prompt" "$NR_/logs/milestones/milestone-1.prompt" && pass "the same prompt written to logs/milestones/milestone-1.prompt" || fail "logs/milestones/milestone-1.prompt differs or is missing"
 [[ -f "$FAKE_DIR/systemd-run.count" ]] && fail "prompt launched a unit" || pass "prompt launches nothing"
 set +e; (cd "$NR_" && "$DRIVER" prompt 3) > "$T/init.p3" 2>&1; rc=$?; set -e
@@ -2530,7 +2604,7 @@ assert_eq "$(jq -r '[.criteria[].id] | join(" ")' "$F6" 2>/dev/null)" "6.c1 6.c2
 assert_grep '^  6\.c1: the first thing holds$' "$T/u11p" "the prompt carries the first id line"
 assert_grep '^  6\.c2: the second thing holds$' "$T/u11p" "the second"
 assert_grep '^  6\.c3: the third thing holds$' "$T/u11p" "the third"
-assert_eq "$(grep -c '^  6\.c[0-9]*: ' "$T/u11p")" 3 "one id line per criterion"
+assert_eq "$(grep -c '^  6\.c[0-9]*: ' "$PROJ/logs/milestones/milestone-6-plan.prompt")" 3 "one id line per criterion, in each phase's brief"
 assert_grep '[Cc]ite these ids' "$T/u11p" "and the instruction to cite them rather than restate them"
 S6="$(sha_of "$F6")"
 run_driver 6 > "$T/u11a2" 2>&1 || fail "a second launch exited $?: $(cat "$T/u11a2")"
@@ -2574,7 +2648,9 @@ assert_eq "$(jq -r '.criteria[0].evidence' "$ACC" 2>/dev/null)" "null" "nothing 
 # ================================================================ U12 post-turn gate subset
 U12_STEPS='GATE_STEPS=("replay|rec|echo rec-ran" "static|lint|echo lint-ran")'
 scenario "SANDBOX_GATE_STEPS selects the post-turn gate's steps; --gate still runs every step"
-reset; config_with '-GATE' "$U12_STEPS" 'SANDBOX_GATE_STEPS="rec"'
+# seeded.cfg, left in this worktree by the dirty-worktree scenarios, is a seeded input: named in
+# SEED_PATHS it is no more dirt to the implement phase's clean-tree check than it is to the gate.
+reset; config_with '-GATE' "$U12_STEPS" 'SANDBOX_GATE_STEPS="rec"' 'SEED_PATHS="seeded.cfg"'
 (cd "$PROJ" && FAKE_ENTER_EXEC=1 "$DRIVER" --inside 6 --sandbox proj-1a2b3c4d --unit u) > "$T/u12a" 2>&1 \
   || fail "the turn and its gate exited $?: $(cat "$T/u12a")"
 EJ="$PROJ/$(bundle_of "$CHAIN")/evidence.json"
@@ -3386,26 +3462,26 @@ assert_eq "$(remote_head)" "$(g rev-parse HEAD)" "  pushed"
 
 # ================================================================ U3 session ids, phase lines, per-phase cost
 UUID_RE='[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'
-scenario "U3: the first turn runs under a driver-assigned --session-id, bracketed by started and done phase lines"
+scenario "U3: the first phase runs under a driver-assigned --session-id, bracketed by started and done phase lines"
 reset; config_with
 (cd "$PROJ" && "$DRIVER" --inside 6 --unit milestone-proj-6-T --model opus --tag unit=milestone-proj-6-T --tag milestone=6) > "$T/u3a.out" 2>&1 || fail "inside exited $?: $(cat "$T/u3a.out")"
-assert_grep "^enter proj-deadbeef .* -- claude --dangerously-skip-permissions --output-format text --session-id $UUID_RE --model opus -p " "$FAKE_DIR/agent-sandbox.calls" "the turn passes --session-id <uuid>, output still text"
+assert_grep "^enter proj-deadbeef .* -- claude --dangerously-skip-permissions --output-format text --session-id $UUID_RE --model opus -p " "$FAKE_DIR/agent-sandbox.calls" "the plan phase passes --session-id <uuid>, output still text, the unit's --model filling an unset phase key"
 U3SID="$(grep -oE -- "--session-id $UUID_RE" "$FAKE_DIR/agent-sandbox.calls" | head -1 | cut -d' ' -f2)"
-assert_grep "^phase single milestone=6 sandbox=proj-deadbeef session=$U3SID model=claude-opus-5 result=started at=[0-9T:+-]+$" "$CHAIN" "  a started phase line names the same session and the full model id"
-assert_grep "^phase single milestone=6 sandbox=proj-deadbeef session=$U3SID model=claude-opus-5 result=done at=" "$CHAIN" "  a done phase line follows the turn"
-assert_eq "$(grep -n '^phase single .*result=started' "$CHAIN" | cut -d: -f1)" "$(( $(grep -n '^=== milestone 6 in proj-deadbeef' "$CHAIN" | cut -d: -f1) + 1 ))" "  started is written after the turn header, before the turn"
+assert_grep "^phase plan milestone=6 sandbox=proj-deadbeef session=$U3SID model=claude-opus-5 result=started at=[0-9T:+-]+$" "$CHAIN" "  a started phase line names the same session and the full model id"
+assert_grep "^phase plan milestone=6 sandbox=proj-deadbeef session=$U3SID model=claude-opus-5 result=done at=" "$CHAIN" "  a done phase line follows the turn"
+assert_eq "$(grep -n '^phase plan .*result=started' "$CHAIN" | cut -d: -f1)" "$(( $(grep -n '^=== milestone 6 in proj-deadbeef' "$CHAIN" | cut -d: -f1) + 1 ))" "  started is written after the turn header, before the turn"
 assert_grep 'milestone 6: gate passed' "$CHAIN" "  the gate still runs after the turn"
 reset; config_with
 (cd "$PROJ" && FAKE_ENTER_RC=1 "$DRIVER" --inside 6 --sandbox proj-1a2b3c4d --unit u) > /dev/null 2>&1 || true
-assert_grep "^phase single milestone=6 sandbox=proj-1a2b3c4d session=$UUID_RE model= result=incomplete at=" "$CHAIN" "a failed claude exit writes result=incomplete, with an empty model when none is set"
+assert_grep "^phase plan milestone=6 sandbox=proj-1a2b3c4d session=$UUID_RE model= result=incomplete at=" "$CHAIN" "a failed claude exit writes result=incomplete, with an empty model when none is set"
 reset; config_with
 (cd "$PROJ" && FAKE_ENTER_RC=3 "$DRIVER" --inside 6 --sandbox proj-1a2b3c4d --unit u) > /dev/null 2>&1 || true
-assert_grep "^phase single milestone=6 sandbox=proj-1a2b3c4d session=$UUID_RE model= result=not-admitted at=" "$CHAIN" "a refused admission writes result=not-admitted"
-assert_not_grep '^phase single .*result=(done|incomplete)' "$CHAIN" "  and nothing else"
+assert_grep "^phase plan milestone=6 sandbox=proj-1a2b3c4d session=$UUID_RE model= result=not-admitted at=" "$CHAIN" "a refused admission writes result=not-admitted"
+assert_not_grep '^phase [a-z]+ .*result=(done|incomplete)' "$CHAIN" "  and nothing else"
 reset; config_with
 (cd "$PROJ" && "$DRIVER" --inside 6 --sandbox proj-1a2b3c4d --unit milestone-proj-6-20260918T010000 --continue "go on") > /dev/null 2>&1 || true
-assert_grep '^enter proj-1a2b3c4d .* -c -p go on$' "$FAKE_DIR/agent-sandbox.calls" "a --continue turn still resumes with -c (U5 moves it to --resume <id>)"
-assert_not_grep '^phase ' "$CHAIN" "  and writes no phase line: its session is not the driver's to name yet"
+assert_grep '^enter proj-1a2b3c4d .* -c -p go on$' "$FAKE_DIR/agent-sandbox.calls" "a --continue turn in a sandbox with no phase session in chain.log falls back to -c (a run from before phase lines)"
+assert_not_grep '^phase ' "$CHAIN" "  and writes no phase line: there is no session of the driver's to name"
 
 scenario "U3: a phase line is not a launch line: budget_state's patterns and grade.py's match none, and spend counts no extra attempt"
 reset; config_with
@@ -3421,7 +3497,7 @@ for name in ("cont_re", "launch_re"):
 spec = importlib.util.spec_from_file_location("g", gpath); g = importlib.util.module_from_spec(spec); spec.loader.exec_module(g)
 lines = open(chain).read().splitlines()
 phases = [l for l in lines if l.startswith("phase ")]
-assert len(phases) == 2, phases
+assert len(phases) == 6, phases
 for l in phases:
     for r in (ns["launch_re"], ns["cont_re"], g.RE_LAUNCH, g.RE_TURN, g.RE_CONTINUE):
         assert not r.match(l), (r.pattern, l)
@@ -3460,3 +3536,263 @@ assert_grep '^  phase cost +review +\$0\.0500 +claude-opus-5 ' "$T/u3spend.out" 
 assert_grep '^  phase cost +total +\$0\.1750' "$T/u3spend.out" "  and the three sum to the milestone's total"
 assert_eq "$(sha256sum "$CHAIN" | cut -d' ' -f1)" "$SP0" "  spend wrote nothing to chain.log"
 assert_eq "$(test -e "$PROJ/.milestones/grades.jsonl" && echo yes || echo no)" "no" "  and wrote no grade record"
+
+# ================================================================ U4 the three-phase chain
+# The fake agent-sandbox runs fake-phase for every claude enter whose prompt names a phase: it commits
+# what that phase's brief asks, handoff last, unless a FAKE_* variable makes it skip or spoil a step.
+u4_inside() {  # <sandbox> [env assignments...]: the milestone-6 unit body in a fresh sandbox; exit code in URC
+  local sb="$1"; shift
+  rm -rf "$FAKE_WS_ROOT/$sb"; mk_gws "$sb"
+  set +e; (cd "$PROJ" && env "$@" "$DRIVER" --inside 6 --sandbox "$sb" --unit "milestone-proj-6-20260918T0$((RANDOM % 9))0000") > "$T/u4.out" 2>&1; URC=$?; set -e
+}
+cphase() { awk '{ print $1 }' "$FAKE_DIR/claude.calls" 2>/dev/null | sed 's/^phase=//' | tr '\n' ' '; }   # the phases claude ran, in order
+cfield() { sed -n "$1p" "$FAKE_DIR/claude.calls" 2>/dev/null | tr ' ' '\n' | sed -n "s/^$2=//p"; }       # <line> <field> of claude.calls
+ngate() { grep -c '^gate \(pass\|FAIL\) ' "$CHAIN" 2>/dev/null || true; }
+
+scenario "U4: a normal run executes plan, implement and review in order, each its own session and model, then one gate"
+reset; config_with 'MODEL=opus' 'MODEL_IMPLEMENT=sonnet'
+u4_inside proj-4a000001
+assert_eq "$URC" 0 "the unit exits 0 ($(tail -n 3 "$T/u4.out" | tr '\n' ' '))"
+assert_eq "$(cphase)" "plan implement review " "three claude processes, in phase order"
+assert_eq "$(grep '^enter ' "$FAKE_DIR/agent-sandbox.calls" | awk '{ for (i = 1; i <= NF; i++) if ($i == "--") { print $(i + 1); break } }' | tr '\n' ' ')" "claude claude claude bash " "  then the gate, once, as the last enter"
+S1="$(cfield 1 session-id)"; S2="$(cfield 2 session-id)"; S3="$(cfield 3 session-id)"
+[[ "$S1" =~ ^$UUID_RE$ && "$S2" =~ ^$UUID_RE$ && "$S3" =~ ^$UUID_RE$ ]] && pass "  each phase passes a --session-id" || fail "  a phase ran without a session id ($S1 $S2 $S3)"
+assert_eq "$(printf '%s\n' "$S1" "$S2" "$S3" | sort -u | wc -l)" 3 "  three distinct sessions"
+assert_eq "$(cfield 1 model) $(cfield 2 model) $(cfield 3 model)" "opus sonnet opus" "  MODEL_IMPLEMENT=sonnet gives implement sonnet, and plan and review MODEL"
+assert_eq "$(grep '^phase ' "$CHAIN" | awk '{ print $2, $7 }' | tr '\n' ',')" "plan result=started,plan result=done,implement result=started,implement result=done,review result=started,review result=done," "  started and done phase lines, one pair per phase, in order"
+assert_grep "^phase implement milestone=6 sandbox=proj-4a000001 session=$S2 model=claude-sonnet-5 result=done " "$CHAIN" "  the implement line names its session and the Sonnet full id"
+assert_eq "$(ngate)" 1 "  one gate"
+(( $(grep -n '^gate pass ' "$CHAIN" | cut -d: -f1) > $(grep -n '^phase review .*result=done' "$CHAIN" | cut -d: -f1) )) && pass "  the gate runs after the review phase is done" || fail "  the gate ran before the review phase was done"
+assert_grep 'milestone 6 done: ' "$CHAIN" "  and the unit says the milestone is done"
+assert_eq "$(grep -c '^=== launch ' "$CHAIN" || true)" 0 "  the phases write no launch line"
+
+scenario "U4: the briefs: implement carries the plan path, review the implement handoff; each names only its own phase's steps"
+IB="$PROJ/logs/milestones/milestone-6-implement.prompt"; RB="$PROJ/logs/milestones/milestone-6-review.prompt"; PB="$PROJ/logs/milestones/milestone-6-plan.prompt"
+assert_grep 'ce-work mode:return-to-caller docs/plans/milestone-6-plan\.md\.' "$IB" "the implement brief runs ce-work on the plan path the plan handoff named"
+assert_grep 'ce-simplify-code' "$IB" "  and names ce-simplify-code"
+assert_not_grep 'ce-code-review|ce-compound' "$IB" "  and never ce-code-review or ce-compound"
+assert_grep 'The plan is docs/plans/milestone-6-plan\.md' "$IB" "  the plan path is read from the committed handoff"
+assert_grep 'docs/reports/milestone-6-implement-handoff\.json' "$RB" "the review brief carries the implement handoff path"
+assert_grep 'ce-code-review apply:local plan:docs/plans/milestone-6-plan\.md\.' "$RB" "  and reviews against the plan path"
+assert_grep 'ce-compound mode:non-interactive' "$RB" "  and runs ce-compound, reading the implement handoff"
+assert_not_grep 'ce-work|ce-simplify-code|ce-plan|ce-doc-review' "$RB" "  and names no earlier phase's step"
+assert_not_grep 'ce-work|ce-simplify-code|ce-code-review|ce-compound' "$PB" "the plan brief never names ce-work, nor a later phase's step"
+assert_grep 'ce-plan with the milestone section' "$PB" "  it names ce-plan"
+assert_grep 'ce-doc-review' "$PB" "  and ce-doc-review, with its corrections as their own commit"
+for f in "$PB" "$IB" "$RB"; do assert_grep '^## Milestone 6$' "$f" "  $(basename "$f") carries the spec section"; done
+reset; config_with
+run_driver prompt 6 > "$T/u4p.out" 2>&1 || fail "prompt 6 exited $?: $(cat "$T/u4p.out")"
+assert_grep 'milestone-6-acceptance\.json' "$PROJ/logs/milestones/milestone-6-review.prompt" "the acceptance declaration is the review phase's to write"
+assert_not_grep 'milestone-6-acceptance\.json' "$PROJ/logs/milestones/milestone-6-plan.prompt" "  and not the plan's"
+assert_not_grep 'milestone-6-acceptance\.json' "$PROJ/logs/milestones/milestone-6-implement.prompt" "  nor the implement phase's"
+assert_grep '^  6\.c1: the first thing holds$' "$PROJ/logs/milestones/milestone-6-implement.prompt" "  every brief still carries the criterion ids"
+
+scenario "U4: a plan phase that exits 0 without its handoff stops the unit: implement never starts and no gate runs"
+reset; config_with
+u4_inside proj-4a000002 FAKE_SKIP_HANDOFF=plan
+assert_eq "$URC" 1 "the unit exits 1"
+assert_eq "$(cphase)" "plan " "  only the plan phase ran"
+assert_grep '^phase plan milestone=6 sandbox=proj-4a000002 .* result=incomplete ' "$CHAIN" "  its phase line says incomplete, though claude exited 0"
+assert_grep 'the plan phase is incomplete: no committed handoff docs/reports/milestone-6-plan-handoff\.json' "$CHAIN" "  naming the missing handoff"
+assert_grep "  $DRIVER 6 --sandbox proj-4a000002 --from-phase plan\$" "$CHAIN" "  and printing the --from-phase command"
+assert_eq "$(ngate)" 0 "  no gate"
+
+scenario "U4: a plan handoff naming neither doc_review_commit nor no_corrections stops the unit"
+reset; config_with
+u4_inside proj-4a000003 FAKE_PLAN_NO_REVIEW=plan
+assert_eq "$URC" 1 "the unit exits 1"
+assert_grep 'the plan phase is incomplete: the plan handoff names neither doc_review_commit nor no_corrections' "$CHAIN" "the reason is named"
+assert_eq "$(cphase)" "plan " "  implement never starts"
+assert_eq "$(ngate)" 0 "  no gate"
+
+scenario "U4: an implement phase that leaves a dirty tree stops before review"
+reset; config_with 'MODEL=opus' 'MODEL_IMPLEMENT=sonnet'
+u4_inside proj-4a000004 FAKE_DIRTY=implement
+assert_eq "$URC" 1 "the unit exits 1"
+assert_eq "$(cphase)" "plan implement " "  review never starts"
+assert_grep '^phase implement milestone=6 .* result=incomplete ' "$CHAIN" "  implement is incomplete"
+assert_grep 'the implement phase is incomplete: the tree is not clean' "$CHAIN" "  because the tree is dirty"
+assert_eq "$(ngate)" 0 "  no gate"
+
+scenario "U4 (U5): a bare --continue resumes the newest phase session by id on that phase's model, never -c"
+IS="$(grep '^phase implement ' "$CHAIN" | tail -n 1 | sed 's/.* session=\([^ ]*\) .*/\1/')"
+rm -f "$FAKE_DIR/claude.calls"
+(cd "$PROJ" && "$DRIVER" --inside 6 --sandbox proj-4a000004 --unit milestone-proj-6-20260918T050000 --continue "commit the stray file") > "$T/u5c.out" 2>&1 || fail "continue exited $?: $(cat "$T/u5c.out")"
+assert_grep "^enter proj-4a000004 .* -- claude --dangerously-skip-permissions --output-format text --resume $IS --model sonnet -p commit the stray file\$" "$FAKE_DIR/agent-sandbox.calls" "the turn resumes the implement session $IS on sonnet"
+assert_not_grep ' -c -p ' "$FAKE_DIR/agent-sandbox.calls" "  and never passes -c"
+assert_grep "^phase implement milestone=6 sandbox=proj-4a000004 session=$IS model=claude-sonnet-5 result=started " "$CHAIN" "  a phase line names the resumed session"
+assert_grep "^phase implement milestone=6 sandbox=proj-4a000004 session=$IS model=claude-sonnet-5 result=done " "$CHAIN" "  and its end"
+
+scenario "U4: a commit after a phase's handoff stops the unit"
+reset; config_with
+u4_inside proj-4a000005 FAKE_COMMIT_AFTER=implement
+assert_eq "$URC" 1 "the unit exits 1"
+assert_grep 'the implement phase is incomplete: 1 commit\(s\) after the handoff docs/reports/milestone-6-implement-handoff\.json' "$CHAIN" "the reason names the commit after the handoff"
+assert_eq "$(cphase)" "plan implement " "  review never starts"
+assert_eq "$(ngate)" 0 "  no gate"
+
+scenario "U4: admission refused before review writes not-admitted, stops, and prints the --from-phase command"
+reset; config_with
+u4_inside proj-4a000006 FAKE_REFUSE_PHASE=review
+assert_eq "$URC" 3 "the unit exits 3"
+assert_grep '^phase review milestone=6 sandbox=proj-4a000006 .* result=not-admitted ' "$CHAIN" "a not-admitted review phase line"
+assert_not_grep '^phase review .*result=(done|incomplete)' "$CHAIN" "  and no other result for review"
+assert_grep "  $DRIVER 6 --sandbox proj-4a000006 --from-phase review\$" "$CHAIN" "  the --from-phase command is printed"
+assert_eq "$(ngate)" 0 "  no gate"
+
+scenario "U4: RuntimeMaxSec covers the three phase timeouts, the gate and five minutes"
+reset; config_with 'TIMEOUT_IMPLEMENT=5h'
+run_driver 6 > /dev/null 2>&1 || fail "launch 6 failed"
+assert_grep '--property=RuntimeMaxSec=34500 ' "$(argv_line)" "2h + 5h + 2h + 1800 + 300"
+run_driver config 6 > "$T/u4cfg" 2>&1
+assert_eq "$(grep '^TIMEOUT_' "$T/u4cfg" | tr '\n' ' ')" "TIMEOUT_PLAN=2h TIMEOUT_IMPLEMENT=5h TIMEOUT_REVIEW=2h " "config prints each phase's timeout"
+reset; config_with 'TIMEOUT_IMPLEMENT=5h'
+run_driver 6 --sandbox proj-1a2b3c4d --from-phase review > /dev/null 2>&1 || fail "--from-phase review failed"
+assert_grep '--property=RuntimeMaxSec=9300 ' "$(argv_line)" "a --from-phase review unit: review's 2h + 1800 + 300"
+reset; config_with
+
+# ================================================================ U5 phase-aware recovery
+u5_row() {  # <id> <state> <unit> <start> <end>: a status.json row for a sandbox under the fakes' own layout
+  printf '{"sandbox_id": "%s", "state": "%s", "status": "running", "newest": {"status": "running", "state": "%s", "evidence": "container gone", "container": "as-%s", "pid": 1, "stdout_offset_start": %s, "stdout_offset_end": %s}, "tags": {"unit": "%s", "milestone": "6", "lane": "main"}, "workspace": "%s", "branch": "agent-sandbox/%s", "logs": {"stdout": "%s"}}' \
+    "$1" "$2" "$2" "$1" "$4" "$5" "$3" "$FAKE_WS_ROOT/$1" "$1" "$FAKE_DIR/runs/$1/stdout.log"
+}
+u5_turns() {  # <id> <segment>...: stdout.log of one claude container per segment, and run.json naming them
+  local id="$1" d="$FAKE_DIR/runs/$1" off=0 seg c=() len; shift
+  mkdir -p "$d"; : > "$d/stdout.log"
+  for seg in "$@"; do
+    printf '%s\n' "$seg" >> "$d/stdout.log"; len=$(stat -c %s "$d/stdout.log")
+    c+=("{\"command\": [\"claude\"], \"stdout_offset_start\": $off, \"stdout_offset_end\": $len}"); off=$len
+  done
+  (IFS=,; printf '{"containers": [%s]}\n' "${c[*]}") > "$d/run.json"
+  U5_START="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["containers"][-1]["stdout_offset_start"])' "$d/run.json")"
+  U5_END="$off"
+}
+U5_401='API Error: 401 {"type":"error","error":{"type":"authentication_error"}}'
+
+scenario "U5: a killed plan phase is phase-incomplete:plan, and resume prints --from-phase plan with its session and model"
+reset; config_with 'MODEL=opus' 'MODEL_IMPLEMENT=sonnet'
+u4_inside proj-5a000001 FAKE_KILL=plan
+assert_eq "$URC" 1 "the killed plan phase stops the unit"
+PS="$(sed -n 's/^phase plan .* session=\([^ ]*\) .*result=started.*/\1/p' "$CHAIN" | head -n 1)"
+u5_turns proj-5a000001 "working on the plan phase"
+{ echo "["; u5_row proj-5a000001 crashed milestone-proj-6-X "$U5_START" "$U5_END"; echo "]"; } > "$FAKE_DIR/status.json"
+run_driver status > "$T/u5s.out" 2>&1 || fail "status exited $?"
+assert_grep '^proj-5a000001 +6 +crashed +gone +[a-z]+ +no +phase-incomplete:plan ' "$T/u5s.out" "status labels it phase-incomplete:plan, never vanished"
+run_driver resume > "$T/u5r.out" 2>&1 || fail "resume exited $?"
+assert_grep "phase: plan session=$PS model=claude-opus-5 result=incomplete" "$T/u5r.out" "resume names the plan session and its model"
+assert_grep "finish: \(cd $PROJ && $DRIVER 6 --sandbox proj-5a000001 --from-phase plan\)" "$T/u5r.out" "  and prints --from-phase plan"
+assert_not_grep '--continue' "$T/u5r.out" "  not a --continue"
+
+scenario "U5: issuing it runs plan (resumed by id), implement, review and the gate, adding exactly one launch line"
+L0="$(grep -c '^=== launch ' "$CHAIN" || true)"
+run_driver resume --issue > "$T/u5i.out" 2>&1 || fail "resume --issue exited $?: $(cat "$T/u5i.out")"
+assert_eq "$(( $(grep -c '^=== launch ' "$CHAIN") - L0 ))" 1 "one launch line"
+assert_grep "^=== launch continue 6 in proj-5a000001 as milestone-proj-6-[0-9T]+: [0-9T:+-]+ === phase=plan\$" "$CHAIN" "  a continue launch tagged phase=plan after its closing ==="
+A="$(argv_line)"
+assert_grep "--inside 6 .*--model opus .*--sandbox proj-5a000001 --from-phase plan" "$A" "  the unit runs --from-phase plan on the plan model"
+sed -n '/^--$/,$p' "$FAKE_DIR/systemd-run.argv" | tail -n +2 > "$T/u5inner"
+mapfile -t U5INNER < "$T/u5inner"
+rm -f "$FAKE_DIR/claude.calls"
+set +e; (cd "$PROJ" && "${U5INNER[@]}") > "$T/u5body.out" 2>&1; rc=$?; set -e
+assert_eq "$rc" 0 "the unit body completes the chain ($(tail -n 3 "$T/u5body.out" | tr '\n' ' '))"
+assert_eq "$(cphase)" "plan implement review " "  plan, implement and review, in order"
+assert_eq "$(cfield 1 resume) $(cfield 1 session-id)" "$PS -" "  plan resumes its own session by id"
+assert_eq "$(cfield 1 model) $(cfield 2 model) $(cfield 3 model)" "opus sonnet opus" "  each on its phase's model"
+[[ "$(cfield 2 session-id)" =~ ^$UUID_RE$ && "$(cfield 3 resume)" == - ]] && pass "  the phases after it start fresh" || fail "  a later phase did not start fresh"
+assert_grep "^phase plan milestone=6 sandbox=proj-5a000001 session=$PS model=claude-opus-5 result=done " "$CHAIN" "  the resumed plan session is done"
+assert_eq "$(grep -c '^gate pass ' "$CHAIN")" 1 "  then the gate, once"
+assert_grep "^=== continue in proj-5a000001 \(unit milestone-proj-6-[0-9T]+\): [0-9T:+-]+ === phase=plan\$" "$CHAIN" "  the body's header carries the phase after its closing ==="
+assert_eq "$(( $(grep -c '^=== launch ' "$CHAIN") - L0 ))" 1 "  and the body wrote no launch line of its own"
+
+scenario "U5: budget_state and grade.Chain count a --from-phase relaunch exactly once"
+python3 - "$DRIVER" "$HERE/grade.py" "$CHAIN" > "$T/u5re.out" 2>&1 <<'PY' || fail "the pattern check failed: $(cat "$T/u5re.out")"
+import importlib.util, re, sys
+drv, gpath, chain = sys.argv[1:]
+src = open(drv).read()
+ns = {"re": re, "ne": re.escape("6"), "ISO": eval(re.search(r'^ISO = (r".*")$', src, re.M).group(1))}
+for name in ("cont_re", "launch_re"):
+    ns[name] = eval(re.search(r"^%s = (re\.compile\(.*\))$" % name, src, re.M).group(1), ns)
+spec = importlib.util.spec_from_file_location("g", gpath); g = importlib.util.module_from_spec(spec); spec.loader.exec_module(g)
+lines = open(chain).read().splitlines()
+fp = [l for l in lines if l.startswith("=== launch continue 6 ") and l.endswith("=== phase=plan")]
+assert len(fp) == 1, fp
+assert ns["launch_re"].match(fp[0]) and ns["cont_re"].match(fp[0]), fp[0]
+assert ns["launch_re"].match(fp[0]).group(1), "no launch time read"
+assert sum(1 for l in lines if ns["cont_re"].match(l)) == 1
+assert g.RE_LAUNCH.match(fp[0]).group(1) == "continue"
+ch = g.Chain("\n".join(lines))
+assert len(ch.turn_units.get("6", ())) == 1, ch.turn_units
+print("ok")
+PY
+assert_grep '^ok$' "$T/u5re.out" "budget_state's launch_re and cont_re, and grade.RE_LAUNCH and Chain.turn_units, each count it once"
+printf 'MAX_HOURS=1000\n' > "$PROJ/.milestones/config.local"
+run_driver spend 6 > "$T/u5sp.out" 2>&1 || fail "spend exited $?"
+assert_grep '^  finishing_turns +in force 1/3 .*chain\.log 1' "$T/u5sp.out" "spend counts one finishing turn from it"
+rm -f "$PROJ/.milestones/config.local"
+
+scenario "U5: a 401 in implement makes --auto-recover issue a phase-scoped command on the implement model"
+reset; config_with 'MODEL=opus' 'MODEL_IMPLEMENT=sonnet'
+u4_inside proj-5a000002 FAKE_401=implement
+assert_eq "$URC" 1 "the 401 stops the unit at implement"
+u5_turns proj-5a000002 "plan work, clean" "$U5_401"
+{ echo "["; u5_row proj-5a000002 crashed milestone-proj-6-Y "$U5_START" "$U5_END"; echo "]"; } > "$FAKE_DIR/status.json"
+run_driver status > "$T/u5s2.out" 2>&1
+assert_grep '^proj-5a000002 +6 +crashed +gone +[a-z]+ +yes +auth-expired ' "$T/u5s2.out" "status labels it auth-expired"
+rm -f "$FAKE_DIR/systemd-run.count"
+run_driver resume --auto-recover > "$T/u5ar.out" 2>&1 || fail "resume --auto-recover exited $?: $(cat "$T/u5ar.out")"
+assert_grep 'revoked in the implement phase \(session [0-9a-f-]+, model claude-sonnet-5\)' "$T/u5ar.out" "the diagnosis names the implement phase"
+assert_grep 'auto-recover: the host re-authenticated' "$T/u5ar.out" "  and auto-recover issues it once"
+assert_eq "$(wc -l < "$FAKE_DIR/systemd-run.count")" 1 "  one unit"
+A="$(argv_line)"
+assert_grep "--model sonnet .*--sandbox proj-5a000002 --from-phase implement" "$A" "  --from-phase implement, on the implement model"
+assert_grep "^=== launch continue 6 in proj-5a000002 as .* === phase=implement\$" "$CHAIN" "  a continue launch tagged phase=implement"
+
+scenario "U5: two consecutive 401s stop recovery and print the owner-login line"
+u5_turns proj-5a000002 "plan work, clean" "$U5_401" "$U5_401"
+{ echo "["; u5_row proj-5a000002 crashed milestone-proj-6-Y "$U5_START" "$U5_END"; echo "]"; } > "$FAKE_DIR/status.json"
+rm -f "$FAKE_DIR/systemd-run.count"
+run_driver resume --auto-recover > "$T/u5ar2.out" 2>&1 || fail "resume --auto-recover exited $?"
+assert_grep 'auto-recover: not issued\. 2 turns in a row were refused \(401\)' "$T/u5ar2.out" "recovery stops at two 401s"
+assert_grep 'owner: the token this agent held was revoked.*Log in again on the host before issuing:' "$T/u5ar2.out" "  and prints the owner-login line"
+[[ -f "$FAKE_DIR/systemd-run.count" ]] && fail "  a unit was launched" || pass "  nothing launched"
+
+scenario "U5: a 401 in the review phase labels the run auth-expired, not phase-incomplete:review"
+reset; config_with
+rm -rf "$FAKE_WS_ROOT/proj-5a000003"; mk_gws proj-5a000003
+set +e; (cd "$PROJ" && FAKE_401=review "$DRIVER" --inside 6 --sandbox proj-5a000003 --unit u) > "$T/u5rv.out" 2>&1; set -e
+mkdir -p "$FAKE_WS_ROOT/proj-5a000003/docs/reports"; echo "# report" > "$FAKE_WS_ROOT/proj-5a000003/docs/reports/milestone-6.md"
+git -C "$FAKE_WS_ROOT/proj-5a000003" add -A; git -C "$FAKE_WS_ROOT/proj-5a000003" -c user.name=t -c user.email=t@t commit -q -m "a report committed before the 401"
+assert_grep '^phase review milestone=6 .* result=incomplete ' "$CHAIN" "the review phase ended incomplete"
+u5_turns proj-5a000003 "plan" "implement" "$U5_401"
+{ echo "["; u5_row proj-5a000003 crashed milestone-proj-6-Z "$U5_START" "$U5_END"; echo "]"; } > "$FAKE_DIR/status.json"
+run_driver status > "$T/u5s3.out" 2>&1
+assert_grep '^proj-5a000003 +6 +crashed +gone +committed +yes +auth-expired ' "$T/u5s3.out" "auth-expired, over both phase-incomplete:review and finished-unrecorded"
+run_driver resume > "$T/u5r3.out" 2>&1
+assert_grep 'revoked in the review phase' "$T/u5r3.out" "  resume names the review phase"
+assert_grep "--sandbox proj-5a000003 --from-phase review\)" "$T/u5r3.out" "  and prints --from-phase review"
+
+scenario "U5: a finishing turn after a failed gate resumes the review session by id on the review model"
+reset; config_with 'GATE="false"' 'MODEL=opus' 'MODEL_IMPLEMENT=sonnet' 'MODEL_REVIEW=claude-opus-4-8'
+u4_inside proj-5a000004 FAKE_ENTER_EXEC=1
+assert_eq "$URC" 1 "the chain completes and its gate fails"
+assert_eq "$(cphase)" "plan implement review " "  after all three phases"
+RS="$(sed -n 's/^phase review .* session=\([^ ]*\) .*result=done.*/\1/p' "$CHAIN" | tail -n 1)"
+(cd "$PROJ" && "$DRIVER" --inside 6 --sandbox proj-5a000004 --unit milestone-proj-6-20260918T060000 --continue "the gate failed at gate; fix it") > "$T/u5f.out" 2>&1 || fail "the finishing turn exited $?: $(cat "$T/u5f.out")"
+assert_eq "$(tail -n 1 "$FAKE_DIR/claude.calls" | cut -d' ' -f4,5)" "resume=$RS model=claude-opus-4-8" "the turn resumes the review session on the review model"
+assert_grep "^phase review milestone=6 sandbox=proj-5a000004 session=$RS model=claude-opus-4-8 result=done " "$CHAIN" "  recorded as that session's phase line"
+
+scenario "U5: after a wall-hours approval, a later --from-phase relaunch is still counted"
+mk_irepo; istatus irepo-0000000b:5
+echo "=== launch milestone 5 as milestone-irepo-5-20260915T000000: $(date -Is -d '-30 hours') ===" >> "$ICHAIN"
+idrv 5 --sandbox irepo-0000000b --from-phase implement
+assert_eq "$DRC" 2 "30 hours after its first launch, --from-phase refuses like --continue"
+assert_grep 'budget wall_hours exhausted for milestone 5' "$T/drv.out" "  naming wall_hours"
+iapprove 5 budget wall_hours
+assert_eq "$ARC" 0 "the owner approves more time"
+idrv 5 --sandbox irepo-0000000b --from-phase implement
+assert_eq "$DRC" 0 "  one relaunch goes through"
+assert_grep '^=== launch continue 5 in irepo-0000000b as .* === phase=implement$' "$ICHAIN" "  as a continue launch tagged phase=implement"
+idrv 5 --sandbox irepo-0000000b --from-phase review
+assert_eq "$DRC" 2 "  the next refuses: the tagged relaunch counted as the approved attempt"
+idrv 5 --sandbox irepo-0000000b --from-phase nosuch
+assert_eq "$DRC" 2 "an unknown phase refuses"

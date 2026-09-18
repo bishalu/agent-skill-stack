@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Run one of a project's spec milestones as one autonomous Claude Code run inside one
-# agent-sandbox, with a gate after it, the whole thing as a transient `systemd --user`
-# unit that outlives the shell that launched it. Project-agnostic: the project
+# Run one of a project's spec milestones as three autonomous Claude Code processes -- plan,
+# implement, review, each on its own model -- inside one agent-sandbox, with a gate after them,
+# the whole thing as a transient `systemd --user` unit that outlives the shell that launched it. Project-agnostic: the project
 # describes itself in <repo>/.milestones/ (see the milestone-supervisor skill).
 #
 #   run-milestones.sh 6                          # milestone 6 in a fresh sandbox
@@ -11,6 +11,8 @@
 #   run-milestones.sh 6 --sandbox ID --continue "the owner did X; re-take the readings"
 #   run-milestones.sh --sandbox ID --continue "..."  # the milestone is the sandbox's milestone tag;
 #                                                # refused when the sandbox has no numeric tag
+#   run-milestones.sh 6 --sandbox ID --from-phase implement   # resume that phase's session by id on its
+#                                                # model, then the phases after it and the gate
 #   run-milestones.sh 6 --sandbox ID --gate      # only the gate (report committed, gate never ran)
 #   run-milestones.sh status                     # this project's sandboxes, with the milestone meaning
 #   run-milestones.sh resume [--issue]           # the finishing command per unfinished sandbox
@@ -53,6 +55,7 @@
 #   templates/config             -> .milestones/config (GATE left empty, so gating refuses until set)
 #   templates/standing-rules.md  -> .milestones/standing-rules.md
 #   templates/STATUS.md          -> .milestones/STATUS.md
+#   templates/phases/<phase>.md  -> .milestones/phases/<phase>.md (plan, implement, review)
 #   templates/ce-config.yaml     -> .compound-engineering/config.yaml
 #   templates/pack-README.md     -> compound-packs/milestones/README.md
 # and appends each line of templates/gitignore-lines missing from .gitignore. It ends with
@@ -108,7 +111,9 @@
 #   DEPLOY_MILESTONES="7"                        numbers that need --deploy
 #   MAX_FAILED_GATES=3 MAX_FINISHING_TURNS=3 MAX_HOURS=24   attempt budgets per milestone, _N overrides
 #                                                (MAX_FAILED_GATES_7=5); see "attempt budgets" below
-#   TIMEOUT=12h                                  per-milestone wall clock (12h, 90m, 3600)
+#   TIMEOUT=12h                                  per-phase wall clock (12h, 90m, 3600), and a --continue turn's
+#   TIMEOUT_IMPLEMENT=8h                         one phase's (TIMEOUT_<PHASE>_N, TIMEOUT_<PHASE>, TIMEOUT_N, TIMEOUT);
+#                                                a unit's RuntimeMaxSec is its phases' timeouts, GATE_TIMEOUT and 300
 #   MEMORY=8g CPUS=6                             container resources for every milestone
 #   MEMORY_6=12g CPUS_6=8                        overrides for one milestone; unset keys fall back
 #   MODEL=opus EFFORT=high                         the model and effort the agent runs at (claude --model/--effort)
@@ -143,13 +148,17 @@
 #                                                (defaults and matching rules at the integrate section)
 # <repo>/.milestones/config.local  gitignored, sourced after config: this host's values
 #                                                (a PATH prefix for its toolchain, say)
-# <repo>/.milestones/standing-rules.md          rules every milestone gets; "milestone-N" is substituted
+# <repo>/.milestones/standing-rules.md          rules every phase's brief gets; "milestone-N" is substituted
+# <repo>/.milestones/phases/<phase>.md          one phase's section: the CE steps it owns and the handoff it
+#                                                commits; absent, the driver's templates/phases/<phase>.md.
+#                                                REPORT_DIR, milestone-N, MILESTONE_NUMBER, PLAN_PATH and
+#                                                IMPLEMENT_HANDOFF_PATH are substituted
 # <repo>/.milestones/milestone-N.md             optional extra paragraph for milestone N
 # <repo>/.milestones/notes-N.md                 optional supervisor notes, appended if present and --note is not given
 #
 # Files under <repo>/logs/milestones/: chain.log (every decision), unit-<unit>.out (the
-# unit's stdout+stderr), milestone-N.prompt, milestone-N.log and milestone-N.gate.log (the
-# agent-sandbox result JSON, or the admission refusal), create-N-<stamp>.log (a new sandbox),
+# unit's stdout+stderr), milestone-N-<phase>.prompt and milestone-N-<phase>.log per phase,
+# milestone-N.gate.log (the agent-sandbox result JSON, or the admission refusal), create-N-<stamp>.log (a new sandbox),
 # continue-<stamp>.log (a --continue turn's result JSON). An exit 3 is an admission refusal
 # only when its JSON is the admission payload; otherwise it is the command's own exit.
 #
@@ -350,6 +359,22 @@
 #      verdict, and a finding (stage mutate, executable) when caught.
 # Worktrees, refs, sandboxes and ports are removed on every exit path. A refusal, a patch
 # that does not apply, a failing baseline or any other error exits 2 and writes no record.
+# The phases (U4, U5). A milestone launch runs plan, implement and review in one unit, each its own
+# `agent-sandbox enter` under its own --session-id, model and effort (MODEL_<PHASE>, EFFORT_<PHASE>),
+# then the gate once. A phase is done by its artifact, never its exit: it commits
+# REPORT_DIR/milestone-N-<phase>-handoff.json last, and the driver reads the sandbox branch after it:
+#   plan       plan_path (a committed file) and doc_review_commit (a commit on the branch) or no_corrections: true
+#   implement  a commit after the plan handoff that changes something, a clean tree, units_done, simplify
+#   review     REPORT_DIR/milestone-N.md, milestone-N-residuals.json {schema, milestone, residuals: [{id, paths, ...}]},
+#              milestone-N-acceptance.json when the brief lists criterion ids, milestone-N-review/<lens>.json
+#              {lens, findings: [...]} for correctness, security and adversarial, and learnings or no_learnings_reason
+# and nothing committed after the handoff. A phase that is not done writes `phase <name> ... result=incomplete`
+# (a refused admission `not-admitted`), stops the unit before any later phase and the gate, and prints
+#   run-milestones.sh N --sandbox ID --from-phase <name>
+# which resumes that phase's session by id (`claude --resume`) on its model, then runs the rest and the
+# gate. It is a continue launch for the budgets: `=== launch continue N ... === phase=<name>`. status labels
+# such a run phase-incomplete:<name> (auth-expired when its segment holds a 401), and resume prints, and
+# --auto-recover issues for a 401, that command. A bare --continue resumes the newest phase session by id.
 set -euo pipefail
 
 SELF="$(readlink -f "${BASH_SOURCE[0]}")"
@@ -365,6 +390,8 @@ do_init() {
   [[ -n "$top" && "$(cd "$top" && pwd -P)" == "$REPO" ]] \
     || { echo "init: $REPO is not the top level of a git repository; run init from the repository's top level" >&2; exit 2; }
   for line in config:.milestones/config standing-rules.md:.milestones/standing-rules.md STATUS.md:.milestones/STATUS.md \
+              phases/plan.md:.milestones/phases/plan.md phases/implement.md:.milestones/phases/implement.md \
+              phases/review.md:.milestones/phases/review.md \
               ce-config.yaml:.compound-engineering/config.yaml pack-README.md:compound-packs/milestones/README.md; do
     src="$tpl/${line%%:*}"; dst="${line#*:}"
     if [[ -e "$REPO/$dst" ]]; then echo "kept $dst"; continue; fi
@@ -1743,6 +1770,7 @@ MUTATE_PATCH=""; MUTATE_REF=""; MUTATE_STEPS=""; MUTATE_WHERE=""; MUTATE_EXIT=2
 ACCEPT_INIT=0; ACCEPT_FORCE=0; ACCEPT_CRITERION=""; ACCEPT_EVIDENCE=""; ACCEPT_CONTEXT=""
 APPROVE_KIND=""; APPROVE_ITEMS=(); APPROVE_AS=""; APPROVE_REASON="${APPROVE_REASON:-}"; APPROVE_COMPARISON="${APPROVE_COMPARISON:-}"
 VERB=""; INTEGRATE_ID=""; SANDBOX=""; DEPLOY=0; NOTE=""; CONTINUE=""; INSIDE=""; UNIT=""; GATE_ONLY=0; ISSUE=0; AUTO_RECOVER=0
+FROM_PHASE=""
 MILESTONES=(); RES=(); TAGS=(); AGENT_OPTS=()
 while (($#)); do
   case "$1" in
@@ -1772,6 +1800,8 @@ while (($#)); do
     --deploy) DEPLOY=1; shift ;;
     --note) NOTE="$2"; shift 2 ;;
     --continue) CONTINUE="$2"; shift 2 ;;
+    --from-phase) (($# >= 2)) || die "--from-phase needs a phase: plan, implement or review"
+            FROM_PHASE="$2"; shift 2 ;;
     --gate) GATE_ONLY=1; shift ;;
     --issue) ISSUE=1; shift ;;
     --auto-recover) AUTO_RECOVER=1; shift ;;
@@ -1808,8 +1838,63 @@ milestone_prompt() {
     echo "Exit criteria by id, from the supervisor's record .milestones/acceptance/$n.json:"; echo
     echo "$ids"; echo
     echo "Cite these ids in your plan and in your report ($n.c1, $n.c2 and so on) rather than restating the criteria: the record is the one copy of them, and the supervisor reads your measurements against these ids."; echo
-    cat <<EOF
-Then name, for each id, the gate step and the tests that prove it, in
+  fi
+  [[ -f "$REPO/.milestones/milestone-$n.md" ]] && { cat "$REPO/.milestones/milestone-$n.md"; echo; }
+  local note="$NOTE"; [[ -z "$note" && -f "$REPO/.milestones/notes-$n.md" ]] && note="$REPO/.milestones/notes-$n.md"
+  [[ -n "$note" ]] && { echo "Notes from the supervisor:"; echo; cat "$note"; echo; }
+  return 0
+}
+
+# ---------------------------------------------------------------- phases (U4, U5)
+# A milestone runs as three processes, plan, implement and review, each its own `agent-sandbox enter`
+# under one unit, each on its own model (resolve_phase_opts) and session id. A phase is done by its
+# committed artifact, never its exit code (KTD4): it ends by committing
+# REPORT_DIR/milestone-N-<phase>-handoff.json, and nothing after it. The driver reads the sandbox
+# branch after each phase; a phase that is not done stops the unit before the next phase and the gate.
+PHASE_NAMES=(plan implement review)
+PHASE_ORDINAL=(first second third)
+# The CE steps each phase owns. A brief names only its own phase's steps (KTD5).
+PHASE_STEPS_plan="ce-plan ce-doc-review"
+PHASE_STEPS_implement="ce-work ce-simplify-code"
+PHASE_STEPS_review="ce-code-review ce-compound ce-commit ce-handoff"
+STRONG_LENSES="correctness security adversarial"
+
+phase_valid() { case "$1" in plan|implement|review) return 0 ;; *) return 1 ;; esac; }
+
+phase_timeout() {
+  # TIMEOUT_<PHASE>_N, TIMEOUT_<PHASE>, TIMEOUT_N, then TIMEOUT: each phase gets the whole per-turn
+  # timeout unless a key says otherwise, so no phase has less time than the single turn had.
+  local v; v="$(resolve_phase_key TIMEOUT "$1" "$2")"
+  echo "${v:-$TIMEOUT}"
+}
+
+phase_runtime_seconds() {
+  # phase_runtime_seconds <n> <from>: the seconds the phases from <from> to review may take.
+  local n="$1" from="$2" ph on=0 sum=0
+  for ph in "${PHASE_NAMES[@]}"; do
+    [[ "$ph" == "$from" ]] && on=1
+    (( on )) && sum=$(( sum + $(to_seconds "$(phase_timeout "$ph" "$n")") ))
+  done
+  echo "$sum"
+}
+
+phase_handoff_path() { echo "$REPORT_DIR/milestone-$1-$2-handoff.json"; }
+
+phase_template() {
+  # The project's .milestones/phases/<phase>.md, else this driver's own template.
+  local f="$REPO/.milestones/phases/$1.md"
+  [[ -f "$f" ]] || f="$(dirname "$SELF")/templates/phases/$1.md"
+  echo "$f"
+}
+
+sed_repl() { printf '%s' "$1" | sed 's/[\\#&]/\\&/g'; }   # a value safe on the right of s#..#..#
+
+acceptance_declaration_block() {
+  # The acceptance declaration the review phase owns, when milestone <n> has criterion ids.
+  local n="$1"
+  [[ -n "$(acceptance_criterion_lines "$n")" ]] || return 0
+  cat <<EOF
+Name, for each exit criterion id, the gate step and the tests that prove it, in
 $REPORT_DIR/milestone-$n-acceptance.json:
 
   {"schema": 1, "milestone": $n, "criteria": [
@@ -1825,14 +1910,328 @@ Write it for every id you meet, and leave out any you did not. Only the gate can
 prove a criterion, so this is a claim the driver checks rather than one it takes:
 it binds each entry against the sealed evidence, and a step that failed or a test
 id absent from its log is refused and the criterion stays unmet. Declaring it is
-what lets the milestone deliver in one integrate instead of two.
+what lets the milestone deliver in one integrate instead of two. Commit it before
+the review handoff: the driver checks it is there.
 
 EOF
+}
+
+phase_brief() {
+  # phase_brief <n> <phase> [plan path]: the whole brief one phase's process gets -- milestone_prompt
+  # (spec section, standing rules, notes), then that phase's section with its steps and handoff,
+  # the acceptance declaration for review, and the stop condition last.
+  local n="$1" ph="$2" plan="${3:-}" i ord="" tpl
+  for i in "${!PHASE_NAMES[@]}"; do [[ "${PHASE_NAMES[i]}" == "$ph" ]] && ord="${PHASE_ORDINAL[i]}"; done
+  [[ -n "$plan" ]] || plan="<the plan_path in $(phase_handoff_path "$n" plan)>"
+  tpl="$(phase_template "$ph")"
+  milestone_prompt "$n"
+  echo "This process runs the $ph phase of milestone $n, the $ord of three (plan, implement, review). Each phase runs as its own process on its own model; the driver starts the next only when this one's handoff is committed, and runs the gate after review."
+  echo
+  sed "s#REPORT_DIR#$(sed_repl "$REPORT_DIR")#g; s/milestone-N/milestone-$n/g; s/MILESTONE_NUMBER/$n/g; s#IMPLEMENT_HANDOFF_PATH#$(sed_repl "$(phase_handoff_path "$n" implement)")#g; s#PLAN_PATH#$(sed_repl "$plan")#g" "$tpl"
+  echo
+  [[ "$ph" == review ]] && acceptance_declaration_block "$n"
+  echo "Stop when $(phase_handoff_path "$n" "$ph") is committed as this phase's last commit, with nothing after it: the driver reads that file, not your exit, to decide whether the next phase starts."
+}
+
+phase_foreign_steps() {
+  # The CE steps another phase owns that a brief (on stdin) names, one per line.
+  local ph="$1" other var s text IFS=$' \t\n'
+  text="$(cat)"
+  for other in "${PHASE_NAMES[@]}"; do
+    [[ "$other" == "$ph" ]] && continue
+    var="PHASE_STEPS_$other"
+    for s in ${!var}; do
+      grep -Eq "(^|[^A-Za-z0-9-])$s([^A-Za-z0-9-]|\$)" <<< "$text" && echo "$s ($other)"
+    done
+  done
+  return 0
+}
+
+phase_plan_path() {
+  # The plan_path the committed plan handoff in worktree <ws> names, when it is a plain path.
+  local ws="$1" n="$2" p
+  p="$(git -C "$ws" show "HEAD:$(phase_handoff_path "$n" plan)" 2> /dev/null | python3 -c '
+import json, sys
+try:
+    v = json.load(sys.stdin).get("plan_path")
+    if isinstance(v, str): print(v)
+except Exception: pass' 2> /dev/null || true)"
+  [[ "$p" =~ ^[A-Za-z0-9._/-]+$ && "$p" != *..* ]] && echo "$p"
+  return 0
+}
+
+PHASE_WHY=""; PHASE_HC=""
+phase_check() {
+  # phase_check <n> <phase> <since> <strict>: 0 when <phase>'s artifacts are committed on the sandbox
+  # branch, read on the host from the worktree. <since>: the handoff commit must not be an ancestor
+  # of it (a handoff an earlier run left is not this run's). <strict> 1: nothing committed after the
+  # handoff, and for implement a clean tree; 0 when checking a predecessor before a later phase.
+  # Sets PHASE_WHY (the reason, or the handoff path) and PHASE_HC (the handoff commit).
+  local n="$1" ph="$2" since="${3:-}" strict="${4:-1}" ws out need_acc=0
+  ws="$(sandbox_workspace "$SANDBOX")"
+  [[ -n "$(acceptance_criterion_lines "$n")" ]] && need_acc=1
+  # The tree is clean by the gate's own measure: SEED_PATHS never count as dirt (gate_dirty).
+  local seeds="" p IFS=$' \t\n'
+  local -
+  set -f
+  for p in ${SEED_PATHS:-}; do [[ "$p" == /* || "/$p/" == */../* ]] || seeds+="${p%/} "; done
+  set +f
+  out="$(python3 - "$ws" "$REPORT_DIR" "$n" "$ph" "$since" "$strict" "$need_acc" "$STRONG_LENSES" "$seeds" <<'PY' 2>&1
+import json, subprocess, sys
+ws, rd, n, ph, since, strict, need_acc, lenses, seeds = sys.argv[1:]
+def git(*a):
+    try:
+        r = subprocess.run(["git", "-C", ws, *a], capture_output=True, text=True)
+    except OSError as e:
+        return 1, str(e)
+    return r.returncode, r.stdout.strip()
+def out(ok, why, hc=""):
+    print("%s\t%s\t%s" % ("ok" if ok else "no", hc, why.replace("\t", " ").replace("\n", " ")))
+    sys.exit(0)
+def last_commit(p):
+    rc, s = git("log", "-1", "--format=%H", "HEAD", "--", p)
+    return s if rc == 0 else ""
+def blob(p):
+    rc, s = git("show", "HEAD:" + p)
+    return s if rc == 0 else None
+def load(p, what):
+    s = blob(p)
+    if s is None:
+        out(False, "%s %s is not committed" % (what, p))
+    try:
+        return json.loads(s)
+    except ValueError as e:
+        out(False, "%s %s is not JSON (%s)" % (what, p, e))
+def committed_file(p):
+    return isinstance(p, str) and p.strip() != "" and git("cat-file", "-e", "HEAD:" + p)[0] == 0
+if git("rev-parse", "-q", "--verify", "HEAD")[0]:
+    out(False, "the sandbox worktree %s has no commit to read" % ws)
+hp = "%s/milestone-%s-%s-handoff.json" % (rd, n, ph)
+hc = last_commit(hp)
+if not hc:
+    out(False, "no committed handoff %s" % hp)
+if since and git("merge-base", "--is-ancestor", hc, since)[0] == 0:
+    out(False, "%s was last committed at %s, before this run of the phase: it did not commit its handoff" % (hp, hc[:12]))
+if strict == "1":
+    after = [x for x in git("rev-list", "%s..HEAD" % hc)[1].split() if x]
+    if after:
+        out(False, "%d commit(s) after the handoff %s (newest %s): the handoff is the phase's last commit" % (len(after), hp, after[0][:12]))
+h = load(hp, "the handoff")
+if not isinstance(h, dict) or str(h.get("milestone")) != n:
+    out(False, "the handoff %s is not a JSON object naming milestone %s" % (hp, n))
+if ph == "plan":
+    pp = h.get("plan_path")
+    if not committed_file(pp):
+        out(False, "the plan handoff's plan_path %r is not a committed file" % (pp,))
+    drc = h.get("doc_review_commit")
+    if drc:
+        drc = str(drc)
+        if git("rev-parse", "-q", "--verify", drc + "^{commit}")[0]:
+            out(False, "the plan handoff's doc_review_commit %s is not a commit" % drc)
+        if git("merge-base", "--is-ancestor", drc, "HEAD")[0]:
+            out(False, "the plan handoff's doc_review_commit %s is not on this branch" % drc)
+    elif h.get("no_corrections") is not True:
+        out(False, "the plan handoff names neither doc_review_commit nor no_corrections: true")
+elif ph == "implement":
+    php = "%s/milestone-%s-plan-handoff.json" % (rd, n)
+    phc = last_commit(php)
+    if not phc:
+        out(False, "no committed plan handoff %s" % php)
+    changed = [c for c in git("diff", "--name-only", phc, hc)[1].splitlines() if c and c != hp]
+    if not changed:
+        out(False, "no commit after the plan handoff changes anything but the implement handoff")
+    if strict == "1":
+        dirty = git("status", "--porcelain", "--", ".", *[":(top,exclude)" + x for x in seeds.split()])[1].splitlines()
+        if dirty:
+            out(False, "the tree is not clean (%d path(s), first: %s)" % (len(dirty), dirty[0].strip()))
+    ud = h.get("units_done")
+    if not isinstance(ud, list) or not ud or not all(isinstance(u, str) and u.strip() for u in ud):
+        out(False, "the implement handoff names no units_done")
+    sm = h.get("simplify")
+    if not isinstance(sm, str) or not sm.strip():
+        out(False, "the implement handoff states no simplify outcome")
+elif ph == "review":
+    rp = "%s/milestone-%s.md" % (rd, n)
+    s = blob(rp)
+    if not s or not s.strip():
+        out(False, "the report %s is not committed, or is empty" % rp)
+    resp = "%s/milestone-%s-residuals.json" % (rd, n)
+    r = load(resp, "the residuals file")
+    if not isinstance(r, dict) or str(r.get("milestone")) != n or not isinstance(r.get("residuals"), list):
+        out(False, "%s is not {\"schema\": 1, \"milestone\": %s, \"residuals\": [...]}" % (resp, n))
+    for i, e in enumerate(r["residuals"], 1):
+        if not isinstance(e, dict) or not isinstance(e.get("id"), str) or not e["id"].strip() \
+                or not isinstance(e.get("paths"), list):
+            out(False, "residual %d of %s has no id or no paths list" % (i, resp))
+    if need_acc == "1":
+        ap = "%s/milestone-%s-acceptance.json" % (rd, n)
+        a = load(ap, "the acceptance declaration")
+        if not isinstance(a, dict) or str(a.get("milestone")) != n or not isinstance(a.get("criteria"), list):
+            out(False, "%s is not {\"schema\": 1, \"milestone\": %s, \"criteria\": [...]}" % (ap, n))
+    for lens in lenses.split():
+        lp = "%s/milestone-%s-review/%s.json" % (rd, n, lens)
+        v = load(lp, "the %s reviewer's result" % lens)
+        if not isinstance(v, dict) or v.get("lens") != lens or not isinstance(v.get("findings"), list):
+            out(False, "%s is not {\"lens\": \"%s\", \"findings\": [...]}" % (lp, lens))
+    le, nr = h.get("learnings"), h.get("no_learnings_reason")
+    if isinstance(le, list) and le:
+        for p in le:
+            if not committed_file(p):
+                out(False, "the review handoff's learning %r is not a committed file" % (p,))
+    elif not (isinstance(nr, str) and nr.strip()):
+        out(False, "the review handoff names no learnings and no no_learnings_reason")
+out(True, hp, hc)
+PY
+)" || true
+  PHASE_HC=""; PHASE_WHY="$out"
+  if [[ "$out" == ok$'\t'* ]]; then
+    out="${out#ok$'\t'}"; PHASE_HC="${out%%$'\t'*}"; PHASE_WHY="${out#*$'\t'}"; return 0
   fi
-  [[ -f "$REPO/.milestones/milestone-$n.md" ]] && { cat "$REPO/.milestones/milestone-$n.md"; echo; }
-  local note="$NOTE"; [[ -z "$note" && -f "$REPO/.milestones/notes-$n.md" ]] && note="$REPO/.milestones/notes-$n.md"
-  [[ -n "$note" ]] && { echo "Notes from the supervisor:"; echo; cat "$note"; echo; }
-  echo "When the exit criteria are met, or you have measured why one is not, stop."
+  [[ "$out" == no$'\t'* ]] && { out="${out#no$'\t'}"; PHASE_WHY="${out#*$'\t'}"; }
+  [[ -n "$PHASE_WHY" ]] || PHASE_WHY="the artifact check printed nothing"
+  return 1
+}
+
+phase_sessions() {
+  # phase_sessions <sandbox>: one line per session a phase line names for <sandbox>, oldest last
+  # appearance first: "<phase> <session> <model> <result> <ran> <milestone>". <result> is the
+  # session's last result; <ran> is 1 when its process got past admission (a done or incomplete
+  # line, or a started line no not-admitted line answered: a unit killed mid-phase).
+  [[ -f "$CHAIN" ]] || return 0
+  awk -v sb="$1" '
+    $1 == "phase" {
+      split("", v); for (i = 3; i <= NF; i++) { split($i, kv, "="); v[kv[1]] = substr($i, length(kv[1]) + 2) }
+      if (v["sandbox"] != sb || v["session"] == "") next
+      s = v["session"]; ln++
+      name[s] = $2; last[s] = ln; res[s] = v["result"]; ms[s] = v["milestone"]
+      if (v["model"] != "") model[s] = v["model"]
+      if (v["result"] == "started") pend[s] = 1
+      else if (v["result"] == "not-admitted") pend[s] = 0
+      else { ran[s] = 1; pend[s] = 0 }
+    }
+    END {
+      for (s in last) printf "%d %s %s %s %s %d %s\n", last[s], name[s], s, (model[s] == "" ? "-" : model[s]), res[s], (ran[s] || pend[s]) ? 1 : 0, ms[s]
+    }' "$CHAIN" | sort -n | cut -d' ' -f2-
+}
+
+PL_NAME=""; PL_SID=""; PL_MODEL=""; PL_RESULT=""; PL_N=""
+phase_last() {
+  # The newest phase line for sandbox <id>: PL_NAME, PL_SID, PL_MODEL, PL_RESULT, PL_N (empty when none).
+  local l; PL_NAME=""; PL_SID=""; PL_MODEL=""; PL_RESULT=""; PL_N=""
+  l="$(phase_sessions "$1" | tail -n 1)"
+  [[ -n "$l" ]] || return 0
+  IFS=' ' read -r PL_NAME PL_SID PL_MODEL PL_RESULT _ PL_N <<< "$l"   # status and resume run under IFS=tab
+  [[ "$PL_MODEL" == - ]] && PL_MODEL=""
+  return 0
+}
+
+PS_SID=""; PS_NAME=""
+phase_session_to_resume() {
+  # phase_session_to_resume <sandbox> [phase]: PS_SID, the newest session of <phase> (any phase when
+  # omitted) whose process ran, so `claude --resume` finds its transcript; PS_NAME its phase.
+  local l; PS_SID=""; PS_NAME=""
+  l="$(phase_sessions "$1" | awk -v ph="${2:-}" '(ph == "" || $1 == ph) && $5 == 1' | tail -n 1)"
+  [[ -n "$l" ]] || return 0
+  PS_NAME="${l%% *}"; l="${l#* }"; PS_SID="${l%% *}"
+  return 0
+}
+
+phase_opts() {
+  # PHASE_OPTS for <phase> of milestone <n>, with a --model or --effort the unit was given filling
+  # what the phase keys leave unset.
+  local i has_m=0 has_e=0
+  resolve_phase_opts "$1" "$2"
+  for ((i = 0; i < ${#PHASE_OPTS[@]}; i++)); do
+    [[ "${PHASE_OPTS[i]}" == --model ]] && has_m=1
+    [[ "${PHASE_OPTS[i]}" == --effort ]] && has_e=1
+  done
+  for ((i = 0; i < ${#AGENT_OPTS[@]}; i += 2)); do
+    case "${AGENT_OPTS[i]}" in
+      --model) (( has_m )) || PHASE_OPTS+=(--model "${AGENT_OPTS[i + 1]}") ;;
+      --effort) (( has_e )) || PHASE_OPTS+=(--effort "${AGENT_OPTS[i + 1]}") ;;
+    esac
+  done
+  return 0
+}
+
+phase_from_command() { printf '%s %s --sandbox %s --from-phase %s' "$SELF" "$1" "$SANDBOX" "$2"; }
+
+run_phase() {
+  # run_phase <n> <phase> [resume]: one phase as its own enter. Fresh: a new session id and the
+  # phase's brief. resume: `claude --resume` on the phase's newest session that ran, with a short
+  # prompt, keeping its context; fresh when it has none. Returns 0 done, 1 incomplete, 3 not admitted.
+  local n="$1" ph="$2" resume="${3:-}" ws before since="" sid model_id rc=0 plan="" prompt t fp
+  local claude_id=()
+  ws="$(sandbox_workspace "$SANDBOX")"
+  before="$(git -C "$ws" rev-parse -q --verify HEAD 2> /dev/null || true)"
+  phase_opts "$ph" "$n"
+  model_id="$(opts_model_id "${PHASE_OPTS[@]}")"
+  t="$(phase_timeout "$ph" "$n")"
+  [[ "$ph" != plan ]] && plan="$(phase_plan_path "$ws" "$n")"
+  PS_SID=""
+  [[ -n "$resume" ]] && phase_session_to_resume "$SANDBOX" "$ph"
+  if [[ -n "$PS_SID" ]]; then
+    sid="$PS_SID"; claude_id=(--resume "$sid")
+    # A resumed phase's handoff has to be newer than its predecessor's, not than HEAD now: the
+    # session may have committed work before it died.
+    case "$ph" in
+      implement) phase_check "$n" plan "" 0 && since="$PHASE_HC" ;;
+      review) phase_check "$n" implement "" 0 && since="$PHASE_HC" ;;
+    esac
+    prompt="Your $ph phase of milestone $n ended before the driver found its handoff committed. Continue that phase from where it stopped: read git status and git log first, finish the steps this phase owns, commit every change, and commit $(phase_handoff_path "$n" "$ph") last, with nothing after it. Do only this phase's steps: the phases after it run as their own processes."
+    fp="$LOGS/milestone-$n-$ph.resume.prompt"
+    printf '%s\n' "$prompt" > "$fp"
+    log "milestone $n: resuming the $ph phase's session $sid by id"
+  else
+    sid="$(new_session_id)"; claude_id=(--session-id "$sid"); since="$before"
+    fp="$LOGS/milestone-$n-$ph.prompt"
+    phase_brief "$n" "$ph" "$plan" > "$fp"
+    prompt="$(cat "$fp")"
+    local foreign; foreign="$(phase_foreign_steps "$ph" < "$fp" | paste -sd, - | sed 's/,/, /g')"
+    [[ -z "$foreign" ]] || log "milestone $n: warning: the $ph brief names $foreign, owned by another phase (from the notes or the standing rules); $fp"
+  fi
+  phase_line "$ph" "$n" "$SANDBOX" "$sid" "$model_id" started
+  sandbox_call "$LOGS/milestone-$n-$ph.log" enter "$SANDBOX" --timeout "$t" "${RES[@]}" "${TAGS[@]}" --json -- \
+    claude --dangerously-skip-permissions --output-format text "${claude_id[@]}" "${PHASE_OPTS[@]}" -p "$prompt" || rc=$?
+  if (( rc == 3 && ADMISSION_REFUSED )); then
+    phase_line "$ph" "$n" "$SANDBOX" "$sid" "$model_id" not-admitted
+    log "milestone $n: not admitted; unit stops at the $ph phase, before any later phase and the gate. When admission allows:"
+    log "  $(phase_from_command "$n" "$ph")"
+    return 3
+  fi
+  (( rc )) && log "milestone $n: claude exited $rc in the $ph phase; its handoff, not the exit, decides"
+  if phase_check "$n" "$ph" "$since" 1; then
+    phase_line "$ph" "$n" "$SANDBOX" "$sid" "$model_id" done
+    log "milestone $n: $ph phase done: $PHASE_WHY at ${PHASE_HC:0:12}"
+    return 0
+  fi
+  phase_line "$ph" "$n" "$SANDBOX" "$sid" "$model_id" incomplete
+  log "milestone $n: the $ph phase is incomplete: $PHASE_WHY. Unit stops: no later phase and no gate. Resume it:"
+  log "  $(phase_from_command "$n" "$ph")"
+  return 1
+}
+
+run_chain() {
+  # run_chain <n> <from> [resume] <post-turn gate selection>: the phases from <from> in order, each
+  # started only when the one before it is done, then the gate once. <resume> resumes <from>'s own
+  # session; the phases after it always start fresh.
+  local n="$1" from="$2" resume="$3" select="$4" ph prev="" on=0 rc=0
+  for ph in "${PHASE_NAMES[@]}"; do
+    if (( ! on )); then
+      if [[ "$ph" != "$from" ]]; then prev="$ph"; continue; fi
+      on=1
+      if [[ -n "$prev" ]] && ! phase_check "$n" "$prev" "" 0; then
+        log "milestone $n: the $ph phase cannot start: the $prev phase is not done ($PHASE_WHY). Unit stops. Resume that phase:"
+        log "  $(phase_from_command "$n" "$prev")"
+        return 1
+      fi
+      run_phase "$n" "$ph" "$resume" || return $?
+    else
+      run_phase "$n" "$ph" || return $?
+    fi
+  done
+  run_gate "$n" "$select" || return $?
+  log "milestone $n done: $(date -Is). Branch agent-sandbox/$SANDBOX holds the work."
 }
 
 # ---------------------------------------------------------------- the unit's body
@@ -1917,15 +2316,36 @@ inside_body() {
   fi
 
   if [[ -n "$CONTINUE" ]]; then
-    # A follow-up turn in the sandbox's last conversation: owner actions done, a
-    # correction from another milestone, a reading to re-take. No gate; the
-    # supervisor reads the transcript and decides.
+    # A follow-up turn in the sandbox's last conversation: owner actions done, a correction from
+    # another milestone, a reading to re-take, a fix after a failed gate. No gate; the supervisor
+    # reads the transcript and decides. It resumes the newest phase session that ran by its id, on
+    # that phase's model, never `-c`: after a phase split the newest session is not necessarily the
+    # one meant (KTD3). After a chain that is the review session, which is what a finishing turn
+    # after a failed gate needs. A sandbox with no phase line (a run from before them) keeps -c.
     [[ -n "$SANDBOX" ]] || die "--continue needs --sandbox ID"
     local stamp; stamp="$(date +%Y%m%dT%H%M%S)"
     log "=== continue in $SANDBOX (unit $UNIT): $(date -Is) ==="
-    sandbox_call "$LOGS/continue-$stamp.log" enter "$SANDBOX" --timeout "$TIMEOUT" "${RES[@]}" "${TAGS[@]}" --json -- \
-      claude --dangerously-skip-permissions --output-format text "${AGENT_OPTS[@]}" -c -p "$CONTINUE" || rc=$?
-    (( rc == 3 && ADMISSION_REFUSED )) && { log "continue: not admitted; unit stops"; return 3; }
+    phase_session_to_resume "$SANDBOX"
+    if [[ -z "$PS_SID" ]]; then
+      sandbox_call "$LOGS/continue-$stamp.log" enter "$SANDBOX" --timeout "$TIMEOUT" "${RES[@]}" "${TAGS[@]}" --json -- \
+        claude --dangerously-skip-permissions --output-format text "${AGENT_OPTS[@]}" -c -p "$CONTINUE" || rc=$?
+      (( rc == 3 && ADMISSION_REFUSED )) && { log "continue: not admitted; unit stops"; return 3; }
+    else
+      local ph="$PS_NAME" sid="$PS_SID" model_id
+      if [[ "$ph" == single ]]; then PHASE_OPTS=("${AGENT_OPTS[@]}"); else phase_opts "$ph" "$n"; fi
+      model_id="$(opts_model_id "${PHASE_OPTS[@]}")"
+      log "continue: resuming the $ph session $sid by id"
+      phase_line "$ph" "$n" "$SANDBOX" "$sid" "$model_id" started
+      sandbox_call "$LOGS/continue-$stamp.log" enter "$SANDBOX" --timeout "$TIMEOUT" "${RES[@]}" "${TAGS[@]}" --json -- \
+        claude --dangerously-skip-permissions --output-format text --resume "$sid" "${PHASE_OPTS[@]}" -p "$CONTINUE" || rc=$?
+      if (( rc == 3 && ADMISSION_REFUSED )); then
+        phase_line "$ph" "$n" "$SANDBOX" "$sid" "$model_id" not-admitted
+        log "continue: not admitted; unit stops"; return 3
+      fi
+      # A finishing turn has no artifact contract: its exit is all there is to record.
+      if (( rc )); then phase_line "$ph" "$n" "$SANDBOX" "$sid" "$model_id" incomplete
+      else phase_line "$ph" "$n" "$SANDBOX" "$sid" "$model_id" done; fi
+    fi
     (( rc )) && log "continue: claude exited $rc"
     log "continue done $(date -Is): $LOGS/continue-$stamp.log"
     return 0
@@ -1935,6 +2355,16 @@ inside_body() {
     [[ -n "$SANDBOX" ]] || die "--gate needs --sandbox ID"
     log "=== gate only, milestone $n in $SANDBOX (unit $UNIT): $(date -Is) ==="
     run_gate "$n"
+    return
+  fi
+
+  if [[ -n "$FROM_PHASE" ]]; then
+    # A phase-scoped relaunch (KTD3, KTD7): that phase's own session resumed by id on its model, then
+    # the phases after it and the gate. The header carries the phase after the closing "===", where
+    # grade.py's RE_CONTINUE (not end-anchored) still reads the line as it always has.
+    [[ -n "$SANDBOX" ]] || die "--from-phase needs --sandbox ID"
+    log "=== continue in $SANDBOX (unit $UNIT): $(date -Is) === phase=$FROM_PHASE"
+    run_chain "$n" "$FROM_PHASE" resume "$post_turn"
     return
   fi
 
@@ -1956,22 +2386,7 @@ inside_body() {
   fi
 
   log "=== milestone $n in $SANDBOX (unit $UNIT): $(date -Is) ==="
-  local sid model_id
-  sid="$(new_session_id)"; model_id="$(opts_model_id "${AGENT_OPTS[@]}")"
-  phase_line single "$n" "$SANDBOX" "$sid" "$model_id" started
-  milestone_prompt "$n" > "$LOGS/milestone-$n.prompt"
-  sandbox_call "$LOGS/milestone-$n.log" enter "$SANDBOX" --timeout "$TIMEOUT" "${RES[@]}" "${TAGS[@]}" --json -- \
-    claude --dangerously-skip-permissions --output-format text --session-id "$sid" "${AGENT_OPTS[@]}" -p "$(cat "$LOGS/milestone-$n.prompt")" || rc=$?
-  if (( rc == 3 && ADMISSION_REFUSED )); then
-    phase_line single "$n" "$SANDBOX" "$sid" "$model_id" not-admitted
-    log "milestone $n: not admitted; unit stops"; return 3
-  fi
-  # The exit code decides done here; U4's phases are decided by their committed artifacts (KTD4).
-  if (( rc )); then phase_line single "$n" "$SANDBOX" "$sid" "$model_id" incomplete
-  else phase_line single "$n" "$SANDBOX" "$sid" "$model_id" done; fi
-  (( rc )) && log "milestone $n: claude exited $rc"
-  run_gate "$n" "$post_turn" || return $?
-  log "milestone $n done: $(date -Is). Branch agent-sandbox/$SANDBOX holds the work."
+  run_chain "$n" plan "" "$post_turn"
 }
 
 # ---------------------------------------------------------------- launch
@@ -1981,22 +2396,28 @@ launch_unit() {
   export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
   export DBUS_SESSION_BUS_ADDRESS="${DBUS_SESSION_BUS_ADDRESS:-unix:path=$XDG_RUNTIME_DIR/bus}"
   t="$(to_seconds "$TIMEOUT")"; g="$(to_seconds "$GATE_TIMEOUT")"
+  # One unit per attempt (KTD2): a milestone's three phases, or a --from-phase relaunch's remaining
+  # ones, run inside it, so its ceiling is their timeouts, the gate and five minutes.
   case "$kind" in
-    milestone) max=$(( t + g + 300 )) ;;   # the turn, the gate, five minutes
-    continue)  max=$(( t + 300 )) ;;
+    milestone) max=$(( $(phase_runtime_seconds "$n" plan) + g + 300 )) ;;
+    continue)  if [[ -n "$FROM_PHASE" ]]; then max=$(( $(phase_runtime_seconds "$n" "$FROM_PHASE") + g + 300 ))
+               else max=$(( t + 300 )); fi ;;
     gate)      max=$(( g + 300 )) ;;
   esac
   stamp="$(date +%Y%m%dT%H%M%S)"
   unit="milestone-$(printf '%s' "$PROJECT" | tr -c 'A-Za-z0-9_.-' '-')-$n-$stamp"
   out="$LOGS/unit-$unit.out"
   resolve_resources "$n"
+  # A phase-scoped relaunch carries that phase's model on its argv, so the unit shows what it runs.
+  [[ -n "$FROM_PHASE" ]] && { phase_opts "$FROM_PHASE" "$n"; AGENT_OPTS=("${PHASE_OPTS[@]}"); }
   lane="$(resolve_lane "$n")"
 
   local inner=("$SELF" --inside "$n" --unit "$unit" "${RES[@]}" "${AGENT_OPTS[@]}" --tag "unit=$unit" --tag "milestone=$n" --tag "lane=$lane")
   [[ -n "$SANDBOX" ]] && inner+=(--sandbox "$SANDBOX")
   (( DEPLOY )) && inner+=(--deploy)
   [[ -n "$NOTE" ]] && inner+=(--note "$NOTE")
-  [[ "$kind" == continue ]] && inner+=(--continue "$CONTINUE")
+  [[ "$kind" == continue && -z "$FROM_PHASE" ]] && inner+=(--continue "$CONTINUE")
+  [[ -n "$FROM_PHASE" ]] && inner+=(--from-phase "$FROM_PHASE")
   [[ "$kind" == gate ]] && inner+=(--gate)
 
   local cmd=(systemd-run --user --collect "--unit=$unit"
@@ -2019,7 +2440,9 @@ launch_unit() {
     exit 2
   fi
 
-  log "=== launch $kind $n${SANDBOX:+ in $SANDBOX} as $unit: $(date -Is) ==="
+  # A --from-phase relaunch is a continue launch, counted by budget_state and grade.py exactly as one;
+  # its phase rides after the closing "===", where neither side's pattern (not end-anchored) looks.
+  log "=== launch $kind $n${SANDBOX:+ in $SANDBOX} as $unit: $(date -Is) ===${FROM_PHASE:+ phase=$FROM_PHASE}"
   local rc=0
   "${cmd[@]}" || rc=$?
   (( rc )) && { log "systemd-run refused $unit (exit $rc); nothing launched"; exit 1; }
@@ -2154,6 +2577,7 @@ log_segment() {
 
 # Per-row facts, filled by judge_row.
 J_LABEL=""; J_UNIT=""; J_REPORT=""; J_401=""; J_LAST=""; J_DIRTY=""
+J_PHASE=""; J_PHASE_OPEN=0; J_PHASE_SID=""; J_PHASE_MODEL=""; J_PHASE_RESULT=""; J_PHASE_N=""
 judge_row() {
   local id="$1" state="$2" start="$6" end="$7" unit="$8" m="$9" ws="${10}" stdout="${12}"
   J_UNIT="gone"; [[ "$unit" != "-" && "$UNITS_UP" == *" $unit "* ]] && J_UNIT="up"
@@ -2170,6 +2594,22 @@ judge_row() {
   aseg="$(agent_turn_segment "$stdout")"
   J_401="no"; printf '%s\n%s\n' "$seg" "$aseg" | grep -Eq '(^|[^0-9])401([^0-9]|$)' && J_401="yes"
   J_LAST="$(printf '%s\n' "$seg" | grep -v '^[[:space:]]*$' | tail -n 1 | cut -c1-100 || true)"   # an empty log matches nothing; not an error
+  # The newest phase line chain.log holds for this sandbox (U5). A phase chain that stopped -- its last
+  # phase incomplete, not admitted, or started by a unit that is gone -- is that phase's to resume,
+  # never `vanished`; a 401 in it still reads auth-expired first, since only a re-login fixes that.
+  phase_last "$id"
+  J_PHASE=""; J_PHASE_OPEN=0; J_PHASE_SID="$PL_SID"; J_PHASE_MODEL="$PL_MODEL"; J_PHASE_RESULT="$PL_RESULT"; J_PHASE_N="$PL_N"
+  phase_valid "$PL_NAME" && J_PHASE="$PL_NAME"
+  if [[ -n "$J_PHASE" && ( "$state" == crashed || "$state" == finished ) ]]; then
+    if [[ "$J_UNIT" == up ]]; then
+      # Between phases, or in the gate after review: the unit is still working.
+      [[ "$PL_RESULT" == started || "$PL_RESULT" == done ]] && { J_LABEL="running"; return 0; }
+    elif [[ "$PL_RESULT" == started || "$PL_RESULT" == incomplete || "$PL_RESULT" == not-admitted ]]; then
+      J_PHASE_OPEN=1
+      if [[ "$J_401" == yes ]]; then J_LABEL="auth-expired"; else J_LABEL="phase-incomplete:$J_PHASE"; fi
+      return 0
+    fi
+  fi
   case "$state" in
     running|waiting) J_LABEL="$state" ;;
     orphaned) J_LABEL="orphaned" ;;
@@ -2240,14 +2680,26 @@ gate_in_flight_warning() {
 resume_command() {
   # Sets CMD (array) and NOTE_LINE for a judged row; CMD empty when none derives.
   local id="$1" container="$5" m="$9"
+  [[ "$m" =~ ^[0-9]+$ ]] || m="$J_PHASE_N"
   local self_cmd=("$SELF"); [[ "$m" =~ ^[0-9]+$ ]] && self_cmd+=("$m")
+  local where="the $J_PHASE phase (session ${J_PHASE_SID:--}, model ${J_PHASE_MODEL:-the session default})"
   CMD=(); NOTE_LINE=""
   case "$J_LABEL" in
+    phase-incomplete:*)
+      # The phase's own session, resumed by id on that phase's model, then the phases after it and
+      # the gate: one command finishes the chain.
+      NOTE_LINE="$where did not finish (last phase line: $J_PHASE_RESULT). --from-phase resumes that session by id on the $J_PHASE model, then runs the phases after it and the gate:"
+      CMD=("${self_cmd[@]}" --sandbox "$id" --from-phase "$J_PHASE") ;;
     vanished)
       CMD=("${self_cmd[@]}" --sandbox "$id" --continue "The previous turn of milestone $m ended without a record: its container vanished (${4}). Read git status and git log in the worktree, finish the milestone's exit criteria, write $REPORT_DIR/milestone-$m.md and commit.") ;;
     auth-expired)
       NOTE_LINE="owner: the token this agent held was revoked (a 401 ends its segment; a host re-login does that). Log in again on the host before issuing:"
-      CMD=("${self_cmd[@]}" --sandbox "$id" --continue "The previous turn of milestone $m ended when its credentials were revoked (401). Read git status and git log in the worktree, finish the milestone's exit criteria, write $REPORT_DIR/milestone-$m.md and commit.") ;;
+      if (( J_PHASE_OPEN )); then
+        NOTE_LINE="owner: the token this agent held was revoked in $where (a 401 ends its segment; a host re-login does that). Log in again on the host before issuing:"
+        CMD=("${self_cmd[@]}" --sandbox "$id" --from-phase "$J_PHASE")
+      else
+        CMD=("${self_cmd[@]}" --sandbox "$id" --continue "The previous turn of milestone $m ended when its credentials were revoked (401). Read git status and git log in the worktree, finish the milestone's exit criteria, write $REPORT_DIR/milestone-$m.md and commit.")
+      fi ;;
     finished-unrecorded)
       if [[ "$m" =~ ^[0-9]+$ ]]; then CMD=("$SELF" "$m" --sandbox "$id" --gate)
       else NOTE_LINE="no milestone tag on this record; run the gate by hand"; fi ;;
@@ -2269,6 +2721,7 @@ do_resume() {
     log "  evidence: ${f[3]}"
     log "  unit ${f[7]}: $J_UNIT; report: $J_REPORT; dirty files: $J_DIRTY; 401 in segment: $J_401"
     log "  last output: ${J_LAST:--}"
+    [[ -n "$J_PHASE" ]] && log "  phase: $J_PHASE session=${J_PHASE_SID:--} model=${J_PHASE_MODEL:--} result=$J_PHASE_RESULT"
     resume_command "${f[@]}"
     [[ -n "$NOTE_LINE" ]] && log "  $NOTE_LINE"
     if ((${#CMD[@]} == 0)); then log "  no finishing command derives from this state"; continue; fi
@@ -2287,12 +2740,16 @@ do_resume() {
         continue
       fi
       log "  auto-recover: the host re-authenticated while this turn held the old token; issuing once $(date -Is)"
-      (cd "$REPO" && "${CMD[@]}") 2>&1 | tee -a "$CHAIN" || log "  auto-recover issue failed (exit ${PIPESTATUS[0]})"
+      # The issued driver writes its own chain.log lines; copying its output there as well would
+      # write its launch line twice, and budget_state would count one finishing turn as two.
+      local irc=0; (cd "$REPO" && "${CMD[@]}") 2>&1 || irc=$?
+      (( irc == 0 )) || log "  auto-recover issue failed (exit $irc)"
       continue
     fi
     if (( ISSUE )); then
       log "  issuing $(date -Is)"
-      (cd "$REPO" && "${CMD[@]}") 2>&1 | tee -a "$CHAIN" || log "  issue failed (exit ${PIPESTATUS[0]})"
+      local irc=0; (cd "$REPO" && "${CMD[@]}") 2>&1 || irc=$?   # its own lines reach chain.log once (above)
+      (( irc == 0 )) || log "  issue failed (exit $irc)"
     fi
   done <<< "$rows"
   (( any )) || echo "nothing to resume: every sandbox of $PROJECT is running or finished"
@@ -5064,6 +5521,7 @@ sys.exit(0 if sys.argv[2] in g.PRICES else 1)' "$grade" "$id" 2>/dev/null; then
     echo "MODEL_$ph=$model"
     echo "MODEL_${ph}_ID=$id$priced"
     echo "EFFORT_$ph=$(resolve_phase_effort "$ph" "$n")"
+    echo "TIMEOUT_$ph=$(phase_timeout "$ph" "$n")"
   done
   bad="$(model_ceiling_violations "$n" | paste -sd, - | sed 's/,/, /g')"
   if [[ -z "$bad" ]]; then echo "MODEL_CEILING=ok"; else echo "MODEL_CEILING=refused: $bad"; fi
@@ -5100,12 +5558,25 @@ do_prompt() {
   [[ -f "$REPO/$MILESTONES_FILE" ]] || die "no milestones file $MILESTONES_FILE: set MILESTONES_FILE in .milestones/config"
   [[ -n "$(milestone_section "$n")" ]] || die "no '## Milestone $n' section in $MILESTONES_FILE"
   acceptance_launch_check "$n" >&2   # chain.log and stderr: stdout is the prompt itself
-  milestone_prompt "$n" > "$LOGS/milestone-$n.prompt"
+  # A launch sends three briefs, one per phase, each written to logs/milestones/milestone-<n>-<phase>.prompt;
+  # the implement and review briefs name the plan path the plan handoff will give, which does not
+  # exist yet. All three, each under a header line, are printed and written to milestone-<n>.prompt.
+  local ph foreign
+  for ph in "${PHASE_NAMES[@]}"; do
+    phase_brief "$n" "$ph" > "$LOGS/milestone-$n-$ph.prompt"
+    foreign="$(phase_foreign_steps "$ph" < "$LOGS/milestone-$n-$ph.prompt" | paste -sd, - | sed 's/,/, /g')"
+    [[ -z "$foreign" ]] || echo "warning: the $ph brief names $foreign, owned by another phase" >&2
+  done
+  for ph in "${PHASE_NAMES[@]}"; do
+    echo "===== the $ph phase's brief: logs/milestones/milestone-$n-$ph.prompt ====="
+    cat "$LOGS/milestone-$n-$ph.prompt"
+  done > "$LOGS/milestone-$n.prompt"
   cat "$LOGS/milestone-$n.prompt"
 }
 
 # ---------------------------------------------------------------- dispatch
 if [[ "$VERB" != mutate && -n "$MUTATE_STEPS" ]]; then die "--steps belongs to mutate"; fi
+[[ -z "$VERB" || -z "$FROM_PHASE" ]] || die "--from-phase belongs to a relaunch: run-milestones.sh N --sandbox ID --from-phase <phase>"
 if [[ "$VERB" != mutate && -n "$MUTATE_WHERE" ]]; then die "--where belongs to mutate"; fi
 if [[ "$VERB" != mutate && "$VERB" != approve && -n "$MUTATE_REF" ]]; then die "--ref belongs to mutate and approve"; fi
 if [[ "$VERB" != accept ]] && (( ACCEPT_INIT || ACCEPT_FORCE )) || [[ "$VERB" != accept && -n "$ACCEPT_CRITERION$ACCEPT_CONTEXT" ]]; then
@@ -5156,15 +5627,36 @@ if (( ${#MILESTONES[@]} > 1 )); then
   die "one milestone per launch (asked for ${MILESTONES[*]}): the supervisor reviews between milestones, so a chain inside one unit would skip that review. Launch ${MILESTONES[0]}, review, then the next."
 fi
 
+continue_milestone() {
+  # The milestone a --continue or --from-phase relaunch of $SANDBOX is for: the number given, else the
+  # sandbox's milestone tag. The unit is tagged milestone=<n>, and integrate reads that tag back: never a word.
+  local flag="$1" n="${MILESTONES[0]:-}" found=""
+  if [[ -z "$n" ]]; then
+    n="$(sandbox_milestone_tag "$SANDBOX")"
+    [[ -n "$n" ]] && found=" that is a number (found \"$n\")"
+    [[ "$n" =~ ^[0-9]+$ ]] || die "$flag: sandbox $SANDBOX has no milestone tag$found; name the milestone: $(basename "$SELF") N --sandbox $SANDBOX $flag ..."
+  fi
+  echo "$n"
+}
+
+if [[ -n "$FROM_PHASE" ]]; then
+  # A phase-scoped relaunch: the phase's own session resumed by id, then the rest of the chain and the
+  # gate. It is a finishing turn for the budgets, guarded like --continue.
+  phase_valid "$FROM_PHASE" || die "--from-phase '$FROM_PHASE': the phases are plan, implement and review"
+  [[ -z "$CONTINUE" ]] && (( ! GATE_ONLY )) || die "--from-phase is a relaunch of its own: not with --continue or --gate"
+  [[ -n "$SANDBOX" ]] || die "--from-phase needs --sandbox ID: it resumes that sandbox's phase"
+  n="$(continue_milestone --from-phase)"
+  require_gate
+  model_ceiling_check "$n"
+  budget_guard "$n" continue "$SANDBOX"
+  launch_unit continue "$n"
+  emit_event stage "$n" "$(json_obj stage=finishing-turn applied:=1 phase="$FROM_PHASE" note="--from-phase $FROM_PHASE launched in $SANDBOX")"
+  exit 0
+fi
+
 if [[ -n "$CONTINUE" ]]; then
   [[ -n "$SANDBOX" ]] || die "--continue needs --sandbox ID"
-  n="${MILESTONES[0]:-}"
-  if [[ -z "$n" ]]; then
-    # The unit is tagged milestone=<n>, and integrate reads that tag back: never a word.
-    n="$(sandbox_milestone_tag "$SANDBOX")"
-    found=""; [[ -n "$n" ]] && found=" that is a number (found \"$n\")"
-    [[ "$n" =~ ^[0-9]+$ ]] || die "--continue: sandbox $SANDBOX has no milestone tag$found; name the milestone: $(basename "$SELF") N --sandbox $SANDBOX --continue \"...\""
-  fi
+  n="$(continue_milestone --continue)"
   model_ceiling_check "$n"
   budget_guard "$n" continue "$SANDBOX"
   launch_unit continue "$n"
