@@ -179,6 +179,22 @@ Delivery evidence is one thing only: a sealed bundle directly under `logs/milest
 
 A refusal or failure after the merge pushes nothing and keeps the merge local; the log names the pre-merge sha and the `git reset --hard` that drops it, or on a re-run the unpushed commits. Fix forward on the integration branch, or with a finishing turn merged again, and rerun `integrate`. When a later milestone builds on an earlier one that was still moving, it merges that branch first and again before its own exit measurements; write that into its notes. Run `ce-compound mode:non-interactive` on the host for anything the supervisor itself learned during review and coordination.
 
+#### Before another gate attempt
+
+After a gate fails, and before an `integrate` or `--gate` that would gate the same code again, ask what the recorded evidence says:
+
+```
+uv run ~/.claude/skills/milestone-supervisor/grade.py compare N
+```
+
+Always through `uv run`: the answer comes from duckdb, and a bare `python3` answers `unknown`. Act on its `retry` line:
+
+- `retry-once`: one more gate on the same code. The next ask after that retry answers `decline`.
+- `decline`: spend no gate on that code. Fix what the answer names (the toolchain that moved, the step that fails across trees), then gate the fix.
+- `unchanged`: the evidence says nothing either way; decide as you would without it.
+
+The driver records the same answer on the attempt as a `retry` event and refuses nothing, so a gate spent against a `decline` shows in the report as advice ignored. `run-milestones.sh spend N` shows the attempt budgets as `budget_guard` counts them, with the failed gates split into environment and code failures. A comparison verdict never grounds a budget extension: `approve --as supervisor` refuses a budget entry whose only support is its comparison field.
+
 After the push, record the grade:
 
 ```

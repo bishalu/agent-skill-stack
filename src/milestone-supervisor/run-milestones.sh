@@ -295,6 +295,14 @@
 # else HEAD. One line per item is appended to .milestones/approvals/N.md in the format at
 # APPROVAL_LINE_RE, and that file alone is committed; it refuses while the file has uncommitted
 # edits. Readers use the committed file and ignore any line not in that exact format.
+# A budget entry may carry comparison=<verdict> (APPROVE_COMPARISON), the comparison answer
+# consulted before it; `approve --as supervisor` refuses a budget entry whose only support is that
+# field, with no --reason of its own (R26). budget_guard's self-grant always gives one.
+#
+# The comparison, consulted: at a --gate or integrate gate that follows a failed gate of N, and
+# before a budget extension, the driver runs `uv run grade.py compare N` and records the answer
+# (a retry event, or comparison= on the budget event). It refuses nothing on it: acting on the
+# advice is the supervisor's. spend N is read-only and prints the counts budget_guard acts on.
 #
 # mutate N <patch> [--ref REF] [--steps name,name] [--where host|sandbox] [--sandbox ID], from the
 # host checkout. --where overrides INTEGRATE_GATE_WHERE for this run only, so an inconclusive verdict
@@ -1666,7 +1674,7 @@ sandbox_call() {
 # ---------------------------------------------------------------- arguments
 MUTATE_PATCH=""; MUTATE_REF=""; MUTATE_STEPS=""; MUTATE_WHERE=""; MUTATE_EXIT=2
 ACCEPT_INIT=0; ACCEPT_FORCE=0; ACCEPT_CRITERION=""; ACCEPT_EVIDENCE=""; ACCEPT_CONTEXT=""
-APPROVE_KIND=""; APPROVE_ITEMS=(); APPROVE_AS=""; APPROVE_REASON="${APPROVE_REASON:-}"
+APPROVE_KIND=""; APPROVE_ITEMS=(); APPROVE_AS=""; APPROVE_REASON="${APPROVE_REASON:-}"; APPROVE_COMPARISON="${APPROVE_COMPARISON:-}"
 VERB=""; INTEGRATE_ID=""; SANDBOX=""; DEPLOY=0; NOTE=""; CONTINUE=""; INSIDE=""; UNIT=""; GATE_ONLY=0; ISSUE=0; AUTO_RECOVER=0
 MILESTONES=(); RES=(); TAGS=(); AGENT_OPTS=()
 while (($#)); do
@@ -2355,7 +2363,7 @@ path_blob() {
 # (path, blob), gate-definition (hash: the gate definition hash), budget (budget). blob is the
 # path's object id at the candidate head, "none" for a deleted path. Readers take the file as
 # committed at the commit they check, and ignore every line not in exactly this form.
-APPROVAL_LINE_RE='^- approved ([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}([+-][0-9]{2}:[0-9]{2}|Z)) milestone=([0-9]+) kind=(criterion-waiver|weakening|gate-config|gate-definition|budget) hit=([a-z-]+) path=("[^"]+"|-) blob=([0-9a-f]{40}|[0-9a-f]{64}|none|-) hash=([0-9a-f]{64}|-) criterion=([0-9]+\.c[0-9]+|-) budget=([A-Za-z0-9_.-]+|-) confirm="(approve ([0-9]+) ([a-z-]+)|-)"( by=(owner|supervisor))?( reason="[^"]*")?$'
+APPROVAL_LINE_RE='^- approved ([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}([+-][0-9]{2}:[0-9]{2}|Z)) milestone=([0-9]+) kind=(criterion-waiver|weakening|gate-config|gate-definition|budget) hit=([a-z-]+) path=("[^"]+"|-) blob=([0-9a-f]{40}|[0-9a-f]{64}|none|-) hash=([0-9a-f]{64}|-) criterion=([0-9]+\.c[0-9]+|-) budget=([A-Za-z0-9_.-]+|-) confirm="(approve ([0-9]+) ([a-z-]+)|-)"( by=(owner|supervisor))?( reason="[^"]*")?( comparison=([a-z-]+))?$'
 
 approval_entries() {
   # approval_entries <n> <commit>: the valid entries of .milestones/approvals/<n>.md as committed
@@ -2904,6 +2912,7 @@ do_integrate() {
     fi
     GATE_BUNDLE="$REPO/$evrel"; GATE_TREE="$DV_TREE"; GATE_DEF="$DV_DEF"; GATE_COUNTS="$DV_COUNTS"; ewhere="$DV_WHERE"
   else
+    retry_consult "$n" integrate
     if [[ "$gwhere" == sandbox ]]; then sandbox_integration_gate "$n" "$head" "$(resolve_lane "$n")" || grc=$?
     else host_gate "$n" "$head" || grc=$?; fi
     [[ -z "$GATE_REFUSED" ]] || { int_event fail failure_class=environment detail="$GATE_REFUSED"; kept "refused: $GATE_REFUSED"; exit 2; }
@@ -3937,6 +3946,15 @@ do_approve() {
     [[ "$kind" != criterion-waiver ]] \
       || die "approve --as supervisor refused: a criterion waiver says a criterion was met without evidence, so it is the owner's. Nothing written."
     by=supervisor
+    # R26, enforced for the one case a comparison verdict can reach: a self-granted budget
+    # extension. A verdict is never sufficient grounds for one, so an entry whose only supporting
+    # evidence would be its comparison field is refused. Weakening and gate-config approvals stay
+    # unconditional under APPROVAL_MODE=supervisor; nothing puts a verdict in theirs (KTD5).
+    if [[ "$kind" == budget && -n "$APPROVE_COMPARISON" ]]; then
+      local why="${APPROVE_REASON//[[:space:]]/}"
+      [[ -n "$why" && "$why" != "$APPROVE_COMPARISON" ]] \
+        || die "approve --as supervisor refused: the only evidence for this budget extension is the comparison verdict '$APPROVE_COMPARISON', and a verdict alone never grants an attempt (R26). Give the reason the budget should extend with --reason. Nothing written."
+    fi
   else
     # Consent is typed by the owner at a terminal. Nothing is read or written before this check, and
     # there is no flag or variable that stands in for it.
@@ -3944,10 +3962,15 @@ do_approve() {
   fi
   rel=".milestones/approvals/$n.md"; f="$REPO/$rel"
   at="$(date -Is)"
+  [[ -z "$APPROVE_COMPARISON" || "$APPROVE_COMPARISON" =~ ^[a-z-]+$ ]] \
+    || die "approve: comparison '$APPROVE_COMPARISON' is not a verdict word. Nothing written."
   entry() {
     local confirm="approve $n $kind" tail=""
     if [[ "$by" == supervisor ]]; then confirm="-"; tail=" by=supervisor reason=\"${APPROVE_REASON:-recorded by the supervisor under APPROVAL_MODE=supervisor}\""
     else tail=" by=owner"; fi
+    # A budget extension carries the comparison answer consulted before it in its own field, so
+    # the R26 rule above matches a structured value rather than free text.
+    [[ "$kind" != budget || -z "$APPROVE_COMPARISON" ]] || tail+=" comparison=$APPROVE_COMPARISON"
     printf -- '- approved %s milestone=%s kind=%s hit=%s path=%s blob=%s hash=%s criterion=%s budget=%s confirm="%s"%s' \
       "$at" "$n" "$kind" "$1" "$2" "$3" "$4" "$5" "$6" "$confirm" "$tail"
   }
@@ -4032,8 +4055,64 @@ do_approve() {
       blob="$(sed -n 's/.* blob=\([^ ]*\) .*/\1/p' <<< "$e" | grep -v '^-$' || true)" \
       hash="$(sed -n 's/.* hash=\([^ ]*\) .*/\1/p' <<< "$e" | grep -v '^-$' || true)" \
       criterion="$(sed -n 's/.* criterion=\([^ ]*\) .*/\1/p' <<< "$e" | grep -v '^-$' || true)" \
-      confirmed_at="$at" detail="${APPROVE_REASON:-typed by the owner at a terminal}")"
+      confirmed_at="$at" detail="${APPROVE_REASON:-typed by the owner at a terminal}" \
+      comparison="$(sed -n 's/.* comparison=\([a-z-]*\)$/\1/p' <<< "$e")")"
   done
+}
+
+# ---------------------------------------------------------------- the comparison, consulted (U10)
+# The driver asks `grade.py compare` at two points and records the answer; it never acts on it.
+# Acting on a retry verdict is the supervisor's (SKILL.md's retry rule): the driver runs each gate
+# step once, an attempt is a fresh invocation, and the supervisor is what decides to invoke again.
+# A derived value never refuses a gate the supervisor asked for (R11, KTD4).
+#
+# Through uv, never through python3: compare's answer comes from duckdb, which the host's python3
+# does not have, so the bare form would record `unknown` as every reason with nothing to notice.
+CMP_VERDICTS="suspected-nondeterminism environment-associated step-history repeat first-observation unknown insufficient-reach"
+CMP_VERDICT=""; CMP_ADVICE=""; CMP_LAYER=""; CMP_STEP=""; CMP_BUNDLE=""; CMP_TREE=""; CMP_REASON=""
+CMP_ROW=""; CMP_ENGINE=""; CMP_LATEST_FAILED=""
+compare_consult() {
+  # compare_consult <n>: the comparison answer about milestone <n>'s latest bundle into CMP_*.
+  # Every failure lands on verdict unknown with the reason, so a caller never branches on it.
+  local n="$1" grade out rc=0
+  CMP_VERDICT=unknown; CMP_ADVICE=unchanged; CMP_LAYER="no data"; CMP_STEP=""; CMP_BUNDLE=""; CMP_TREE=""
+  CMP_ROW=unknown; CMP_ENGINE=""; CMP_LATEST_FAILED=""; CMP_REASON=""
+  grade="$(dirname "$SELF")/grade.py"
+  if [[ ! -f "$grade" ]]; then CMP_REASON="no grade.py beside the driver"; return 0; fi
+  if ! command -v uv > /dev/null 2>&1; then CMP_REASON="uv is not on PATH, so compare could not resolve duckdb"; return 0; fi
+  out="$(timeout "${COMPARE_TIMEOUT:-120}" uv run --quiet "$grade" compare "$n" --project "$REPO" --json 2> /dev/null)" || rc=$?
+  if (( rc )) || [[ -z "$out" ]]; then CMP_REASON="uv run grade.py compare exited $rc"; return 0; fi
+  local fields
+  fields="$(python3 -c '
+import json, sys
+try:
+    a = json.loads(sys.stdin.read())
+except ValueError:
+    print("unknown\tunchanged\tno data\t\t\t\tcompare printed something that is not JSON\tunknown\t\t")
+    raise SystemExit
+q, t, adv = a.get("question") or {}, a.get("this") or {}, a.get("advice") or {}
+f = [a.get("verdict"), adv.get("retry"), a.get("layer"), q.get("step"), q.get("bundle"), t.get("tree"),
+     "%s%s" % (a.get("reason") or "", ("; " + adv["why"]) if adv.get("why") else ""), adv.get("row"),
+     a.get("engine"), "1" if a.get("latest_failed") else "0"]
+print("\t".join(" ".join(str(x or "").split()) for x in f))' <<< "$out" 2> /dev/null)" || fields=""
+  [[ -n "$fields" ]] || { CMP_REASON="compare's answer could not be read"; return 0; }
+  IFS=$'\t' read -r CMP_VERDICT CMP_ADVICE CMP_LAYER CMP_STEP CMP_BUNDLE CMP_TREE CMP_REASON CMP_ROW CMP_ENGINE CMP_LATEST_FAILED <<< "$fields"
+  # Only the vocabulary reaches an event or an approval entry; anything else reads as unknown.
+  [[ " $CMP_VERDICTS " == *" $CMP_VERDICT "* ]] || CMP_VERDICT=unknown
+  [[ " retry-once decline unchanged " == *" $CMP_ADVICE "* ]] || CMP_ADVICE=unchanged
+  return 0
+}
+
+retry_consult() {
+  # retry_consult <n> <gate|integrate>: at a gate attempt that follows a failed gate of milestone
+  # <n>, record the comparison answer about that failure as the attempt's reason (R25). Nothing is
+  # refused and nothing is counted: the event is a record, and budget_state never reads it.
+  local n="$1" verb="$2"
+  compare_consult "$n"
+  [[ "$CMP_LATEST_FAILED" == 1 ]] || return 0
+  log "  comparison before this $verb: $CMP_VERDICT ($CMP_LAYER) on ${CMP_STEP:-?} of ${CMP_BUNDLE:-?}; retry advice $CMP_ADVICE: $CMP_REASON"
+  emit_event retry "$n" "$(json_obj verdict="$CMP_VERDICT" advice="$CMP_ADVICE" verb="$verb" step="$CMP_STEP" \
+    bundle="$CMP_BUNDLE" tree="$CMP_TREE" layer="$CMP_LAYER" row="$CMP_ROW" reason="$CMP_REASON" engine="$CMP_ENGINE")"
 }
 
 # ---------------------------------------------------------------- events, the delivery guard and audit
@@ -4675,8 +4754,10 @@ budget_guard() {
       # A reference with no by= suffix is one written before this field existed: an owner approval.
       local by=owner
       [[ "$ref" != *" by=supervisor" ]] || by=supervisor
+      # The comparison answer is recorded on the extension's event and read nowhere (R25, KTD4).
+      compare_consult "$n"
       emit_event budget "$n" "$(json_obj budget="$name" action=extra-attempt limit:="$limit" count:="$count" approval="$ref" \
-        granted_by="$by" detail="$verb allowed by the approval")"
+        granted_by="$by" detail="$verb allowed by the approval" comparison="$CMP_VERDICT" comparison_reason="$CMP_REASON")"
     fi
     [[ "$state" != exhausted || -n "$hit" ]] || hit="$name"$'\t'"$count"$'\t'"$limit"$'\t'"$evc"$'\t'"$chc"$'\t'"$display"
   done <<< "$out"
@@ -4697,11 +4778,15 @@ budget_guard() {
       log "  this is a stop, not a retry: an unattended run does not extend its own budget without end"
       # One exhausted event, written by the refusal below; this only says why the mode did not save it.
       why_self="the supervisor's $used self-granted extension(s) reached MAX_SELF_EXTENSIONS=$selfmax; only the owner can allow another"
-    elif APPROVE_REASON="budget $name exhausted ($display) before $verb, $(date -Is)" \
+    elif compare_consult "$n" && APPROVE_COMPARISON="$CMP_VERDICT" \
+         APPROVE_REASON="budget $name exhausted ($display) before $verb, $(date -Is)" \
          "$SELF" approve "$n" budget "$name" --as supervisor > /dev/null 2>&1; then
-      log "  budget $name of milestone $n exhausted ($display); the supervisor granted one more attempt, $((used + 1)) of $selfmax (APPROVAL_MODE=supervisor)"
+      # The comparison answer rides on the approval entry in its own field and on the event, and
+      # is read by nothing that decides: the grant above rests on the budget reason, not on it.
+      log "  budget $name of milestone $n exhausted ($display); the supervisor granted one more attempt, $((used + 1)) of $selfmax (APPROVAL_MODE=supervisor); comparison: $CMP_VERDICT"
       emit_event budget "$n" "$(json_obj budget="$name" action=extra-attempt limit:="$limit" count:="$count" \
-        granted_by=supervisor detail="the supervisor's extension $((used + 1)) of $selfmax before $verb")"
+        granted_by=supervisor detail="the supervisor's extension $((used + 1)) of $selfmax before $verb" \
+        comparison="$CMP_VERDICT" comparison_reason="$CMP_REASON")"
       return 0
     else
       log "  could not record the supervisor's budget approval; refusing as in owner mode"
@@ -4936,6 +5021,7 @@ require_gate
 if (( GATE_ONLY )); then
   [[ -n "$SANDBOX" ]] || die "--gate needs --sandbox ID"
   budget_guard "$n" gate "$SANDBOX"
+  retry_consult "$n" gate
   launch_unit gate "$n"
   exit 0
 fi

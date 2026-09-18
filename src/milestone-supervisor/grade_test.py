@@ -358,6 +358,7 @@ def test_every_event_type_has_a_valid_minimal_form(tmp_path):
         "approval": ["item_kind=budget", "approval=.milestones/approvals/7.md#3"],
         "budget": ["budget=failed_gates", "limit=3", "count=3", "action=exhausted"],
         "control-proof": ["control=stale-evidence", "exit_code=2", "outcome_line=refused: stale", "demonstrated=true"],
+        "retry": ["verdict=environment-associated", "advice=decline"],
     }
     assert set(minimal) == set(grade.EVENT_SPECS)
     for t, fields in minimal.items():

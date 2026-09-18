@@ -99,6 +99,13 @@ TIMEOUT=12h   # per-milestone wall clock (12h, 90m, 3600)
 # APPROVAL_MODE=supervisor before the milestone stops and waits for the owner.
 # MAX_SELF_EXTENSIONS=2
 
+# The retry advice of `grade.py compare` (read-only; the driver records it and refuses nothing).
+# A failed step whose history under the same gate passes less often than COMPARE_MIN_PASS_RATE
+# is advised against another attempt; below COMPARE_MIN_REACH executed observations the history
+# answers insufficient-reach and advises nothing.
+# COMPARE_MIN_PASS_RATE=0.5
+# COMPARE_MIN_REACH=3
+
 # Container resources for every milestone (agent-sandbox --memory/--cpus); MEMORY_<n> and CPUS_<n>
 # override one milestone. Unset falls back to agent-sandbox's own config. Size from the memory log:
 # a milestone running a full test suite or a browser wants more than a docs milestone.

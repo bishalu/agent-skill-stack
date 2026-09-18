@@ -167,10 +167,17 @@ acceptance     criterion, verdict (evidence|waived|unmet); evidence_kind (bundle
                applies when the spec, the code or the checks it rested on moved.
 approval       item_kind (criterion-waiver|weakening|gate-config|gate-definition|budget),
                approval (the approvals entry); optional path, blob, hash, criterion,
-               granted_by (owner|supervisor: who allowed it, under APPROVAL_MODE).
+               granted_by (owner|supervisor: who allowed it, under APPROVAL_MODE), comparison
+               (the verdict recorded on a budget extension's entry; see approve's R26 rule).
 budget         budget (failed_gates|finishing_turns|wall_hours), limit, count, action
                (warning|exhausted|extra-attempt); optional events_count, chain_count,
-               approval, granted_by.
+               approval, granted_by, and comparison with comparison_reason: the answer consulted
+               before an extension, recorded only. It moves no count, limit or grant decision.
+retry          verdict (a compare verdict), advice (retry-once|decline|unchanged): the comparison
+               answer the driver consulted at a gate attempt that followed a failed gate (R25).
+               Optional verb (gate|integrate), step, bundle and tree (the failed run asked
+               about), layer, row (U10's table row), reason, engine. It records; the driver
+               never refuses the attempt on it.
 control-proof  control, exit_code, outcome_line (verbatim), demonstrated; optional
                gate_hash, live_gate_hash.
 Evidence identity and eligibility fields, optional on integrate, push, acceptance and
@@ -1103,6 +1110,11 @@ IDENTITY ={"sha": "str", "tree": "str", "gate_hash": "str", "approved_gate_hash"
             "bundle": "str", "dirty": "bool", "not_run": "int", "steps": "str",
             "produced_by": ("enum", ("integrate", "gate", "check", "mutate"))}
 
+# The comparison verb's vocabulary (U8) and U10's retry outcomes, here because events carry them.
+COMPARE_VERDICTS = ("suspected-nondeterminism", "environment-associated", "step-history", "repeat",
+                    "first-observation", "unknown", "insufficient-reach")
+RETRY_ADVICE = ("retry-once", "decline", "unchanged")
+
 EVENT_SPECS: dict[str, dict] = {
     "finding": {
         "required": {"stage": ("enum", STAGES), "title": "str", "confirmation": ("enum", CONFIRMATIONS)},
@@ -1158,13 +1170,24 @@ EVENT_SPECS: dict[str, dict] = {
                                             "budget")),
                      "approval": "str"},
         "optional": {"path": "str", "blob": "str", "hash": "str", "criterion": "id", "confirmed_at": "iso",
-                     "granted_by": ("enum", ("owner", "supervisor")), "detail": "str"},
+                     "granted_by": ("enum", ("owner", "supervisor")), "detail": "str",
+                     "comparison": ("enum", COMPARE_VERDICTS)},
     },
     "budget": {
         "required": {"budget": ("enum", ("failed_gates", "finishing_turns", "wall_hours")), "limit": "num",
                      "count": "num", "action": ("enum", ("warning", "exhausted", "extra-attempt"))},
         "optional": {"events_count": "int", "chain_count": "int", "approval": "str",
-                     "granted_by": ("enum", ("owner", "supervisor")), "detail": "str"},
+                     "granted_by": ("enum", ("owner", "supervisor")), "detail": "str",
+                     # U10 (R25): the comparison answer consulted before an extension. Recorded
+                     # only: it moves no count, no limit and no grant decision (R11, KTD4).
+                     "comparison": ("enum", COMPARE_VERDICTS), "comparison_reason": "str"},
+    },
+    # U10 (R25): the comparison answer that informed a retry, recorded by the driver at the gate
+    # attempt that followed a failed gate. It records; it never refuses the attempt.
+    "retry": {
+        "required": {"verdict": ("enum", COMPARE_VERDICTS), "advice": ("enum", RETRY_ADVICE)},
+        "optional": {"verb": ("enum", ("gate", "integrate")), "step": "str", "bundle": "str", "tree": "str",
+                     "layer": "str", "row": "str", "reason": "str", "engine": "str", "detail": "str"},
     },
     "control-proof": {
         "required": {"control": "str", "exit_code": "int", "outcome_line": "str", "demonstrated": "bool"},
@@ -3108,9 +3131,6 @@ def failure_signature(text: str) -> str:
 # re-deriving it. It informs the supervisor's decision to invoke again; it never refuses a gate,
 # grants an attempt, or moves a number budget_guard or .milestones/approvals/N.md reads.
 
-COMPARE_VERDICTS = ("suspected-nondeterminism", "environment-associated", "step-history", "repeat",
-                    "first-observation", "unknown", "insufficient-reach")
-RETRY_ADVICE = ("retry-once", "decline", "unchanged")
 COMPARE_LAYERS = ("identical", "same code, environment moved", "same gate, different code")
 # Mechanism defaults; .milestones/config overrides both (thresholds live in project config).
 COMPARE_DEFAULTS = {"COMPARE_MIN_PASS_RATE": 0.5, "COMPARE_MIN_REACH": 3}

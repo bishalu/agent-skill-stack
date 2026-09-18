@@ -11,6 +11,7 @@ DRIVER="$HERE/run-milestones.sh"
 T="$(mktemp -d "${TMPDIR:-/tmp}/run-milestones-test.XXXXXX")"
 trap 'rm -rf "$T"' EXIT
 export FAKE_DIR="$T/fake"; mkdir -p "$FAKE_DIR/bin"
+REAL_UV="$(command -v uv || true)"; export REAL_UV
 export PATH="$FAKE_DIR/bin:$PATH"
 UID_NOW="$(id -u)"
 
@@ -91,6 +92,18 @@ JSON
           echo ' "logs": {"dir": "'"$runs"'", "stdout": "'"$runs"'/stdout.log", "stderr": "'"$runs"'/stderr.log"}}'
           exit "$rc" ;;
 esac
+EOF
+# uv: the driver consults `uv run grade.py compare` at a gate attempt after a failed gate and before
+# a budget extension. By default it fails, which is the "the verb is not there" path every older
+# scenario runs under; $FAKE_DIR/uv.answer is a canned answer; FAKE_UV_REAL=1 runs the real uv.
+cat > "$FAKE_DIR/bin/uv" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$FAKE_DIR/uv.calls"
+# uv keeps a lock file in TMPDIR; it gets its own, so the no-temporary-leftover checks keep
+# measuring the driver's own temporary directories.
+if [[ -n "${FAKE_UV_REAL:-}" && -n "${REAL_UV:-}" ]]; then mkdir -p "$FAKE_DIR/uvtmp"; TMPDIR="$FAKE_DIR/uvtmp" exec "$REAL_UV" "$@"; fi
+if [[ -f "$FAKE_DIR/uv.answer" ]]; then cat "$FAKE_DIR/uv.answer"; exit 0; fi
+exit 1
 EOF
 cat > "$FAKE_DIR/bin/docker" <<'EOF'
 #!/usr/bin/env bash
@@ -3167,3 +3180,87 @@ idrv spend 7
 assert_eq "$DRC" 0 "  an unreadable budget is an answer, exit 0"
 assert_grep '^  unknown: the attempt budgets cannot be read' "$T/drv.out" "  and it says unknown"
 rm -f "$IR/.milestones/config.local"
+
+# ================================================================ U10 the comparison, consulted and recorded
+cmp_answer() {  # verdict advice step tree: a canned `grade.py compare --json` answer about a failed bundle
+  printf '{"question": {"change": "milestone:7", "bundle": "logs/milestones/evidence/7-sandbox-x", "step": "%s"}, "latest_failed": true, "layer": "same code, environment moved", "verdict": "%s", "reason": "canned", "engine": "duckdb test", "this": {"tree": "%s"}, "advice": {"retry": "%s", "row": "%s", "why": "because"}}\n' \
+    "$3" "$1" "$4" "$2" "$1" > "$FAKE_DIR/uv.answer"
+}
+fg_line() { idrv spend 7; grep '^  failed_gates ' "$T/drv.out" || true; }
+
+scenario "retry: the driver records the real comparison answer at a gate attempt after a failed gate, through uv, and refuses nothing"
+mk_irepo; istatus irepo-0000000a:7; iconfig 'GATE="false"' 'MAX_FAILED_GATES=5'
+sb_do irepo-0000000a "echo 'app v2' > app.txt" "milestone 7 work"; sb_report irepo-0000000a 7
+rm -f "$FAKE_DIR/uv.answer" "$FAKE_DIR/uv.calls"
+export FAKE_UV_REAL=1
+run_int irepo-0000000a
+assert_eq "$IRC" 1 "the first gate fails"
+assert_eq "$(ev '.type == "retry"' | wc -l)" 0 "  the first attempt follows no failure, so no retry event"
+run_int irepo-0000000a
+unset FAKE_UV_REAL
+assert_eq "$IRC" 1 "the retry runs its gate: the driver refused nothing"
+assert_grep '^run --quiet .*/grade.py compare 7 --project ' "$FAKE_DIR/uv.calls" "  compare was called through uv run, not python3"
+assert_eq "$(ev '.type == "retry"' | jq -r '[.verdict, .verb, .step, (.engine | startswith("duckdb")), (.bundle | test("^logs/milestones/evidence/7-host-integrate-"))] | map(tostring) | join(" ")')" \
+  "first-observation integrate gate true true" "  the retry event carries a real verdict from duckdb, about the failed step of the failed bundle"
+assert_grep 'comparison before this integrate: first-observation' "$ICHAIN" "  and chain.log says what was consulted"
+
+scenario "retry: an environment-associated decline and a suspected-nondeterminism retry-once are recorded on the --gate attempt; neither moves a count"
+rm -f "$FAKE_DIR/systemd-run.count"
+FG0="$(fg_line)"
+cmp_answer environment-associated decline component-suite "$(printf 'a%.0s' {1..40})"
+idrv 7 --sandbox irepo-0000000a --gate
+assert_eq "$DRC" 0 "the --gate launch goes ahead: a decline is advice, not a refusal"
+assert_eq "$(wc -l < "$FAKE_DIR/systemd-run.count")" 1 "  one unit launched"
+assert_eq "$(ev '.type == "retry"' | tail -n 1 | jq -r '[.verdict, .advice, .verb, .step] | join(" ")')" "environment-associated decline gate component-suite" "  the answer is the recorded reason"
+assert_eq "$(fg_line)" "$FG0" "  the attempt count is unchanged by recording it"
+cmp_answer suspected-nondeterminism retry-once component-suite "$(printf 'a%.0s' {1..40})"
+idrv 7 --sandbox irepo-0000000a --gate
+assert_eq "$(ev '.type == "retry"' | tail -n 1 | jq -r '[.verdict, .advice, .step, (.tree | length)] | map(tostring) | join(" ")')" "suspected-nondeterminism retry-once component-suite 40" \
+  "  a retry-once is recorded with the step and tree compare reads back to allow it once and no more"
+rm -f "$FAKE_DIR/uv.answer"
+
+scenario "R26: a self-granted budget extension whose only evidence is the comparison field is refused at approve"
+mk_irepo; istatus irepo-0000000a:7
+printf '%s\n' 'REPORT_DIR=docs/reports' 'GATE="false"' 'APPROVAL_MODE=supervisor' 'MAX_FAILED_GATES=1' > "$IR/.milestones/config"; approve_def "$IR"
+sb_do irepo-0000000a "echo 'app v2' > app.txt" "milestone 7 work"; sb_report irepo-0000000a 7
+run_int irepo-0000000a
+assert_eq "$IRC" 1 "the one allowed gate fails"
+APPR="$IR/.milestones/approvals/7.md"; A0="$(sha256sum "$APPR" | cut -d' ' -f1)"
+set +e; (cd "$IR" && env -u APPROVE_REASON APPROVE_COMPARISON=environment-associated "$DRIVER" approve 7 budget failed_gates --as supervisor) > "$T/drv.out" 2>&1; DRC=$?; set -e
+assert_eq "$DRC" 2 "refused"
+assert_grep 'only evidence for this budget extension is the comparison verdict .*R26' "$T/drv.out" "  naming R26"
+assert_eq "$(sha256sum "$APPR" | cut -d' ' -f1)" "$A0" "  nothing written"
+set +e; (cd "$IR" && APPROVE_COMPARISON=environment-associated "$DRIVER" approve 7 budget failed_gates --as supervisor --reason environment-associated) > "$T/drv.out" 2>&1; DRC=$?; set -e
+assert_eq "$DRC" 2 "a reason that only repeats the verdict is refused too"
+set +e; (cd "$IR" && APPROVE_COMPARISON=environment-associated "$DRIVER" approve 7 budget failed_gates --as supervisor --reason "the pin is fixed on the branch; one more gate") > "$T/drv.out" 2>&1; DRC=$?; set -e
+assert_eq "$DRC" 0 "with a reason of its own the extension is recorded ($(tail -n 1 "$T/drv.out"))"
+assert_grep '^- approved .* kind=budget .* by=supervisor reason="the pin is fixed on the branch; one more gate" comparison=environment-associated$' "$APPR" "  the verdict sits in its own field on the entry"
+idrv spend 7
+assert_grep 'extensions +failed_gates: 1 by the supervisor' "$T/drv.out" "  and the entry still parses as a valid approval"
+assert_eq "$(ev '.type == "approval"' | tail -n 1 | jq -r '.comparison')" "environment-associated" "  the approval event carries the comparison"
+
+scenario "budget: consulting the comparison before a self-granted extension changes no count, limit or grant decision"
+u10_ext() {  # [answer]: a fresh repository, one failed gate spends MAX_FAILED_GATES=1, then budget_guard self-grants
+  mk_irepo; istatus irepo-0000000a:7
+  printf '%s\n' 'REPORT_DIR=docs/reports' 'GATE="false"' 'APPROVAL_MODE=supervisor' 'MAX_FAILED_GATES=1' > "$IR/.milestones/config"; approve_def "$IR"
+  sb_do irepo-0000000a "echo 'app v2' > app.txt" "milestone 7 work"; sb_report irepo-0000000a 7
+  rm -f "$FAKE_DIR/uv.answer"
+  run_int irepo-0000000a
+  [[ -z "${1:-}" ]] || cmp_answer "$1" decline component-suite "$(printf 'b%.0s' {1..40})"
+  run_int irepo-0000000a
+  U10_RC="$IRC"; U10_FG="$(fg_line)"
+  U10_N="$(grep -c 'kind=budget' "$IR/.milestones/approvals/7.md" || true)"
+  U10_EV="$(ev '.type == "budget" and .action == "extra-attempt"' | jq -r '[.budget, .count, .limit, .granted_by] | map(tostring) | join(" ")')"
+  U10_CMP="$(ev '.type == "budget" and .action == "extra-attempt"' | jq -r '.comparison')"
+  rm -f "$FAKE_DIR/uv.answer"
+}
+u10_ext
+A_RC="$U10_RC"; A_FG="$U10_FG"; A_N="$U10_N"; A_EV="$U10_EV"; A_CMP="$U10_CMP"
+u10_ext environment-associated
+assert_eq "$A_RC" 1 "without an answer the extension is granted and its gate runs (and fails)"
+assert_eq "$U10_RC" "$A_RC" "  with an answer, the same exit"
+assert_eq "$U10_FG" "$A_FG" "  the same failed_gates count and limit in force"
+assert_eq "$U10_N" "$A_N" "  the same number of budget approvals"
+assert_eq "$U10_EV" "$A_EV" "  the same extra-attempt event, count, limit and granter"
+assert_eq "$A_CMP" "unknown" "  the unanswered consult is recorded as unknown"
+assert_eq "$U10_CMP" "environment-associated" "  the answered one is recorded, and read by nothing that decides"
