@@ -75,6 +75,23 @@ GATE=""
 # integrate refuses on any other branch; unset means the current branch.
 # INTEGRATION_BRANCH=main
 
+# Host-local values that name infrastructure, as <file>:<key> pairs (file relative to the repository
+# root; HCL/tfvars `key = "value"` or dotenv `KEY=value`). Before every launch and before integrate,
+# each value is probed: an http(s) URL answers when any HTTP response comes back within 5 seconds
+# (4xx and 5xx included), a host:port when a TCP connect succeeds. One retry, then a refusal naming
+# the file, the key and the value; a missing file or key refuses too. Empty skips the check.
+# DRIFT_CHECKS="infra/terraform/host.tfvars:otel_endpoint .env:DATABASE_ADDR"
+
+# Recorded fixtures integrate's secret scan reads when a merge adds or changes them, beside the
+# milestone's own report and JSON files in REPORT_DIR. A credential-named URL parameter or JSON key
+# with a value that is not REDACTED, or an Authorization/Bearer header, refuses the delivery; no
+# approval, in either APPROVAL_MODE, lets a secret through.
+# FIXTURE_GLOBS="tests/fixtures/**/*.json"
+
+# A notes file (.milestones/notes-N.md) may open with a header the launch checks: requires (milestones
+# that must be merged), written_against (the commit the notes were written against) and touches
+# (paths they make claims about). See templates/notes-header.md next to the driver.
+
 # Milestones that deploy; each needs --deploy, given with the owner's yes.
 # DEPLOY_MILESTONES="7"
 
