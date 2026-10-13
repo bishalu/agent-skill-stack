@@ -1,0 +1,178 @@
+{
+  "ranAt": "2026-10-13T10:33:14",
+  "model": "session default",
+  "runs": 3,
+  "cases": 3,
+  "sessions": 9,
+  "passRate": 1.0,
+  "duplicateOwnerRuns": 0,
+  "costUsd": 2.13,
+  "results": [
+    {
+      "id": "wf-prototype-bare",
+      "tags": [
+        "negative",
+        "collision",
+        "planning"
+      ],
+      "prompt": "Prototype a drag-to-reorder interaction for the playlist so I can feel whether it works before we build it",
+      "passed": 3,
+      "runs": 3,
+      "duplicate_owner_runs": 0,
+      "runs_detail": [
+        {
+          "fired": [
+            "ce-prototype",
+            "engineering-router"
+          ],
+          "owners_fired": [
+            "ce-prototype"
+          ],
+          "duplicate_owner": false,
+          "owner_ok": true,
+          "missing_support": [],
+          "forbidden_fired": [],
+          "unexpected": [],
+          "pass": true,
+          "error": null
+        },
+        {
+          "fired": [
+            "ce-prototype",
+            "engineering-router"
+          ],
+          "owners_fired": [
+            "ce-prototype"
+          ],
+          "duplicate_owner": false,
+          "owner_ok": true,
+          "missing_support": [],
+          "forbidden_fired": [],
+          "unexpected": [],
+          "pass": true,
+          "error": null
+        },
+        {
+          "fired": [
+            "ce-prototype",
+            "engineering-router"
+          ],
+          "owners_fired": [
+            "ce-prototype"
+          ],
+          "duplicate_owner": false,
+          "owner_ok": true,
+          "missing_support": [],
+          "forbidden_fired": [],
+          "unexpected": [],
+          "pass": true,
+          "error": null
+        }
+      ]
+    },
+    {
+      "id": "wf-research-lookup",
+      "tags": [
+        "negative",
+        "planning"
+      ],
+      "prompt": "What is the default request timeout in the AWS SDK for JavaScript v3?",
+      "passed": 3,
+      "runs": 3,
+      "duplicate_owner_runs": 0,
+      "runs_detail": [
+        {
+          "fired": [
+            "aws-sdk-js-v3-usage"
+          ],
+          "owners_fired": [],
+          "duplicate_owner": false,
+          "owner_ok": true,
+          "missing_support": [],
+          "forbidden_fired": [],
+          "unexpected": [],
+          "pass": true,
+          "error": null
+        },
+        {
+          "fired": [
+            "aws-sdk-js-v3-usage"
+          ],
+          "owners_fired": [],
+          "duplicate_owner": false,
+          "owner_ok": true,
+          "missing_support": [],
+          "forbidden_fired": [],
+          "unexpected": [],
+          "pass": true,
+          "error": null
+        },
+        {
+          "fired": [
+            "aws-sdk-js-v3-usage"
+          ],
+          "owners_fired": [],
+          "duplicate_owner": false,
+          "owner_ok": true,
+          "missing_support": [],
+          "forbidden_fired": [],
+          "unexpected": [],
+          "pass": true,
+          "error": null
+        }
+      ]
+    },
+    {
+      "id": "wf-research-explicit",
+      "tags": [
+        "positive",
+        "planning"
+      ],
+      "prompt": "Research how Stripe webhook signature verification works from Stripe's own docs and write the findings up as a markdown note in this repo",
+      "passed": 3,
+      "runs": 3,
+      "duplicate_owner_runs": 0,
+      "runs_detail": [
+        {
+          "fired": [
+            "research"
+          ],
+          "owners_fired": [],
+          "duplicate_owner": false,
+          "owner_ok": true,
+          "missing_support": [],
+          "forbidden_fired": [],
+          "unexpected": [],
+          "pass": true,
+          "error": null
+        },
+        {
+          "fired": [
+            "research"
+          ],
+          "owners_fired": [],
+          "duplicate_owner": false,
+          "owner_ok": true,
+          "missing_support": [],
+          "forbidden_fired": [],
+          "unexpected": [],
+          "pass": true,
+          "error": null
+        },
+        {
+          "fired": [
+            "research"
+          ],
+          "owners_fired": [],
+          "duplicate_owner": false,
+          "owner_ok": true,
+          "missing_support": [],
+          "forbidden_fired": [],
+          "unexpected": [],
+          "pass": true,
+          "error": null
+        }
+      ]
+    }
+  ]
+}
