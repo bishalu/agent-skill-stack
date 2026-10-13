@@ -44,7 +44,7 @@ Who owns each domain, who was competing for it as shipped, and what was done.
 
 | Domain | Owner | Competing as shipped upstream | Resolution |
 |---|---|---|---|
-| Planning | `ce-plan` | Pocock `implement`, `to-spec`, `wayfinder`; Cursor `architect`, `figure-it-out` | Excluded. Owner-level competitors |
+| Planning | `ce-plan` | Pocock `implement`, `to-spec`, `wayfinder`; Cursor `architect`, `figure-it-out` | `wayfinder` installed manual-only (upstream ships it that way) for efforts larger than one session, with its `prototype` and `research` helpers narrowed to wayfinder delegation so they cannot claim prototyping from `ce-prototype`. The rest excluded. Owner-level competitors |
 | Requirements | `ce-brainstorm` | Pocock `grill-with-docs`, `grill-me` | Excluded |
 | Implementation | `ce-work` | Pocock `implement`; MLflow `fix-agent-issue` | Pocock excluded. `fix-agent-issue` probed and never fired, then removed with mlflow |
 | TDD and testing | `ce-work` plus `tdd` | Pocock `tdd`; Cursor `tdd`; ToB `property-based-testing`, `mutation-testing` | Pocock `tdd` narrowed to a methodology overlay with an explicit non-ownership clause. The rest excluded |
