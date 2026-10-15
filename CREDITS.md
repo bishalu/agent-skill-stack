@@ -110,6 +110,9 @@ quoted phrases shaped a skill written here, named so the reader can go to the so
 - [mattpocock/skills](https://github.com/mattpocock/skills), `implement-spec`. MIT. The
   frontier and the merger: implementers run concurrently in their own worktrees, a merger
   lands each branch, and finishing a ticket re-opens the frontier.
+- The owner's own `implement-ticket.md`, written for the Choon artist-verification
+  project. The shape of a working ticket prompt: read-first pointers, environment facts,
+  ticket bookkeeping, one completion signal and one way out.
 
 ## This repository
 

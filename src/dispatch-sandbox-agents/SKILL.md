@@ -7,8 +7,7 @@ description: Dispatch unattended work to agent-sandbox runs. Turn a job or a tic
 
 Two roles. The **orchestrator** is this session, on the host, holding the owner's
 credentials and the only account that can push. A **run** is one headless Claude Code
-session in a disposable sandbox worktree, owning one unit of work, committing to its own
-branch, printing one completion signal.
+session in a disposable sandbox worktree: one unit of work, its own branch, one signal.
 
 Mechanics belong to agent-sandbox. Read `agent-sandbox run --help` once per session and
 take every flag, default and refusal from there.
@@ -26,14 +25,12 @@ question for the owner.
   the tickets whose blockers are all done. `python3 scripts/frontier.py <path>` prints
   `ready`, `blocked` and `done` from the local ticket files; one reusable prompt from
   [`references/ticket-prompt.md`](references/ticket-prompt.md) serves every run, filled
-  per run with `--arg TICKET=NN`. On a tracker, read the frontier from the blocking
-  links instead and fill the same placeholder.
+  per run with `--arg TICKET=NN`.
 - **A spec's numbered milestones with exit criteria**: `milestone-supervisor` owns those.
 
-Keep four kinds of work for the keyboard rather than dispatching them: ambiguous
-requirements, production-critical changes, work needing knowledge from repositories the
-sandbox cannot see, and any design decision the owner would weigh. Settle or split it
-first, then dispatch what is left.
+Four kinds of work stay at the keyboard: ambiguous requirements, production-critical
+changes, work needing knowledge from repositories the sandbox cannot see, and a design
+decision the owner would weigh. Settle or split those first, then dispatch the rest.
 
 ## 2. Size, model and effort
 
@@ -52,8 +49,8 @@ effort stay those of the row that describes the work. Two rules travel with the 
 - **Escalate on evidence.** An `oom` result, or an incomplete result at low effort,
   moves the next choice one row up. Write the pair that worked into the ticket's notes
   or the job's notes, so the next dispatch starts where this one ended.
-- **Opus is the ceiling.** `model_ceiling` refuses anything stronger before a sandbox
-  exists. Dispatch under it rather than around it.
+- **Opus is the ceiling.** Choose under it rather than around it; the CLI refuses the
+  rest before a sandbox exists.
 
 ## 3. One credential per run
 
@@ -105,7 +102,8 @@ branch and the transcript both survive for reading.
 | `timed_out`, `idle_timeout` | the wall clock, or silence | the unit is too big or too vague: split it, sharpen the prompt, dispatch again |
 
 A ticket run that hit something it could not resolve says so in its own file, under
-`## Blockers`, and `frontier.py` keeps it out of `ready` until an owner clears it.
+`## Blockers`. That ticket, and any ticket naming a blocker `frontier.py` cannot
+resolve, stays out of `ready` until an owner has cleared it.
 
 ## 6. Review and merge on the host
 
