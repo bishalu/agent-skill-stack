@@ -19,6 +19,11 @@ objective, the output it must leave behind, the tools and sources to use, and it
 boundaries. A unit with those four written down is dispatchable; one without them is a
 question for the owner.
 
+**Before an eval or benchmark unit, read the registry:** `sandbox-harvest --registry`. It holds
+every model measured at every position, from every sandbox. Dispatch only the rows that are
+missing, or that a new model version, a prompt or schema change, or a harness fix has
+invalidated.
+
 - **A job with no spec** ("fix these three bugs unattended"): one self-contained prompt
   per unit, from [`references/job-prompt.md`](references/job-prompt.md).
 - **A spec and its tickets**, from `/to-spec` and `/to-tickets`: work the **frontier**,
@@ -118,3 +123,10 @@ A sandbox agent cannot push, so the branches land here.
    usually opens the next one, which is the next dispatch.
 4. Report per unit: the status, the evidence, and what the owner still has to do. A unit
    nobody merged is named as unmerged, never as done.
+5. Keep what the run learned:
+   - Run `sandbox-harvest <id>` so its eval reports reach the shared MLflow registry
+     (`~/agent-sandbox/mlflow`).
+   - Run `ce-compound` for each costly gotcha it hit.
+   - `agent-sandbox rm` archives transcripts, uncommitted work and branch-only commits to
+     `~/agent-sandbox/archive/<id>/` before deleting, so removing a finished sandbox loses
+     nothing.
