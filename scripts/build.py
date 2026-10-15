@@ -81,7 +81,9 @@ def write_provenance(dest, **kw):
 
 def copytree(src, dst, skip=()):
     def ignore(d, names):
-        return [n for n in names if n in skip or n == ".git"]
+        # __pycache__ appears under src/ the moment a local skill's tests run, and a
+        # stale .pyc is not something to ship into ~/.claude/skills.
+        return [n for n in names if n in skip or n in (".git", "__pycache__")]
     shutil.copytree(src, dst, ignore=ignore)
 
 
@@ -243,6 +245,7 @@ LOCAL_META = {
     "verify-site":        dict(cls="ACTIVE",  domain="verification"),
     "design-transfer":    dict(cls="ACTIVE",  domain="design"),
     "milestone-supervisor": dict(cls="ACTIVE", domain="orchestration"),
+    "dispatch-sandbox-agents": dict(cls="ACTIVE", domain="orchestration"),
 }
 
 

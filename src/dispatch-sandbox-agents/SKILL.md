@@ -1,0 +1,122 @@
+---
+name: dispatch-sandbox-agents
+description: Dispatch unattended work to agent-sandbox runs. Turn a job or a ticket set into runs, write each run's prompt, choose its size, model and effort, launch under a quota cap, then recover, review and merge the branches that come back. Use when work is being handed to sandboxed agents, or tickets are being worked unattended. A spec's numbered milestones with exit criteria belong to milestone-supervisor, and authoring a skill or an agent-facing document belongs to writing-for-agents.
+---
+
+# Dispatch sandbox agents
+
+Two roles. The **orchestrator** is this session, on the host, holding the owner's
+credentials and the only account that can push. A **run** is one headless Claude Code
+session in a disposable sandbox worktree, owning one unit of work, committing to its own
+branch, printing one completion signal.
+
+Mechanics belong to agent-sandbox. Read `agent-sandbox run --help` once per session and
+take every flag, default and refusal from there.
+
+## 1. Cut the work into runs
+
+One run owns one unit: one bug, one ticket, one sweep. Each unit's prompt states its
+objective, the output it must leave behind, the tools and sources to use, and its
+boundaries. A unit with those four written down is dispatchable; one without them is a
+question for the owner.
+
+- **A job with no spec** ("fix these three bugs unattended"): one self-contained prompt
+  per unit, from [`references/job-prompt.md`](references/job-prompt.md).
+- **A spec and its tickets**, from `/to-spec` and `/to-tickets`: work the **frontier**,
+  the tickets whose blockers are all done. `python3 scripts/frontier.py <path>` prints
+  `ready`, `blocked` and `done` from the local ticket files; one reusable prompt from
+  [`references/ticket-prompt.md`](references/ticket-prompt.md) serves every run, filled
+  per run with `--arg TICKET=NN`. On a tracker, read the frontier from the blocking
+  links instead and fill the same placeholder.
+- **A spec's numbered milestones with exit criteria**: `milestone-supervisor` owns those.
+
+Keep four kinds of work for the keyboard rather than dispatching them: ambiguous
+requirements, production-critical changes, work needing knowledge from repositories the
+sandbox cannot see, and any design decision the owner would weigh. Settle or split it
+first, then dispatch what is left.
+
+## 2. Size, model and effort
+
+| The work | Ambiguity | Blast radius | What it runs | `--tag workload=` | `--model` | `--effort` |
+|---|---|---|---|---|---|---|
+| Mechanical sweep: a rename, a lint fix, a typo, a fixture | none | one file at a time | LLM and API calls | `llm` | `sonnet` | `low` |
+| A bug with a reproducer, a flaky test, a feature behind a stated interface | low | one module | unit tests | `test` | `sonnet` | `medium` |
+| A tracer-bullet ticket with its criteria written and its seams agreed | low | one vertical slice | unit tests | `test` | `sonnet` | `high` |
+| A ticket leaving a choice open, or crossing a shared interface or a schema | some | several modules | unit tests | `test` | `opus` | `high` |
+| A wide refactor's expand or contract step, or a migration | some | the whole tree | full suite | `test` | `opus` | `xhigh` |
+| Anything that builds, trains or infers locally, or drives a browser | any | any | all of it | `build`, `ml`, `browser` | from the row above | from the row above |
+
+The last row sets size only: its tag is what `--size auto` reads, and the model and
+effort stay those of the row that describes the work. Two rules travel with the table:
+
+- **Escalate on evidence.** An `oom` result, or an incomplete result at low effort,
+  moves the next choice one row up. Write the pair that worked into the ticket's notes
+  or the job's notes, so the next dispatch starts where this one ended.
+- **Opus is the ceiling.** `model_ceiling` refuses anything stronger before a sandbox
+  exists. Dispatch under it rather than around it.
+
+## 3. One credential per run
+
+Each run gets the least it needs, scoped to itself, mounted read-only, and deleted after
+it exits. Never the whole `~/.aws`: a single-profile copy, or a short-lived federated
+token with a session policy naming only the calls the work makes.
+
+```bash
+aws sts get-federation-token --name run-$ID --duration-seconds 43200 \
+    --policy file://bedrock-only.json --query Credentials --output json > /tmp/$ID/sts.json
+# write those three values as [default] into /tmp/$ID/aws/credentials, mode 600, then:
+agent-sandbox run . --mount /tmp/$ID/aws:/root/.aws:ro ...
+```
+
+## 4. Launch detached, then wait
+
+```bash
+for N in $(python3 scripts/frontier.py .scratch/<slug> | python3 -c \
+           'import json,sys; print(*[t["n"] for t in json.load(sys.stdin)["ready"]])'); do
+  nohup agent-sandbox run . --new --prompt-file /tmp/ticket.md --arg TICKET=$N \
+      --tag ticket=$N --tag workload=test --model sonnet --effort high \
+      --max-iterations 3 --timeout 4h --json > /tmp/run-$N.json 2>&1 &
+done
+wait
+```
+
+Detached, because leaving the operator shell ends everything in the container. `wait`
+rather than a sleep loop: each run records its own outcome, so there is nothing to poll.
+
+**Quota is a resource too.** Four Opus runs in parallel hit the shared Claude usage limit
+on 2026-10-14. Cap it at two Opus runs at once inside four runs total, with every
+mechanical unit on Sonnet. When the limit stops a run, its session is still there:
+`agent-sandbox enter <id> -- claude -p --resume <session-id> "continue the ticket"` once
+the limit resets, which pays for that context once rather than twice.
+
+When a ticket's text changes while its run is still waiting for admission, that run has
+produced nothing. Cancel it, then dispatch the new text.
+
+## 5. Recover by status
+
+`runs/<id>/result.json` carries the outcome, and a failed run's workspace is kept, so the
+branch and the transcript both survive for reading.
+
+| Status | What happened | What to do |
+|---|---|---|
+| `complete` | the run printed its signal | review and merge it |
+| `incomplete` | turns ran out first | read the branch and the ticket, then resume the session one effort up with more iterations |
+| `oom` | killed at its size, and the one automatic resize also failed | re-dispatch with `--size large` and the workload tag the table gives it |
+| `timed_out`, `idle_timeout` | the wall clock, or silence | the unit is too big or too vague: split it, sharpen the prompt, dispatch again |
+
+A ticket run that hit something it could not resolve says so in its own file, under
+`## Blockers`, and `frontier.py` keeps it out of `ready` until an owner clears it.
+
+## 6. Review and merge on the host
+
+A sandbox agent cannot push, so the branches land here.
+
+1. Read what came back: `git log --oneline main..agent-sandbox/<id>` and its diff, plus
+   the run's own evidence, which is the test counts and commands in the ticket's
+   `## Implementation notes` or in the final message.
+2. Merge into a clean tree only. Check `git status --porcelain` first and stop if it is
+   not empty: the owner's uncommitted work outranks every run.
+3. Merge one branch at a time in ticket order, then re-read the frontier. A merged ticket
+   usually opens the next one, which is the next dispatch.
+4. Report per unit: the status, the evidence, and what the owner still has to do. A unit
+   nobody merged is named as unmerged, never as done.
