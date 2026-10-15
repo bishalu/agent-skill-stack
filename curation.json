@@ -504,6 +504,7 @@
     "$comment": "Skills authored in this repo, built from src/ by scripts/build.py. Not vendored, so no pinned SHA — the git history here IS the provenance.",
     "engineering-router": "Passive routing overlay. Picks one lifecycle owner per phase.",
     "verify-site": "The verification METHOD: measure the rendered value not the declared one, machine rows against eyes rows, stop on two dry passes, and the capture failures that read as success. A project with its own verify-site overrides this and supplies its ports, routes and drills.",
-    "design-transfer": "The loop for transferring a reference site's craft onto your own pages. Devices not decoration; the project's design spec outranks the reference on every disagreement."
+    "design-transfer": "The loop for transferring a reference site's craft onto your own pages. Devices not decoration; the project's design spec outranks the reference on every disagreement.",
+    "dispatch-sandbox-agents": "The judgment half of the sandbox system: which runs to make, each run's prompt, its size, model and effort under the Opus ceiling and the quota cap, and recovering, reviewing and merging the branches. agent-sandbox run --help owns the mechanics; milestone-supervisor owns a spec's numbered milestones."
   }
 }
