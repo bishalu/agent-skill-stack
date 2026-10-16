@@ -44,18 +44,25 @@ def out(decision=None, reason=None, context=None):
     sys.exit(0)
 
 
+# Count the agent-sandbox process itself, not the shells that launched it (each run shows up
+# once as `bash -c ... agent-sandbox run ...` and once as `python3 .../agent-sandbox run ...`).
+OWN_PROCESS = re.compile(r"^(\S*python3?\s+)?\S*/?agent-sandbox (run|enter)\b")
+
+
+def count_runs(ps):
+    """(opus, running) from `ps -eo args` output. Pure, so the counting has a test."""
+    runs = [l for l in ps.splitlines() if OWN_PROCESS.match(l)
+            and (("--prompt-file" in l) or ("enter" in l.split()[:3] and "claude -p" in l))]
+    opus = sum(1 for l in runs if re.search(r"--model\s+(opus|claude-opus)", l))
+    return opus, len(runs)
+
+
 def running_counts():
     try:
         ps = subprocess.run(["ps", "-ww", "-eo", "args"], capture_output=True, text=True, timeout=5).stdout  # -ww: no width cut, or --model is lost
     except Exception:
         return 0, 0
-    # Count the agent-sandbox process itself, not the shells that launched it (each run shows up
-    # once as `bash -c ... agent-sandbox run ...` and once as `python3 .../agent-sandbox run ...`).
-    own = re.compile(r"^(\S*python3?\s+)?\S*/?agent-sandbox (run|enter)\b")
-    runs = [l for l in ps.splitlines() if own.match(l)
-            and (("--prompt-file" in l) or ("enter" in l.split()[:3] and "claude -p" in l))]
-    opus = sum(1 for l in runs if re.search(r"--model\s+(opus|claude-opus)", l))
-    return opus, len(runs)
+    return count_runs(ps)
 
 
 def spec_is_detailed(prompt_text, ticket_text, plan_text):

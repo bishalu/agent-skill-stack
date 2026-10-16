@@ -1,0 +1,167 @@
+"""Tests for sandbox_ce_gate.py, the PreToolUse(Bash) gate that enforces the CE lifecycle.
+
+Run: uv run --with pytest pytest -q src/dispatch-sandbox-agents/hooks/sandbox_ce_gate_test.py
+
+Two styles, by what the defect lives in. The pure parsers and the process counter are
+called directly. Everything that decides a permission runs the hook the way Claude Code
+runs it: the tool-call JSON on stdin, one `hookSpecificOutput` object on stdout, always
+exit 0. Those tests get a temporary HOME, so the owner's own `~/agent-sandbox` is never
+read.
+
+The launch command's first word is assembled from `CLI` rather than written out, in this
+file and in every payload it builds. A test that spelled it literally would be a Bash
+call carrying the string the owner's live copy of this hook watches for, and the live
+hook would gate the test run itself.
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+HERE = Path(__file__).resolve().parent
+HOOK = HERE / "sandbox_ce_gate.py"
+
+CLI = "agent-" + "sandbox"          # see the module docstring
+BRANCH_PREFIX = CLI + "/"
+RUN_ID = "submission-review-6dbf5cd0"
+BRANCH = BRANCH_PREFIX + RUN_ID
+
+
+def _load():
+    spec = importlib.util.spec_from_file_location("sandbox_ce_gate", HOOK)
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules["sandbox_ce_gate"] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+gate = _load()
+
+
+# ---------------------------------------------------------------- running the hook
+def hook(cmd, home=None, cwd=None, env=None):
+    """Run the hook as the harness does. Returns its hookSpecificOutput, {} when silent."""
+    e = dict(os.environ)
+    if home is not None:
+        e["HOME"] = str(home)
+    e.update(env or {})
+    payload = {"hook_event_name": "PreToolUse", "tool_name": "Bash",
+               "tool_input": {"command": cmd}}
+    p = subprocess.run([sys.executable, str(HOOK)], input=json.dumps(payload),
+                       capture_output=True, text=True, timeout=120,
+                       cwd=str(cwd) if cwd else None, env=e)
+    assert p.returncode == 0, f"the hook must always exit 0; got {p.returncode}\n{p.stderr}"
+    assert not p.stderr.strip(), f"the hook must stay silent on stderr, got: {p.stderr}"
+    if not p.stdout.strip():
+        return {}
+    return json.loads(p.stdout)["hookSpecificOutput"]
+
+
+def verdict(out):
+    return out.get("permissionDecision"), out.get("permissionDecisionReason", "")
+
+
+@pytest.fixture
+def home(tmp_path):
+    h = tmp_path / "home"
+    (h / CLI / "runs").mkdir(parents=True)
+    return h
+
+
+def run_dir(home, run_id=RUN_ID, archived=False):
+    d = home / CLI / ("archive" if archived else "runs") / run_id
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+# ---------------------------------------------------------------- the Opus counter
+# `ps` truncates to the terminal width unless told not to, which silently dropped the
+# `--model opus` from the end of every launch line and made the cap uncountable. Each
+# live run also shows up twice, as the bash wrapper that launched it and as the python
+# process itself, so a naive line count doubles it.
+def ps_line(run_id, model="sonnet", pad=""):
+    return (f"python3 /home/o/.local/bin/{CLI} run . --new {pad}"
+            f"--prompt-file /tmp/ticket-{run_id}.md --arg TICKET=7 --tag ticket=7 "
+            f"--tag workload=test --model {model} --effort high --max-iterations 3")
+
+
+def wrapper_line(run_id, model="sonnet"):
+    return f"bash -c nohup {CLI} run . --new --prompt-file /tmp/ticket-{run_id}.md --model {model}"
+
+
+def test_each_run_is_counted_once_despite_its_bash_wrapper():
+    ps = "\n".join([
+        "COMMAND",
+        "/sbin/init",
+        wrapper_line("a"), ps_line("a", "opus"),
+        wrapper_line("b"), ps_line("b", "opus"),
+        wrapper_line("c"), ps_line("c", "sonnet"),
+        "ps -ww -eo args",
+        f"grep {CLI} run",
+    ])
+    assert gate.count_runs(ps) == (2, 3)
+
+
+def test_an_interactive_enter_is_not_a_run_and_a_resumed_one_is():
+    ps = "\n".join([
+        f"python3 /home/o/.local/bin/{CLI} enter {RUN_ID}",
+        f"python3 /home/o/.local/bin/{CLI} enter other-1234abcd -- claude -p --resume s1 --model opus",
+    ])
+    assert gate.count_runs(ps) == (1, 1)
+
+
+def test_a_line_mentioning_the_cli_but_not_running_it_is_not_a_run():
+    ps = "\n".join([
+        f"vim /home/o/projects/{CLI}/runner.py",
+        f"less /home/o/{CLI}/runs/{RUN_ID}/stdout.log",
+        f"tail -f /home/o/{CLI}/runs/{RUN_ID}/stdout.log",
+    ])
+    assert gate.count_runs(ps) == (0, 0)
+
+
+@pytest.mark.skipif(shutil.which("ps") is None, reason="the counter needs ps")
+def test_a_narrow_terminal_does_not_hide_the_model_flag(tmp_path):
+    """COLUMNS=80 is what the owner's shell reports; `ps` honours it without -ww."""
+    # The real CLI is a python3 script, so ps shows it behind its interpreter. That is the
+    # shape the own-process regex has to match, so the fixture keeps it.
+    fake = tmp_path / CLI
+    fake.write_text("#!/usr/bin/env python3\nimport time\ntime.sleep(120)\n")
+    fake.chmod(0o755)
+    argv = [str(fake), "run", ".", "--new",
+            "--prompt-file", str(tmp_path / "a-very-long-prompt-file-name-to-push-past-eighty.md"),
+            "--arg", "TICKET=7", "--tag", "workload=test", "--effort", "high",
+            "--model", "opus"]
+    proc = subprocess.Popen(argv, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        reader = (f"import importlib.util, json, sys\n"
+                  f"s = importlib.util.spec_from_file_location('g', {str(HOOK)!r})\n"
+                  f"m = importlib.util.module_from_spec(s); s.loader.exec_module(m)\n"
+                  f"print(json.dumps(m.running_counts()))\n")
+        env = dict(os.environ, COLUMNS="80", LINES="24")
+        done = subprocess.run([sys.executable, "-c", reader], capture_output=True,
+                              text=True, timeout=120, env=env)
+        opus, running = json.loads(done.stdout)
+        assert running >= 1, f"the launched run was not seen at all: {done.stdout} {done.stderr}"
+        assert opus >= 1, "--model opus fell off the end of the ps line at COLUMNS=80"
+    finally:
+        proc.kill()
+        proc.wait(timeout=30)
+
+
+# ---------------------------------------------------------------- never raising
+def test_garbage_on_stdin_exits_zero_and_says_nothing():
+    p = subprocess.run([sys.executable, str(HOOK)], input="not json at all",
+                       capture_output=True, text=True, timeout=120)
+    assert (p.returncode, p.stdout.strip(), p.stderr.strip()) == (0, "", "")
+
+
+def test_an_unparseable_command_exits_zero():
+    assert hook('git merge "unbalanced') == {}
