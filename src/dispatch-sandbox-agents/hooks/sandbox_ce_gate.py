@@ -261,14 +261,79 @@ def transcript_text(run_id):
     return "\n".join(chunks) if chunks else None
 
 
+def host_review(run_id):
+    """(found, text) of the run's host-reviewed marker. The text is the reviewed commit."""
+    for base in run_dirs(run_id):
+        path = os.path.join(base, "host-reviewed")
+        if os.path.exists(path):
+            return True, read_text(path).strip()
+    return False, ""
+
+
+def git_run(repo, *args):
+    try:
+        return subprocess.run(["git", "-C", repo, *args], capture_output=True, text=True,
+                              timeout=15)
+    except Exception:
+        return None
+
+
+def reviewed_covers(sha, ref, repo):
+    """(ok, why): is `ref` the reviewed commit, or an ancestor of it, in the target repo?
+
+    Fail closed. A repository or a ref the check cannot resolve is an unknown answer, not
+    a yes, because the marker's whole job is to say which commits a human has read.
+    """
+    where = os.path.expanduser(repo) if repo else os.getcwd()
+    probe = git_run(where, "rev-parse", "--git-dir")
+    if probe is None or probe.returncode != 0:
+        return False, (f"the marker reviewed {sha[:12]}, but {where} is not a git repository, so "
+                       f"the repository this command targets could not be determined and the "
+                       f"commit being landed cannot be checked against the reviewed one")
+    for name in (ref, sha):
+        found = git_run(where, "rev-parse", "--verify", "--quiet", name + "^{commit}")
+        if found is None or found.returncode != 0:
+            return False, (f"the marker reviewed {sha[:12]}, but {name} is not a commit in "
+                           f"{where}, so ancestry cannot be checked there. Review the run in a "
+                           f"checkout that has both, and write that commit into the marker")
+    ancestor = git_run(where, "merge-base", "--is-ancestor", ref, sha)
+    if ancestor is not None and ancestor.returncode == 0:
+        return True, f"{ref} is {sha[:12]} or an ancestor of it"
+    return False, (f"{ref} is neither {sha[:12]} nor an ancestor of it, so this would land "
+                   f"commits the review never saw")
+
+
+def gate_marker(run_id, sha, ref, repo):
+    """The host-reviewed marker, which is an exemption and so is checked harder than one."""
+    marker = os.path.join(SANDBOX, "runs", run_id, "host-reviewed")
+    if not sha:
+        out("allow", f"Merge allowed by the legacy empty host-reviewed marker for {run_id}. "
+                     f"WARNING: an empty marker names no commit, so it exempts every commit the "
+                     f"run has made since the review. Write the reviewed commit's SHA into "
+                     f"{marker} instead, and this merge will be checked against it.")
+    if not re.fullmatch(r"[0-9a-f]{7,40}", sha):
+        out("deny", f"Merge refused: {marker} holds {sha.splitlines()[0][:60]!r}, which is not a "
+                    f"commit SHA. Write the commit the review covered (`git rev-parse HEAD` in the "
+                    f"reviewed checkout), or empty the file to fall back to the legacy marker.")
+    if ref is None:
+        out("deny", f"Merge refused: the marker for {run_id} reviewed {sha[:12]}, but this command "
+                    f"names no ref to check against it.")
+    ok, why = reviewed_covers(sha, ref, repo)
+    if ok:
+        out("allow", f"Merge allowed: the host reviewed {sha[:12]} for {run_id}, and {why}.")
+    out("deny", f"Merge refused: {why}. Re-run ce-code-review over the new commits, then write "
+                f"the reviewed commit into {marker}.")
+
+
 def gate_merge(run_id, ref=None, repo=None):
-    if os.path.exists(os.path.join(SANDBOX, "runs", run_id, "host-reviewed")) or \
-       os.path.exists(os.path.join(SANDBOX, "archive", run_id, "host-reviewed")):
-        return
+    found, sha = host_review(run_id)
+    if found:
+        gate_marker(run_id, sha, ref, repo)
     text = transcript_text(run_id)
     if text is None:
         out("deny", f"Merge refused: no transcript found for {run_id}, so its CE lifecycle cannot be verified. "
-                    f"Run ce-code-review on the diff on the host, then `touch {SANDBOX}/runs/{run_id}/host-reviewed`.")
+                    f"Run ce-code-review on the diff on the host, then write the reviewed commit's "
+                    f"SHA into {SANDBOX}/runs/{run_id}/host-reviewed.")
     used = set(re.findall(r'"skill":\s*"compound-engineering:(ce-[a-z-]+)"', text))
     tags = {}
     try:
@@ -289,7 +354,8 @@ def gate_merge(run_id, ref=None, repo=None):
     if missing:
         out("deny", f"Merge refused: run {run_id} never invoked {', '.join(missing)} "
                     f"(used: {', '.join(sorted(used)) or 'no CE skills'}). Resume the run to finish its lifecycle, or run "
-                    f"ce-code-review on its diff on the host and then `touch {SANDBOX}/runs/{run_id}/host-reviewed`.")
+                    f"ce-code-review on its diff on the host and then write the reviewed commit's SHA "
+                    f"into {SANDBOX}/runs/{run_id}/host-reviewed.")
 
 
 def main():

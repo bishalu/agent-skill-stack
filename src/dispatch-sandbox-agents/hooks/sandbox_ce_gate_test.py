@@ -259,6 +259,138 @@ def test_a_run_with_no_record_at_all_is_refused(home):
     assert "no transcript" in reason
 
 
+# ---------------------------------------------------------------- the host-reviewed marker
+# The marker used to be a bare touch, which said "a human reviewed this run" and then
+# waved through every commit the run made afterwards. It now carries the reviewed commit,
+# and the gate checks that what is being landed is that commit or an ancestor of it.
+GIT = ("git", "-c", "user.email=t@example.invalid", "-c", "user.name=t",
+       "-c", "commit.gpgsign=false", "-c", "init.defaultBranch=main")
+
+
+def git(repo, *args):
+    p = subprocess.run([*GIT, "-C", str(repo), *args], capture_output=True, text=True,
+                       timeout=120)
+    assert p.returncode == 0, f"git {' '.join(args)} failed: {p.stderr}"
+    return p.stdout.strip()
+
+
+@pytest.fixture
+def repo(tmp_path):
+    """Two commits on main, the run branch at the second, an older remote copy at the first.
+
+    Returns (path, first_sha, second_sha).
+    """
+    d = tmp_path / "repo"
+    d.mkdir()
+    subprocess.run([*GIT, "init", "-q", str(d)], check=True, capture_output=True, timeout=120)
+    (d / "a.txt").write_text("a\n")
+    git(d, "add", "a.txt")
+    git(d, "commit", "-q", "-m", "first")
+    first = git(d, "rev-parse", "HEAD")
+    (d / "b.txt").write_text("b\n")
+    git(d, "add", "b.txt")
+    git(d, "commit", "-q", "-m", "second")
+    second = git(d, "rev-parse", "HEAD")
+    git(d, "branch", BRANCH)
+    git(d, "update-ref", f"refs/remotes/origin/{BRANCH}", first)
+    return d, first, second
+
+
+def mark(home, content, run_id=RUN_ID, archived=False):
+    (run_dir(home, run_id, archived) / "host-reviewed").write_text(content)
+
+
+def test_the_reviewed_commit_is_accepted(home, repo):
+    d, _, second = repo
+    mark(home, second + "\n")
+    decision, reason = verdict(hook(f"git -C {d} merge --ff-only {BRANCH}", home=home))
+    assert decision == "allow"
+    assert second[:12] in reason
+
+
+def test_an_ancestor_of_the_reviewed_commit_is_accepted(home, repo):
+    """An older copy of the branch holds commits the review already covered."""
+    d, _, second = repo
+    mark(home, second)
+    decision, _ = verdict(hook(f"git -C {d} cherry-pick origin/{BRANCH}", home=home))
+    assert decision == "allow"
+
+
+def test_a_commit_the_review_never_saw_is_refused(home, repo):
+    """The marker is from the first commit; the branch has moved on since."""
+    d, first, _ = repo
+    mark(home, first)
+    decision, reason = verdict(hook(f"git -C {d} merge --ff-only {BRANCH}", home=home))
+    assert decision == "deny"
+    assert first[:12] in reason
+    assert "ancestor" in reason
+
+
+def test_an_empty_legacy_marker_is_accepted_with_a_warning(home, repo):
+    d, _, _ = repo
+    mark(home, "")
+    decision, reason = verdict(hook(f"git -C {d} merge --ff-only {BRANCH}", home=home))
+    assert decision == "allow"
+    assert "legacy" in reason.lower()
+    assert "host-reviewed" in reason
+
+
+def test_a_marker_holding_something_other_than_a_sha_is_refused(home, repo):
+    d, _, _ = repo
+    mark(home, "looks good to me\n")
+    decision, reason = verdict(hook(f"git -C {d} merge --ff-only {BRANCH}", home=home))
+    assert decision == "deny"
+    assert "host-reviewed" in reason
+
+
+def test_a_reviewed_commit_absent_from_the_target_repo_is_refused(home, repo):
+    d, _, _ = repo
+    mark(home, "cafe1234cafe1234cafe1234cafe1234cafe1234")
+    decision, reason = verdict(hook(f"git -C {d} merge --ff-only {BRANCH}", home=home))
+    assert decision == "deny"
+    assert str(d) in reason
+
+
+def test_a_ref_absent_from_the_target_repo_is_refused(home, repo, tmp_path):
+    """Nothing to compare: the branch is not in this repo yet, so ancestry is unknowable."""
+    d, _, second = repo
+    git(d, "branch", "-D", BRANCH)
+    mark(home, second)
+    decision, reason = verdict(hook(f"git -C {d} fetch sandbox {BRANCH}", home=home))
+    assert decision == "deny"
+    assert BRANCH in reason
+
+
+def test_a_merge_outside_any_repo_is_refused(home, tmp_path):
+    outside = tmp_path / "not-a-repo"
+    outside.mkdir()
+    mark(home, "cafe1234cafe1234cafe1234cafe1234cafe1234")
+    decision, reason = verdict(hook(f"git merge --ff-only {BRANCH}", home=home, cwd=outside))
+    assert decision == "deny"
+    assert "git repository" in reason
+
+
+def test_the_repo_is_taken_from_a_leading_cd(home, repo):
+    d, _, second = repo
+    mark(home, second)
+    decision, _ = verdict(hook(f"cd {d} && git merge --ff-only {BRANCH}", home=home))
+    assert decision == "allow"
+
+
+def test_an_archived_runs_marker_still_counts(home, repo):
+    d, _, second = repo
+    mark(home, second, archived=True)
+    decision, _ = verdict(hook(f"git -C {d} merge --ff-only {BRANCH}", home=home))
+    assert decision == "allow"
+
+
+def test_a_complete_lifecycle_needs_no_marker(home, repo):
+    d, _, _ = repo
+    write_session(run_dir(home), ["compound-engineering:ce-work",
+                                  "compound-engineering:ce-code-review"])
+    assert hook(f"git -C {d} merge --ff-only {BRANCH}", home=home) == {}
+
+
 # ---------------------------------------------------------------- never raising
 def test_garbage_on_stdin_exits_zero_and_says_nothing():
     p = subprocess.run([sys.executable, str(HOOK)], input="not json at all",
