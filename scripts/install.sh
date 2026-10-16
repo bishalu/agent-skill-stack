@@ -21,7 +21,12 @@ while [ $# -gt 0 ]; do
   esac
   shift
 done
-[ "$DRY_RUN" = 1 ] && [ "$HOOKS" = 0 ] && { echo "--dry-run applies to --hooks"; usage; }
+if [ "$DRY_RUN" = 1 ] && [ "$HOOKS" = 0 ]; then echo "--dry-run applies to --hooks"; usage; fi
+if [ "$DRY_RUN" = 1 ] && [ "$CONFIG_ONLY" = 1 ]; then
+  # --config-only writes; there is no dry run of it, and silently writing anyway while the
+  # command line says --dry-run is the worst of the three options.
+  echo "--dry-run cannot be combined with --config-only"; usage
+fi
 
 # The gate reads the skill through the link install.sh already makes, so there is one copy
 # of it and it is the one in this repo.
@@ -29,14 +34,23 @@ GATE="$G/skills/dispatch-sandbox-agents/hooks/sandbox_ce_gate.py"
 
 register_gate() {
 echo "== CE gate hook (PreToolUse, Bash)"
-[ -e "$GATE" ] || echo "   note: $GATE does not exist yet; run install.sh to link the skills"
+# A registered hook whose command is missing is worse than no hook: the harness runs it on
+# every Bash call, the interpreter exits non-zero, and settings.json claims a gate that
+# never gates. Link the skills first.
+if [ ! -e "$GATE" ]; then
+  echo "   refusing: $GATE does not exist. Run install.sh first to link the skills, then --hooks."
+  return 1
+fi
 # Merged, never replaced: the entry joins the existing Bash matcher's hooks beside whatever
 # is already there, and a rerun changes nothing. The write is a rename, because a running
 # Claude Code session reads this file.
-python3 - "$G/settings.json" "python3 $GATE" "$DRY_RUN" <<'PY'
-import difflib, json, os, pathlib, sys, tempfile
+python3 - "$G/settings.json" "$GATE" "$DRY_RUN" <<'PY'
+import difflib, json, os, pathlib, shlex, sys, tempfile
 
-target, command, dry = pathlib.Path(sys.argv[1]), sys.argv[2], sys.argv[3] == "1"
+target, dry = pathlib.Path(sys.argv[1]), sys.argv[3] == "1"
+# Quoted, because a config directory with a space in it would otherwise register two
+# arguments and run neither.
+command = "python3 " + shlex.quote(sys.argv[2])
 raw = target.read_text() if target.exists() else ""
 try:
     settings = json.loads(raw) if raw.strip() else {}
@@ -190,7 +204,7 @@ PY
 
 if [ "$CONFIG_ONLY" = 1 ] || [ "$HOOKS" = 1 ]; then
   if [ "$CONFIG_ONLY" = 1 ]; then merge_config; fi
-  if [ "$HOOKS" = 1 ]; then register_gate; fi
+  if [ "$HOOKS" = 1 ]; then register_gate || exit 1; fi
   exit 0
 fi
 

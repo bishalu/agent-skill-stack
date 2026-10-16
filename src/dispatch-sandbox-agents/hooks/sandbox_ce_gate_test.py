@@ -69,6 +69,17 @@ def verdict(out):
     return out.get("permissionDecision"), out.get("permissionDecisionReason", "")
 
 
+def verified(out):
+    """A merge the gate checked and allowed through.
+
+    Asserted on the receipt, never on an empty output: a hook that crashed prints nothing
+    and exits 0, so `== {}` reads a broken gate as a verified lifecycle."""
+    assert out.get("permissionDecision") is None, out
+    context = out.get("additionalContext", "")
+    assert RUN_ID in context, f"the gate did not say it checked the run: {out}"
+    return context
+
+
 @pytest.fixture
 def home(tmp_path):
     h = tmp_path / "home"
@@ -116,6 +127,15 @@ def test_an_interactive_enter_is_not_a_run_and_a_resumed_one_is():
         f"python3 /home/o/.local/bin/{CLI} enter other-1234abcd -- claude -p --resume s1 --model opus",
     ])
     assert gate.count_runs(ps) == (1, 1)
+
+
+def test_a_versioned_interpreter_and_an_equals_model_are_still_counted():
+    """`python3.11 .../agent-sandbox run` is the same run, and `--model=opus` the same cap."""
+    ps = "\n".join([
+        f"python3.11 /home/o/.local/bin/{CLI} run . --prompt-file /tmp/a.md --model opus",
+        f"python3 /home/o/.local/bin/{CLI} run . --prompt-file /tmp/b.md --model=opus",
+    ])
+    assert gate.count_runs(ps) == (2, 2)
 
 
 def test_a_line_mentioning_the_cli_but_not_running_it_is_not_a_run():
@@ -185,9 +205,84 @@ def test_a_narrow_terminal_does_not_hide_the_model_flag(tmp_path):
      (RUN_ID, f"refs/remotes/origin/{BRANCH}", "/srv/repo")),
     (f"git -C /srv/repo fetch sandbox {BRANCH} && git -C /srv/repo cherry-pick FETCH_HEAD",
      (RUN_ID, BRANCH, "/srv/repo")),
+    # a pull is a fetch and a merge in one command, so it lands commits the same way
+    (f"git pull sandbox {BRANCH}", (RUN_ID, BRANCH, None)),
+    # the repository the command targets, however it was named
+    (f"git --git-dir=/srv/repo/.git merge {BRANCH}", (RUN_ID, BRANCH, "/srv/repo/.git")),
+    (f"git --work-tree=/srv/repo merge {BRANCH}", (RUN_ID, BRANCH, "/srv/repo")),
+    (f"git --git-dir /srv/repo/.git merge {BRANCH}", (RUN_ID, BRANCH, "/srv/repo/.git")),
+    # a statement boundary is a statement boundary whichever character made it
+    (f"git status\ngit merge --ff-only {BRANCH}", (RUN_ID, BRANCH, None)),
+    (f"cd /srv/repo\ngit merge --ff-only {BRANCH}", (RUN_ID, BRANCH, "/srv/repo")),
+    (f"git log --oneline\ngit cherry-pick {BRANCH}\ngit status", (RUN_ID, BRANCH, None)),
 ])
 def test_only_a_git_fetch_cherry_pick_or_merge_of_the_run_branch_counts(cmd, expected):
     assert gate.merge_target(cmd) == expected
+
+
+def test_every_run_branch_in_the_command_is_found_not_just_the_first():
+    other = BRANCH_PREFIX + "other-run-1234abcd"
+    targets, blocked = gate.merge_plan(f"git merge {BRANCH} && git cherry-pick {other}")
+    assert blocked is None
+    assert [(t[0], t[1]) for t in targets] == [(RUN_ID, BRANCH), ("other-run-1234abcd", other)]
+
+
+# A command can name a run branch somewhere the parser cannot reach: inside a command
+# substitution, inside a nested shell, through xargs, or as a wildcard refspec that stands
+# for several branches at once. The old single regex caught those by accident, because it
+# read the whole command as text. Refusing is the only honest answer: the gate cannot tell
+# which run's lifecycle to check.
+@pytest.mark.parametrize("cmd", [
+    f"git merge $(git rev-parse {BRANCH})",
+    f"sh -c 'git merge {BRANCH}'",
+    f"bash -lc \"git cherry-pick {BRANCH}\"",
+    f"echo {BRANCH} | xargs -I@ git merge @",
+    "git fetch ../clone 'refs/heads/" + BRANCH_PREFIX + "*:refs/heads/landed/*'",
+    f"REF={BRANCH}; git merge $REF",
+])
+def test_a_run_branch_the_gate_cannot_resolve_is_refused(cmd, home):
+    targets, blocked = gate.merge_plan(cmd)
+    assert not targets
+    assert blocked, "an unresolvable run branch beside a landing verb must block"
+    decision, reason = verdict(hook(cmd, home=home))
+    assert decision == "deny"
+    assert "cannot" in reason or "could not" in reason
+
+
+@pytest.mark.parametrize("cmd", [
+    # the same shapes without a landing verb stay silent: nothing is being landed
+    f"echo {BRANCH} | xargs -I@ git log @",
+    f"git log --oneline $(git rev-parse {BRANCH})",
+    f'git commit -m "merge {BRANCH} once it is reviewed"',
+    f"cat /home/o/{CLI}/runs/{RUN_ID}/host-reviewed && git merge --ff-only release",
+])
+def test_an_unresolvable_name_without_a_landing_verb_is_not_refused(cmd, home):
+    assert gate.merge_plan(cmd)[1] is None
+    assert verdict(hook(cmd, home=home))[0] != "deny"
+
+
+def test_a_sandbox_call_in_the_same_command_does_not_disarm_the_merge_gate(home):
+    """The launch checklist used to be emitted first, and emitting ends the hook."""
+    decision, _ = verdict(hook(f"{CLI} enter other-1234abcd -- true; git merge --ff-only {BRANCH}",
+                               home=home))
+    assert decision == "deny"
+    decision, _ = verdict(hook(f"echo {CLI} run; git merge --ff-only {BRANCH}", home=home))
+    assert decision == "deny"
+
+
+def test_merely_naming_the_cli_is_not_a_launch():
+    assert gate.sandbox_call(f"echo {CLI} run is how a dispatch starts") is None
+    assert gate.sandbox_call(f"grep -rn '{CLI} enter' docs/") is None
+    assert gate.sandbox_call(f"nohup {CLI} run . --new") == [CLI, "run", ".", "--new"]
+
+
+def test_the_launch_check_reads_an_equals_form_flag(home, tmp_path):
+    """`--prompt-file=P` is the same flag; the gate used to see no prompt file at all."""
+    prompt = tmp_path / "p.md"
+    prompt.write_text("do the thing\n")
+    decision, reason = verdict(hook(f"{CLI} run . --new --prompt-file={prompt}", home=home))
+    assert decision == "deny"
+    assert "CE lifecycle" in reason
 
 
 def test_a_commit_message_naming_the_branch_is_not_gated(home):
@@ -228,14 +323,14 @@ def write_session(d, skills, session="7df7926a-6874-4666-afe6-21396ec8b34f"):
 def test_a_resumed_run_is_judged_on_its_session_jsonl(home):
     write_session(run_dir(home), ["compound-engineering:ce-work",
                                   "compound-engineering:ce-code-review"])
-    assert hook(f"git merge --ff-only {BRANCH}", home=home) == {}
+    verified(hook(f"git merge --ff-only {BRANCH}", home=home))
 
 
 def test_the_launch_log_and_the_resumed_session_are_read_together(home):
     d = run_dir(home)
     (d / "stdout.log").write_text(transcript("compound-engineering:ce-work"))
     write_session(d, ["compound-engineering:ce-code-review"])
-    assert hook(f"git merge --ff-only {BRANCH}", home=home) == {}
+    verified(hook(f"git merge --ff-only {BRANCH}", home=home))
 
 
 def test_a_resumed_run_that_skipped_the_review_is_still_refused(home):
@@ -249,14 +344,72 @@ def test_a_resumed_run_that_skipped_the_review_is_still_refused(home):
 def test_an_archived_runs_session_jsonl_is_read(home):
     write_session(run_dir(home, archived=True), ["compound-engineering:ce-debug",
                                                  "compound-engineering:ce-code-review"])
-    assert hook(f"git cherry-pick {BRANCH}", home=home) == {}
+    verified(hook(f"git cherry-pick {BRANCH}", home=home))
+
+
+def test_a_record_the_run_could_point_outside_its_own_home_is_not_followed(home, tmp_path):
+    """agent-home belongs to the run; a symlink out of it is not the run's own record."""
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (elsewhere / "borrowed.jsonl").write_text(transcript("compound-engineering:ce-work",
+                                                        "compound-engineering:ce-code-review"))
+    d = run_dir(home)
+    (d / "agent-home").mkdir()
+    (d / "stdout.log").write_text(transcript("compound-engineering:ce-work"))
+    (d / "agent-home" / "projects").symlink_to(elsewhere, target_is_directory=True)
+    decision, reason = verdict(hook(f"git merge --ff-only {BRANCH}", home=home))
+    assert decision == "deny"
+    assert "ce-code-review" in reason
+
+
+def test_a_record_far_larger_than_memory_is_still_judged(home):
+    """The record is scanned for the lines that can name a skill, not loaded whole."""
+    d = run_dir(home)
+    p = d / "agent-home" / "claude" / "projects" / "-workspace"
+    p.mkdir(parents=True)
+    filler = json.dumps({"type": "assistant", "message": {"content": [
+        {"type": "text", "text": "x" * 2000}]}}) + "\n"
+    with (p / "big.jsonl").open("w") as f:
+        for _ in range(20000):                       # ~40 MB of lines naming no skill
+            f.write(filler)
+        f.write(skill_use("compound-engineering:ce-work") + "\n")
+        f.write(skill_use("compound-engineering:ce-code-review") + "\n")
+    assert verdict(hook(f"git merge --ff-only {BRANCH}", home=home))[0] is None
+
+
+def test_an_unreadable_expectation_record_fails_closed(home):
+    """A truncated expectation file used to raise, and a raising gate exits 0: a pass."""
+    write_session(run_dir(home), ["compound-engineering:ce-work",
+                                  "compound-engineering:ce-code-review"])
+    write_run_json(home, {"id": RUN_ID, "tags": {"ticket": "7"}})
+    expect = home / CLI / "ce-expect"
+    expect.mkdir(parents=True)
+    (expect / "ticket-7.json").write_text("{ truncated")
+    decision, reason = verdict(hook(f"git merge --ff-only {BRANCH}", home=home))
+    assert decision == "deny"
+    assert "ce-plan" in reason
+
+
+def test_an_archived_runs_expectation_and_tags_are_read(home):
+    """The tags read used to look only under runs/, so an archived run lost its grading."""
+    write_session(run_dir(home, archived=True), ["compound-engineering:ce-work",
+                                                 "compound-engineering:ce-code-review"])
+    (run_dir(home, archived=True) / "run.json").write_text(
+        json.dumps({"id": RUN_ID, "tags": {"ticket": "7"}}))
+    expect = home / CLI / "ce-expect"
+    expect.mkdir(parents=True)
+    (expect / "ticket-7.json").write_text(json.dumps({"plan_required": True,
+                                                      "router_required": False}))
+    decision, reason = verdict(hook(f"git merge --ff-only {BRANCH}", home=home))
+    assert decision == "deny"
+    assert "ce-plan" in reason
 
 
 def test_a_run_with_no_record_at_all_is_refused(home):
     run_dir(home)
     decision, reason = verdict(hook(f"git merge --ff-only {BRANCH}", home=home))
     assert decision == "deny"
-    assert "no transcript" in reason
+    assert "no record" in reason
 
 
 # ---------------------------------------------------------------- the host-reviewed marker
@@ -351,16 +504,6 @@ def test_a_reviewed_commit_absent_from_the_target_repo_is_refused(home, repo):
     assert str(d) in reason
 
 
-def test_a_ref_absent_from_the_target_repo_is_refused(home, repo, tmp_path):
-    """Nothing to compare: the branch is not in this repo yet, so ancestry is unknowable."""
-    d, _, second = repo
-    git(d, "branch", "-D", BRANCH)
-    mark(home, second)
-    decision, reason = verdict(hook(f"git -C {d} fetch sandbox {BRANCH}", home=home))
-    assert decision == "deny"
-    assert BRANCH in reason
-
-
 def test_a_merge_outside_any_repo_is_refused(home, tmp_path):
     outside = tmp_path / "not-a-repo"
     outside.mkdir()
@@ -368,13 +511,6 @@ def test_a_merge_outside_any_repo_is_refused(home, tmp_path):
     decision, reason = verdict(hook(f"git merge --ff-only {BRANCH}", home=home, cwd=outside))
     assert decision == "deny"
     assert "git repository" in reason
-
-
-def test_the_repo_is_taken_from_a_leading_cd(home, repo):
-    d, _, second = repo
-    mark(home, second)
-    decision, _ = verdict(hook(f"cd {d} && git merge --ff-only {BRANCH}", home=home))
-    assert decision == "allow"
 
 
 def test_an_archived_runs_marker_still_counts(home, repo):
@@ -388,7 +524,60 @@ def test_a_complete_lifecycle_needs_no_marker(home, repo):
     d, _, _ = repo
     write_session(run_dir(home), ["compound-engineering:ce-work",
                                   "compound-engineering:ce-code-review"])
-    assert hook(f"git -C {d} merge --ff-only {BRANCH}", home=home) == {}
+    verified(hook(f"git -C {d} merge --ff-only {BRANCH}", home=home))
+
+
+def test_a_fetch_is_accepted_before_the_branch_exists_in_the_target_repo(home, repo):
+    """The fetch is what makes the ref resolvable, so demanding it already resolve is a
+    dead end. Only the verbs that actually land commits are ancestry-checked."""
+    d, _, second = repo
+    git(d, "branch", "-D", BRANCH)
+    mark(home, second)
+    decision, reason = verdict(hook(f"git -C {d} fetch sandbox {BRANCH}", home=home))
+    assert decision != "deny"
+    assert second[:12] in reason or second[:12] in hook(f"git -C {d} fetch sandbox {BRANCH}",
+                                                        home=home).get("additionalContext", "")
+
+
+def test_a_cherry_pick_still_needs_the_ref_to_be_checkable(home, repo):
+    d, _, second = repo
+    git(d, "branch", "-D", BRANCH)
+    mark(home, second)
+    decision, reason = verdict(hook(f"git -C {d} cherry-pick {BRANCH}", home=home))
+    assert decision == "deny"
+    assert BRANCH in reason
+
+
+def test_the_allow_is_not_handed_to_a_compound_command(home, repo):
+    """An allow waves the whole Bash call through, so it is only ever given to a command
+    that is nothing but the covered merge."""
+    d, _, second = repo
+    mark(home, second)
+    out = hook(f"git -C {d} merge --ff-only {BRANCH} && rm -rf /srv/other", home=home)
+    assert verdict(out)[0] is None, "the gate must not authorise what rides along"
+    assert second[:12] in out.get("additionalContext", "")
+
+
+def test_the_repo_is_taken_from_a_leading_cd(home, repo):
+    d, _, second = repo
+    mark(home, second)
+    out = hook(f"cd {d} && git merge --ff-only {BRANCH}", home=home)
+    assert verdict(out)[0] is None
+    assert second[:12] in out.get("additionalContext", "")
+
+
+@pytest.mark.parametrize("flag", ["--git-dir={d}/.git", "--work-tree={d}"])
+def test_the_ancestry_answer_comes_from_the_repo_the_command_targets(home, repo, flag, tmp_path):
+    """Asked in the wrong repository the question is meaningless: a commit absent here can
+    be an ancestor there."""
+    d, first, _ = repo
+    mark(home, first)
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    decision, reason = verdict(hook(f"git {flag.format(d=d)} merge --ff-only {BRANCH}",
+                                    home=home, cwd=elsewhere))
+    assert decision == "deny"
+    assert "ancestor" in reason, f"the check did not reach {d}: {reason}"
 
 
 # ---------------------------------------------------------------- exec-ing into a live run
@@ -445,6 +634,36 @@ def test_a_run_whose_prompt_run_has_finished_is_not_live(home):
 
 def test_a_nested_prompt_run_record_is_read(home):
     write_run_json(home, dict(LIVE, prompt_run={"finished_at": "2026-10-16T11:20:00Z"}))
+    assert verdict(hook(enter(command="pytest -q"), home=home))[0] is None
+
+
+@pytest.mark.parametrize("record", [
+    {"status": "running"},
+    {"state": "running"},
+    {"phase": "starting"},
+    {"status": "RUNNING"},
+    {"status": "running", "finished_at": None},
+    {"status": "running", "exit_code": None},
+    {"status": "running", "prompt_run": {"started_at": "2026-10-16T09:00:00Z"}},
+])
+def test_the_live_run_guard_reads_each_spelling_of_running(home, record):
+    """run.json belongs to agent-sandbox, so the guard accepts its synonyms. Every one of
+    them is tested, or a renamed field would make the guard dead code silently."""
+    write_run_json(home, dict(record, id=RUN_ID))
+    assert verdict(hook(enter(command="pytest -q"), home=home))[0] == "deny"
+
+
+@pytest.mark.parametrize("record", [
+    {"status": "exited", "exit_code": 0},
+    {"status": "running", "ended_at": "2026-10-16T11:20:00Z"},
+    {"status": "running", "completed_at": "2026-10-16T11:20:00Z"},
+    {"status": "running", "returncode": 0},
+    {"status": "running", "prompt_run": {"finished_at": "2026-10-16T11:20:00Z"}},
+    {"status": "done"},
+    {"status": "oom"},
+])
+def test_a_recorded_finish_in_any_spelling_releases_the_guard(home, record):
+    write_run_json(home, dict(record, id=RUN_ID))
     assert verdict(hook(enter(command="pytest -q"), home=home))[0] is None
 
 

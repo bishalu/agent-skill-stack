@@ -12,19 +12,28 @@ While a run works (`agent-sandbox enter <id> -- <cmd>`):
   - DENY when run.json says the run is still running and its prompt run has not finished:
     entering with a command overwrites the run's status record. Interactive enter passes,
     and so does `claude -p --resume` once the run has stopped.
-At merge (a git fetch, cherry-pick or merge whose ref is agent-sandbox/<id>):
+At merge (a git fetch, pull, cherry-pick or merge whose ref is agent-sandbox/<id>):
   - DENY unless the run's record shows ce-work and ce-code-review, plus ce-plan when its
     spec was graded thin. The record is stdout.log and every session jsonl under the run's
     agent-home, which is where a resumed run writes instead.
   - ~/agent-sandbox/runs/<id>/host-reviewed is the host's own review. It holds the commit
     that was reviewed, and only that commit or an ancestor of it is accepted.
+  - Every run the command lands is judged, and a refusal of one refuses the command.
+  - DENY when the command lands commits with git and names a run branch the parse cannot
+    resolve to one run: a substitution, a nested shell, an xargs template, a wildcard
+    refspec. The gate cannot tell whose lifecycle to check, so it refuses.
 Every other command passes through silently, and any internal error exits 0 in silence.
+
+Stated limits. `git rebase`, `am`, `apply` and `reset --hard` can carry a run's commits and
+are not gated. Neither is a landing that names a commit rather than the branch
+(`cherry-pick FETCH_HEAD`), nor a launch through a nested shell. The gate holds the
+lifecycle for a cooperating operator; the host-reviewed marker is the only receipt.
 
 Installed by `scripts/install.sh --hooks` in the agent-skill-stack repo. Tested by
 sandbox_ce_gate_test.py next to this file. Stdlib only, by design: it runs on every Bash
 call the owner makes.
 """
-import glob, gzip, hashlib, json, os, re, shlex, subprocess, sys
+import glob, gzip, hashlib, json, os, re, shlex, subprocess, sys, time
 
 OPUS_CAP = 4
 HOME = os.path.expanduser("~")
@@ -39,23 +48,49 @@ CHECKLIST = """dispatch-sandbox-agents applies. If that skill is not loaded in t
 3. Model/effort from the skill's table; at most {cap} Opus runs at once machine-wide (now running: {opus} Opus of {running} sandboxes).
 4. One scoped credential per run, mounted read-only; never ~/.aws or a .env; verify scope with a clean env.
 5. Launch from a plain clone, never a worktree; reserved mount targets (e.g. /run/secrets) are refused.
-6. After it finishes: the merge gate checks the transcript for the CE lifecycle; cherry-pick only the run's own commits, verify, sandbox-harvest, ce-compound, agent-sandbox rm.
-7. Never run a host /login while a sandbox is running."""
+6. Never enter a working run with a command: `enter <id> -- <cmd>` overwrites the run's status record while its prompt run is going. Watch it, or resume it once it has stopped.
+7. After it finishes: the merge gate checks the run's record for the CE lifecycle; cherry-pick only the run's own commits, verify, sandbox-harvest, ce-compound, agent-sandbox rm.
+8. Reviewed the diff yourself? `git rev-parse <ref> > ~/agent-sandbox/runs/<id>/host-reviewed`. The gate then accepts that commit and its ancestors, and nothing the run commits later.
+9. Never run a host /login while a sandbox is running."""
 
 
-MERGE_VERBS = ("fetch", "cherry-pick", "merge")
+# The verbs that move a run's commits into the host's tree. `pull` is a fetch and a merge
+# in one word, so it belongs with them. `rebase`, `am`, `apply` and `reset --hard` can also
+# carry a run's commits and are deliberately not gated: see SKILL.md's stated limits.
+MERGE_VERBS = ("fetch", "pull", "cherry-pick", "merge")
 # A run id is a slug and eight hex digits. No slash, so a path that happens to hold one
 # (`.../runs/<id>/host-reviewed`) cannot be read as the id itself.
 RUN_ID = r"[A-Za-z0-9._-]*[A-Za-z0-9._]-[0-9a-f]{8}"
 # `agent-sandbox/<id>`, or any form git would resolve to it: a remote-tracking name, a
 # short remote-qualified name, or a full ref path.
-BRANCH = re.compile(r"(?:refs/heads/|refs/remotes/[^/]+/|[A-Za-z0-9._-]+/)?"
-                    r"agent-sandbox/(" + RUN_ID + r")")
+REF_PREFIX = r"(?:refs/heads/|refs/remotes/[^/]+/|[A-Za-z0-9._-]+/)?"
+BRANCH = re.compile(REF_PREFIX + r"agent-sandbox/(" + RUN_ID + r")")
+# A name in the run-branch namespace that is not one resolvable run: a wildcard refspec, or
+# a run whose id the gate cannot read. One trailing segment only, so a path through the
+# sandbox directory (`agent-sandbox/runs/<id>/host-reviewed`) is not one of these.
+VAGUE_BRANCH = re.compile(REF_PREFIX + r"agent-sandbox/[^/\s]+")
 # git's own options, the ones that take a separate value, skipped when looking for the
-# subcommand. `-C` is kept: it says which repository the command targets.
-GIT_VALUE_OPTS = ("-c", "--exec-path", "--git-dir", "--work-tree", "--namespace",
-                  "--config-env", "--super-prefix")
+# subcommand. Four of them say which repository the command targets, so they are kept.
+GIT_REPO_OPTS = ("-C", "--git-dir", "--work-tree")
+GIT_VALUE_OPTS = ("-c", "--exec-path", "--namespace", "--config-env", "--super-prefix")
 SHELL_OPERATORS = "();<>|&"
+# Words that precede the command without being it, so `nohup agent-sandbox run ...` is
+# still a launch while `echo agent-sandbox run` is not.
+WRAPPERS = ("env", "sudo", "nohup", "time", "command", "stdbuf")
+ENV_ASSIGN = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=.*")
+LONG_OPT_WITH_VALUE = re.compile(r"(--[A-Za-z0-9][A-Za-z0-9-]*)=(.*)", re.S)
+# `git <its own options> <landing verb>` anywhere in the raw text, including inside a
+# quoted `sh -c` string or an xargs template the parse cannot walk into. The verb has to
+# follow git's own options directly, so a commit message that merely contains the word
+# `merge` is not one of these.
+LANDING_HINT = re.compile(r"\bgit\b(?:\s+-\S+(?:\s+[^\s-]\S*)?)*\s+(?:"
+                          + "|".join(MERGE_VERBS) + r")\b")
+# One budget for every git call the marker check makes, so a slow or lock-contended
+# repository cannot hold the owner's shell for a minute.
+GIT_BUDGET_SECONDS = 20
+# The session's working directory, from the hook payload. A list so main() can set it
+# without a global statement.
+CWD = [None]
 
 
 def out(decision=None, reason=None, context=None):
@@ -71,14 +106,15 @@ def out(decision=None, reason=None, context=None):
 
 # Count the agent-sandbox process itself, not the shells that launched it (each run shows up
 # once as `bash -c ... agent-sandbox run ...` and once as `python3 .../agent-sandbox run ...`).
-OWN_PROCESS = re.compile(r"^(\S*python3?\s+)?\S*/?agent-sandbox (run|enter)\b")
+# Any python, versioned or not: `python3.11 .../agent-sandbox run` is the same run.
+OWN_PROCESS = re.compile(r"^(\S*python[0-9.]*\s+)?\S*/?agent-sandbox (run|enter)\b")
 
 
 def count_runs(ps):
     """(opus, running) from `ps -eo args` output. Pure, so the counting has a test."""
     runs = [l for l in ps.splitlines() if OWN_PROCESS.match(l)
             and (("--prompt-file" in l) or ("enter" in l.split()[:3] and "claude -p" in l))]
-    opus = sum(1 for l in runs if re.search(r"--model\s+(opus|claude-opus)", l))
+    opus = sum(1 for l in runs if re.search(r"--model[=\s]+(opus|claude-opus)", l))
     return opus, len(runs)
 
 
@@ -94,45 +130,75 @@ def simple_commands(cmd):
     """A shell command as one argv list per simple command, operators dropped.
 
     shlex with punctuation_chars keeps quoting intact, so a branch name inside a commit
-    message stays one token of a `git commit` and never looks like a ref argument.
+    message stays one token of a `git commit` and never looks like a ref argument. A line
+    break ends a statement as surely as `;` does, and shlex treats it as whitespace, so
+    the lines are lexed separately -- otherwise `git status\\ngit merge <branch>` reads as
+    one `git status` call with odd arguments and the merge on the second line is invisible.
     """
-    try:
-        lexer = shlex.shlex(cmd, posix=True, punctuation_chars=True)
-        lexer.whitespace_split = True
-        lexer.commenters = ""
-        tokens = list(lexer)
-    except ValueError:
-        tokens = cmd.split()   # unbalanced quotes: this will not run as written either
-    argvs, cur = [], []
-    for t in tokens:
-        if t and all(c in SHELL_OPERATORS for c in t):
-            if cur:
-                argvs.append(cur)
-            cur = []
-        else:
-            cur.append(t)
-    if cur:
-        argvs.append(cur)
+    argvs = []
+    for line in cmd.split("\n"):
+        if not line.strip():
+            continue
+        try:
+            lexer = shlex.shlex(line, posix=True, punctuation_chars=True)
+            lexer.whitespace_split = True
+            lexer.commenters = ""
+            tokens = list(lexer)
+        except ValueError:
+            tokens = line.split()   # unbalanced quotes: this will not run as written either
+        cur = []
+        for t in tokens:
+            if t and all(c in SHELL_OPERATORS for c in t):
+                if cur:
+                    argvs.append(cur)
+                cur = []
+            else:
+                cur.append(t)
+        if cur:
+            argvs.append(cur)
     return argvs
 
 
+def normalize_flags(argv):
+    """`--flag=value` as two tokens, so one spelling of a flag is the only spelling."""
+    out = []
+    for t in argv:
+        m = LONG_OPT_WITH_VALUE.fullmatch(t)
+        out.extend([m.group(1), m.group(2)] if m else [t])
+    return out
+
+
+def command_word(argv):
+    """The index of the command itself, past env assignments and wrapper words."""
+    i = 0
+    while i < len(argv) and (argv[i] in WRAPPERS or ENV_ASSIGN.fullmatch(argv[i])):
+        i += 1
+    return i
+
+
 def git_calls(cmd):
-    """(repo, subcommand, args) for each git invocation, repo from `-C` or a leading `cd`."""
+    """(repo, subcommand, args) for each git invocation.
+
+    `repo` is the repository the command acts in, taken from whichever of `-C`,
+    `--git-dir`, `--work-tree` or a leading `cd` names it. Asking the ancestry question of
+    the wrong repository is worse than not asking: a commit absent here can be an ancestor
+    there.
+    """
     calls, cd_to = [], None
-    for argv in simple_commands(cmd):
-        if argv[0] == "cd" and len(argv) > 1:
-            cd_to = argv[1]
+    for raw in simple_commands(cmd):
+        argv = normalize_flags(raw)
+        i = command_word(argv)
+        if i >= len(argv):
             continue
-        i = 0
-        while i < len(argv) and (argv[i] in ("env", "sudo", "nohup", "time", "command", "xargs")
-                                 or re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", argv[i])):
-            i += 1
-        if i >= len(argv) or os.path.basename(argv[i]) != "git":
+        if argv[i] == "cd" and len(argv) > i + 1:
+            cd_to = argv[i + 1]
+            continue
+        if os.path.basename(argv[i]) != "git":
             continue
         repo, i = cd_to, i + 1
         while i < len(argv):
             t = argv[i]
-            if t in ("-C",) and i + 1 < len(argv):
+            if t in GIT_REPO_OPTS and i + 1 < len(argv):
                 repo = argv[i + 1]
                 i += 2
             elif t in GIT_VALUE_OPTS and i + 1 < len(argv):
@@ -151,24 +217,68 @@ def refs_in(arg):
     return [p for p in re.split(r"\.\.\.?|[:^~@]", arg.lstrip("+")) if p]
 
 
-def merge_target(cmd):
-    """(run_id, ref, repo) when this command fetches, cherry-picks or merges a run branch.
+def mentioned_branches(cmd):
+    """(ids, vague) for every run-branch name in the raw command text.
 
-    Only the three subcommands that move a run's commits into the host's tree count. A
-    branch name in a commit message, a `git log` of it, or a path under `runs/<id>/` is
-    not a merge, and the id is never read out of a path.
+    Read from the text rather than the parse, so a name the parser cannot reach is still
+    seen: inside a command substitution, a nested shell, an `xargs` template, a variable,
+    or a wildcard refspec.
     """
+    ids, vague = set(), False
+    for piece in re.split(r"[\s'\"(){};|&`$<>=]+", cmd):
+        for part in refs_in(piece.strip()):
+            m = BRANCH.fullmatch(part)
+            if m:
+                ids.add(m.group(1))
+            elif VAGUE_BRANCH.fullmatch(part):
+                vague = True
+    return ids, vague
+
+
+def merge_plan(cmd):
+    """(targets, blocked): what this command lands, and why it cannot be judged.
+
+    `targets` is (run_id, ref, repo, verb) for every gated git call naming a run branch --
+    every one, because a command can land two runs and a marker covering the first says
+    nothing about the second.
+
+    `blocked` is a refusal reason when a gated verb is present and the command names a run
+    branch the parse could not resolve to one run. The gate cannot tell which run's
+    lifecycle to check, and for a gate that is a refusal, not a pass.
+    """
+    targets, gated_call = [], False
     for repo, verb, args in git_calls(cmd):
         if verb not in MERGE_VERBS:
             continue
+        gated_call = True
         for a in args:
             if a == "--" or a.startswith("-"):
                 continue
             for piece in refs_in(a):
                 m = BRANCH.fullmatch(piece)
                 if m:
-                    return m.group(1), piece, repo
-    return None
+                    targets.append((m.group(1), piece, repo, verb))
+    # A nested shell, an xargs template or a variable hides the call from the parse, so the
+    # raw text is asked as well: is this command landing commits with git at all?
+    if not gated_call and not LANDING_HINT.search(cmd):
+        return targets, None
+    ids, vague = mentioned_branches(cmd)
+    unseen = ids - {t[0] for t in targets}
+    if vague or unseen:
+        named = ", ".join(sorted(unseen)) if unseen else "a wildcard refspec"
+        return targets, (
+            f"Merge refused: this command lands commits with git, and names a run branch "
+            f"the gate cannot resolve to one run ({named}). A substitution, a nested shell, "
+            f"an xargs template and a wildcard refspec all hide which run is being landed, "
+            f"so its lifecycle cannot be checked. Name the branch directly in the git "
+            f"command.")
+    return targets, None
+
+
+def merge_target(cmd):
+    """The first (run_id, ref, repo) this command lands, or None. See merge_plan."""
+    targets, _ = merge_plan(cmd)
+    return (targets[0][0], targets[0][1], targets[0][2]) if targets else None
 
 
 def spec_is_detailed(prompt_text, ticket_text, plan_text):
@@ -252,16 +362,19 @@ def read_text(path):
 
 
 def sandbox_call(cmd):
-    """The argv of an `agent-sandbox run|enter` call, found as a token rather than a substring.
+    """The argv of an `agent-sandbox run|enter` call, as the command word of its statement.
 
-    `cd ~/agent-sandbox && agent-sandbox enter ...` used to be read from the first
-    occurrence of the name in the string, which is the path in the `cd`, and the call
-    itself was missed.
+    Two things this is not. It is not the first occurrence of the name in the string, which
+    is the path in `cd ~/agent-sandbox && agent-sandbox enter ...` and left the call itself
+    missed. And it is not any token that happens to read like a launch: `echo agent-sandbox
+    run` is talking about one, and treating it as one ended the hook before the merge gate.
     """
-    for argv in simple_commands(cmd):
-        for i, t in enumerate(argv[:-1]):
-            if os.path.basename(t) == "agent-sandbox" and argv[i + 1] in ("run", "enter"):
-                return argv[i:]
+    for raw in simple_commands(cmd):
+        argv = normalize_flags(raw)
+        i = command_word(argv)
+        if i + 1 < len(argv) and os.path.basename(argv[i]) == "agent-sandbox" \
+                and argv[i + 1] in ("run", "enter"):
+            return argv[i:]
     return None
 
 
@@ -328,24 +441,74 @@ def gate_enter(argv):
                 f"`claude -p --resume <session>` if it stopped early.")
 
 
-def transcript_text(run_id):
-    """Everything the run recorded, or None when it recorded nothing.
+SKILL_HINT = '"skill"'
+
+
+def skill_lines(path):
+    """Only the lines that can name a skill, so a 40 MB transcript costs a scan, not a read.
+
+    The lifecycle markers can sit anywhere in a session, so truncating the file would turn
+    a long run into a refusal. Filtering by line keeps the whole file in scope at bounded
+    memory.
+    """
+    opener = gzip.open if path.endswith(".gz") else open
+    kept = []
+    try:
+        with opener(path, "rt", errors="ignore") as f:
+            for line in f:
+                if SKILL_HINT in line:
+                    kept.append(line[:8192])
+    except OSError:
+        return []
+    return kept
+
+
+def session_records(base):
+    """Every session jsonl the run itself wrote, without leaving its own agent-home.
+
+    A symlink out of agent-home points at a record some other run wrote, and this file's
+    whole job is to judge *this* run, so the walk does not follow one.
+    """
+    home = os.path.join(base, "agent-home")
+    try:
+        root = os.path.realpath(home)
+    except OSError:
+        return []
+    found = []
+    for dirpath, dirnames, filenames in os.walk(home, followlinks=False):
+        dirnames[:] = [d for d in dirnames
+                       if not os.path.islink(os.path.join(dirpath, d))]
+        for name in sorted(filenames):
+            path = os.path.join(dirpath, name)
+            if not name.endswith(".jsonl") or os.path.islink(path):
+                continue
+            if os.path.realpath(path).startswith(root + os.sep):
+                found.append(path)
+    return found
+
+
+def transcript_record(run_id):
+    """(found, text): whether the run left any record, and the lines that can name a skill.
 
     Two places, because a run has two ways to be driven. A launch with --prompt-file
     writes stdout.log. A resume (`enter <id> -- claude -p --resume <session>`) writes to
     the session jsonl under the run's own agent-home instead, so a merge judged on
     stdout.log alone cannot see the lifecycle a resumed run completed.
+
+    `found` is kept apart from the text: a run that recorded nothing and a run that
+    recorded no skill use are different refusals, and the first one's remedy is different.
     """
-    chunks = []
+    found, lines = False, []
     for base in run_dirs(run_id):
         for name in ("stdout.log", "stdout.log.gz"):
             path = os.path.join(base, name)
             if os.path.exists(path):
-                chunks.append(read_text(path))
-        home = os.path.join(base, "agent-home")
-        for path in sorted(glob.glob(os.path.join(home, "**", "*.jsonl"), recursive=True)):
-            chunks.append(read_text(path))
-    return "\n".join(chunks) if chunks else None
+                found = True
+                lines += skill_lines(path)
+        for path in session_records(base):
+            found = True
+            lines += skill_lines(path)
+    return found, "\n".join(lines)
 
 
 def host_review(run_id):
@@ -357,95 +520,159 @@ def host_review(run_id):
     return False, ""
 
 
-def git_run(repo, *args):
+def git_run(repo, *args, timeout=10):
     try:
         return subprocess.run(["git", "-C", repo, *args], capture_output=True, text=True,
-                              timeout=15)
+                              timeout=timeout)
     except Exception:
         return None
 
 
-def reviewed_covers(sha, ref, repo):
+def reviewed_covers(sha, ref, repo, cwd):
     """(ok, why): is `ref` the reviewed commit, or an ancestor of it, in the target repo?
 
     Fail closed. A repository or a ref the check cannot resolve is an unknown answer, not
-    a yes, because the marker's whole job is to say which commits a human has read.
+    a yes, because the marker's whole job is to say which commits a human has read. One
+    time budget covers every git call, so a repository under a lock cannot hold the
+    owner's shell while each call waits its own turn.
     """
-    where = os.path.expanduser(repo) if repo else os.getcwd()
-    probe = git_run(where, "rev-parse", "--git-dir")
+    where = os.path.expanduser(repo) if repo else cwd
+    deadline = time.monotonic() + GIT_BUDGET_SECONDS
+
+    def ask(*args):
+        left = deadline - time.monotonic()
+        return git_run(where, *args, timeout=left) if left > 0 else None
+
+    probe = ask("rev-parse", "--git-dir")
     if probe is None or probe.returncode != 0:
-        return False, (f"the marker reviewed {sha[:12]}, but {where} is not a git repository, so "
-                       f"the repository this command targets could not be determined and the "
-                       f"commit being landed cannot be checked against the reviewed one")
+        return False, (f"the marker reviewed {sha[:12]}, but {where} did not answer as a git "
+                       f"repository, so the repository this command targets could not be "
+                       f"determined and the commit being landed cannot be checked against the "
+                       f"reviewed one")
     for name in (ref, sha):
-        found = git_run(where, "rev-parse", "--verify", "--quiet", name + "^{commit}")
+        found = ask("rev-parse", "--verify", "--quiet", name + "^{commit}")
         if found is None or found.returncode != 0:
             return False, (f"the marker reviewed {sha[:12]}, but {name} is not a commit in "
-                           f"{where}, so ancestry cannot be checked there. Review the run in a "
-                           f"checkout that has both, and write that commit into the marker")
-    ancestor = git_run(where, "merge-base", "--is-ancestor", ref, sha)
-    if ancestor is not None and ancestor.returncode == 0:
+                           f"{where}, so ancestry cannot be checked there. Fetch the run's branch "
+                           f"first, or review it in a checkout that has both commits and write "
+                           f"that commit into the marker")
+    ancestor = ask("merge-base", "--is-ancestor", ref, sha)
+    if ancestor is None:
+        return False, (f"the marker reviewed {sha[:12]}, but git did not answer within "
+                       f"{GIT_BUDGET_SECONDS}s in {where}, so ancestry is unknown")
+    if ancestor.returncode == 0:
         return True, f"{ref} is {sha[:12]} or an ancestor of it"
     return False, (f"{ref} is neither {sha[:12]} nor an ancestor of it, so this would land "
                    f"commits the review never saw")
 
 
-def gate_marker(run_id, sha, ref, repo):
+def judge_marker(run_id, sha, ref, repo, verb, cwd):
     """The host-reviewed marker, which is an exemption and so is checked harder than one."""
     marker = os.path.join(SANDBOX, "runs", run_id, "host-reviewed")
     if not sha:
-        out("allow", f"Merge allowed by the legacy empty host-reviewed marker for {run_id}. "
-                     f"WARNING: an empty marker names no commit, so it exempts every commit the "
-                     f"run has made since the review. Write the reviewed commit's SHA into "
-                     f"{marker} instead, and this merge will be checked against it.")
+        return "allow", (f"the legacy empty host-reviewed marker for {run_id} allows this. "
+                         f"WARNING: an empty marker names no commit, so it exempts every commit "
+                         f"the run has made since the review. Write the reviewed commit's SHA "
+                         f"into {marker} instead, and the landing will be checked against it.")
     if not re.fullmatch(r"[0-9a-f]{7,40}", sha):
-        out("deny", f"Merge refused: {marker} holds {sha.splitlines()[0][:60]!r}, which is not a "
-                    f"commit SHA. Write the commit the review covered (`git rev-parse HEAD` in the "
-                    f"reviewed checkout), or empty the file to fall back to the legacy marker.")
-    if ref is None:
-        out("deny", f"Merge refused: the marker for {run_id} reviewed {sha[:12]}, but this command "
-                    f"names no ref to check against it.")
-    ok, why = reviewed_covers(sha, ref, repo)
+        return "deny", (f"{marker} holds {sha.splitlines()[0][:60]!r}, which is not a commit "
+                        f"SHA. Write the commit the review covered (`git rev-parse HEAD` in the "
+                        f"reviewed checkout), or empty the file to fall back to the legacy "
+                        f"marker.")
+    if verb == "fetch":
+        # A fetch brings the ref in; it lands nothing. Demanding that the ref already
+        # resolve locally would refuse the one command that makes it resolve, and the
+        # cherry-pick or merge that follows is checked against this same marker. A `pull`
+        # is a fetch and a merge, so it is checked like a merge.
+        return "allow", (f"the host reviewed {sha[:12]} for {run_id}; a fetch lands nothing, and "
+                         f"the cherry-pick or merge that follows will be checked against that "
+                         f"commit.")
+    ok, why = reviewed_covers(sha, ref, repo, cwd)
     if ok:
-        out("allow", f"Merge allowed: the host reviewed {sha[:12]} for {run_id}, and {why}.")
-    out("deny", f"Merge refused: {why}. Re-run ce-code-review over the new commits, then write "
-                f"the reviewed commit into {marker}.")
+        return "allow", f"the host reviewed {sha[:12]} for {run_id}, and {why}."
+    return "deny", (f"{why}. Re-run ce-code-review over the new commits, then write the "
+                    f"reviewed commit into {marker}.")
 
 
-def gate_merge(run_id, ref=None, repo=None):
-    found, sha = host_review(run_id)
-    if found:
-        gate_marker(run_id, sha, ref, repo)
-    text = transcript_text(run_id)
-    if text is None:
-        out("deny", f"Merge refused: no transcript found for {run_id}, so its CE lifecycle cannot be verified. "
-                    f"Run ce-code-review on the diff on the host, then write the reviewed commit's "
-                    f"SHA into {SANDBOX}/runs/{run_id}/host-reviewed.")
-    used = set(re.findall(r'"skill":\s*"compound-engineering:(ce-[a-z-]+)"', text))
-    tags = {}
+def expectation(run_id):
+    """(plan_required, router_required) recorded for this run at launch.
+
+    Unreadable is not absent: a truncated record used to raise here, and a gate that
+    raises exits 0, which is a pass. An expectation that cannot be read is treated as the
+    strictest one.
+    """
+    tags = read_run_json(run_id).get("tags") or {}
+    ticket = tags.get("ticket")
+    if not ticket:
+        return False, False
+    path = os.path.join(EXPECT_DIR, f"ticket-{ticket}.json")
+    if not os.path.exists(path):
+        return False, False
     try:
-        tags = json.load(open(os.path.join(SANDBOX, "runs", run_id, "run.json"))).get("tags") or {}
-    except Exception:
-        pass
-    key = f"ticket-{tags.get('ticket')}" if tags.get("ticket") else None
-    plan_required = router_required = False
-    if key and os.path.exists(os.path.join(EXPECT_DIR, key + ".json")):
-        exp = json.load(open(os.path.join(EXPECT_DIR, key + ".json")))
-        plan_required, router_required = exp.get("plan_required", False), exp.get("router_required", False)
+        exp = json.loads(read_text(path))
+        if not isinstance(exp, dict):
+            raise ValueError("not an object")
+    except ValueError:
+        return True, True
+    return bool(exp.get("plan_required", False)), bool(exp.get("router_required", False))
+
+
+def judge_merge(run_id, ref, repo, verb, cwd):
+    """(decision, reason) for landing one run's branch. Nothing here calls out()."""
+    found_marker, sha = host_review(run_id)
+    if found_marker:
+        return judge_marker(run_id, sha, ref, repo, verb, cwd)
+    found, text = transcript_record(run_id)
+    if not found:
+        return "deny", (f"no record found for {run_id}, so its CE lifecycle cannot be verified. "
+                        f"Run ce-code-review on the diff on the host, then write the reviewed "
+                        f"commit's SHA into {SANDBOX}/runs/{run_id}/host-reviewed.")
+    used = set(re.findall(r'"skill":\s*"compound-engineering:(ce-[a-z-]+)"', text))
     if re.search(r'"skill":\s*"engineering-router"', text):
         used.add("engineering-router")
-    owed = (["engineering-router"] if router_required else []) + (["ce-plan"] if plan_required else []) + ["ce-code-review"]
+    plan_required, router_required = expectation(run_id)
+    owed = ((["engineering-router"] if router_required else [])
+            + (["ce-plan"] if plan_required else []) + ["ce-code-review"])
     missing = [s for s in owed if s not in used]
     if not ({"ce-work", "ce-debug"} & used):
         missing.append("ce-work (or ce-debug)")
     if missing:
-        out("deny", f"Merge refused: run {run_id} never invoked {', '.join(missing)} "
-                    f"(used: {', '.join(sorted(used)) or 'no CE skills'}). Resume the run to finish its lifecycle, or run "
-                    f"ce-code-review on its diff on the host and then write the reviewed commit's SHA "
-                    f"into {SANDBOX}/runs/{run_id}/host-reviewed.")
+        return "deny", (f"run {run_id} never invoked {', '.join(missing)} "
+                        f"(used: {', '.join(sorted(used)) or 'no CE skills'}). Resume the run to "
+                        f"finish its lifecycle, or run ce-code-review on its diff on the host and "
+                        f"then write the reviewed commit's SHA into "
+                        f"{SANDBOX}/runs/{run_id}/host-reviewed.")
+    return None, (f"CE lifecycle verified for {run_id}: {', '.join(sorted(used))}.")
+
+
+def gate_merge(cmd, targets, cwd):
+    """Judge every run this command lands. A refusal of any one of them refuses the command.
+
+    An `allow` here waves the whole Bash call past the owner's permission rules, so it is
+    only ever given to a command that is nothing but the one covered landing. Anything
+    riding along in a compound command gets the reason as context and its normal prompt.
+    """
+    verdicts = [(run_id, *judge_merge(run_id, ref, repo, verb, cwd))
+                for run_id, ref, repo, verb in targets]
+    denied = [r for _, d, r in verdicts if d == "deny"]
+    if denied:
+        out("deny", "Merge refused: " + " Also: ".join(denied))
+    reasons = " ".join(r for _, _, r in verdicts)
+    lone = len(targets) == 1 and len(simple_commands(cmd)) == 1
+    if any(d == "allow" for _, d, _ in verdicts) and lone:
+        out("allow", "Merge allowed: " + reasons)
+    out(context="dispatch-sandbox-agents merge gate: " + reasons)
 
 
 def route(cmd):
+    # The merge gate runs first and on its own: emitting ends the hook, so a launch
+    # checklist emitted ahead of it used to disarm it for the rest of the command.
+    cwd = CWD[0] or os.getcwd()
+    targets, blocked = merge_plan(cmd)
+    if blocked:
+        out("deny", blocked)
+    if targets:
+        gate_merge(cmd, targets, cwd)
     argv = sandbox_call(cmd)
     if argv:
         if argv[1] == "run":
@@ -454,14 +681,15 @@ def route(cmd):
             gate_enter(argv)
         opus, running = running_counts()
         out(context=CHECKLIST.format(cap=OPUS_CAP, opus=opus, running=running))
-    target = merge_target(cmd)
-    if target:
-        gate_merge(*target)
 
 
 def main():
     try:
-        cmd = (json.load(sys.stdin).get("tool_input") or {}).get("command") or ""
+        payload = json.load(sys.stdin)
+        cmd = (payload.get("tool_input") or {}).get("command") or ""
+        # The session's directory, not this subprocess's: the command runs there, so that
+        # is the repository an unqualified git call acts in.
+        CWD[0] = payload.get("cwd") or None
     except Exception:
         sys.exit(0)
     try:

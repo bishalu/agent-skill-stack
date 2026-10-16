@@ -56,12 +56,23 @@ stack; `--hooks --dry-run` prints the change first. It then holds three moments:
 
 - **At launch:** it refuses an `agent-sandbox run` whose prompt lacks the block, a mount of `~/.aws` or a `.env`, or an Opus launch over the cap. It grades the spec (the ticket's plan unit, or the job prompt) as detailed or thin and records what the run owes in `~/agent-sandbox/ce-expect/`.
 - **While a run works:** it refuses `agent-sandbox enter <id> -- <cmd>` while that run's prompt run is still going, because entering with a command overwrites the run's status record. Interactive `enter <id>` passes, and so does `claude -p --resume <session>` once the run has stopped.
-- **At merge:** it refuses a `git fetch`, `cherry-pick` or `merge` of `agent-sandbox/<id>` unless the run's record shows `engineering-router`, an implementation owner (`ce-work` or `ce-debug`) and `ce-code-review`, plus `ce-plan` when the spec was graded thin. It reads both records a run can leave: `stdout.log` from the launch, and the session jsonl under the run's `agent-home` that a resume writes instead.
+- **At merge:** it refuses a `git fetch`, `pull`, `cherry-pick` or `merge` of `agent-sandbox/<id>` unless the run's record shows `engineering-router`, an implementation owner (`ce-work` or `ce-debug`) and `ce-code-review`, plus `ce-plan` when the spec was graded thin. It reads both records a run can leave: `stdout.log` from the launch, and the session jsonl under the run's `agent-home` that a resume writes instead. Every run a command lands is judged, and one refusal refuses the command.
 
 Reviewed the diff yourself? Write the commit you reviewed into the marker, with
 `git rev-parse <ref> > ~/agent-sandbox/runs/<id>/host-reviewed`. The gate then accepts
 that commit or an ancestor of it. Commits the run made after your review are refused
-rather than carried through on the strength of it.
+rather than carried through on the strength of it. A fetch passes on the marker alone,
+because a fetch lands nothing and is what makes the commits local in the first place; the
+cherry-pick or merge that follows is the one checked against the reviewed commit.
+
+**What the gate does not catch.** It reads the command, so name the branch in the git
+command: a branch arriving through a substitution, a variable, a nested `sh -c`, an `xargs`
+template or a wildcard refspec is refused rather than guessed at, because the gate cannot
+tell which run it would be landing. `git rebase`, `am`, `apply` and `reset --hard` can
+carry a run's commits and are not gated, and neither is a landing that names a commit
+instead of the branch (`cherry-pick FETCH_HEAD` after a fetch). The run's own record is
+the run's own output, so it is a reminder rather than a receipt: the `host-reviewed`
+marker, written by you on the host, is the receipt.
 
 ## 2. Size, model and effort
 

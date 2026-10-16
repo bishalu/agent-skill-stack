@@ -132,6 +132,10 @@ ok "wrong-shaped permissions left byte-identical and the merge fails"
 # It must never replace one, never register twice, and never be acquired as a side effect
 # of an ordinary install: it is a hook that can refuse a command.
 hooks() { CLAUDE_HOME="$1" "$R/scripts/install.sh" --hooks ${2:-} >"$T/hooks.out" 2>&1; }
+# install.sh links the skills into $CLAUDE_HOME/skills, and the gate is registered through
+# that link, so a home that has not been linked has no gate to register. The tests link it
+# the way install.sh does; one case below deliberately does not.
+link_skill() { mkdir -p "$1/skills"; ln -sfn "$R/src/dispatch-sandbox-agents" "$1/skills/dispatch-sandbox-agents"; }
 gate_cmds() { python3 - "$1" <<'PY'
 import json, sys
 s = json.load(open(sys.argv[1]))
@@ -144,7 +148,7 @@ matchers() { python3 -c 'import json,sys
 pre = json.load(open(sys.argv[1])).get("hooks", {}).get("PreToolUse", [])
 print(",".join(str(m.get("matcher")) for m in pre))' "$1"; }
 
-H6="$T/home6"; mkdir -p "$H6"
+H6="$T/home6"; mkdir -p "$H6"; link_skill "$H6"
 cat > "$H6/settings.json" <<'EOF'
 {
   "theme": "dark",
@@ -203,18 +207,18 @@ hooks "$H6" || { cat "$T/hooks.out"; fail "--hooks over a stale path exited non-
 ok "a moved gate path is updated in place"
 
 # No hooks at all, and no settings.json at all.
-H7="$T/home7"; mkdir -p "$H7"; echo '{"model": "opus"}' > "$H7/settings.json"
+H7="$T/home7"; mkdir -p "$H7"; link_skill "$H7"; echo '{"model": "opus"}' > "$H7/settings.json"
 hooks "$H7" || { cat "$T/hooks.out"; fail "--hooks over a file with no hooks exited non-zero"; }
 [ "$(gate_cmds "$H7/settings.json")" = 1 ] || fail "no Bash matcher was created"
 [ "$(get "$H7/settings.json" model)" = opus ] || fail "model dropped"
-H8="$T/home8"
+H8="$T/home8"; link_skill "$H8"
 hooks "$H8" || { cat "$T/hooks.out"; fail "--hooks into an absent CLAUDE_HOME exited non-zero"; }
 [ "$(gate_cmds "$H8/settings.json")" = 1 ] || fail "settings.json not created with the gate"
 ok "--hooks creates hooks.PreToolUse and settings.json when absent"
 
 # Wrong shapes and invalid JSON fail loudly and change nothing.
 for shape in '{ not json' '{"hooks": []}' '{"hooks": {"PreToolUse": {}}}' '{"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": {}}]}}'; do
-  H9="$T/home9"; rm -rf "$H9"; mkdir -p "$H9"; printf '%s\n' "$shape" > "$H9/settings.json"
+  H9="$T/home9"; rm -rf "$H9"; mkdir -p "$H9"; link_skill "$H9"; printf '%s\n' "$shape" > "$H9/settings.json"
   cp "$H9/settings.json" "$T/shape9.json"
   if hooks "$H9"; then fail "--hooks over $shape succeeded"; fi
   cmp -s "$H9/settings.json" "$T/shape9.json" || fail "--hooks over $shape changed the file"
@@ -222,6 +226,25 @@ for shape in '{ not json' '{"hooks": []}' '{"hooks": {"PreToolUse": {}}}' '{"hoo
   grep -q 'leaving the file untouched' "$T/hooks.out" || { cat "$T/hooks.out"; fail "--hooks over $shape did not name the shape"; }
 done
 ok "a wrong-shaped or unreadable settings.json is left byte-identical and --hooks fails"
+
+# A home with no linked skill has no gate to register, and registering one anyway would
+# point every Bash call at a missing file.
+H11="$T/home11"; mkdir -p "$H11"; echo '{}' > "$H11/settings.json"
+if hooks "$H11"; then fail "--hooks registered a gate that does not exist"; fi
+grep -q 'refusing' "$T/hooks.out" || { cat "$T/hooks.out"; fail "--hooks did not say why it refused"; }
+[ "$(gate_cmds "$H11/settings.json")" = 0 ] || fail "the missing gate was registered anyway"
+ok "--hooks refuses when the gate file is not there yet"
+
+# The registered string is a command, so it has to run. A config directory with a space in
+# it is the case that breaks an unquoted one.
+H12="$T/home with spaces"; mkdir -p "$H12"; link_skill "$H12"
+hooks "$H12" || { cat "$T/hooks.out"; fail "--hooks into a path with spaces exited non-zero"; }
+REGISTERED="$(python3 -c 'import json,sys
+pre = json.load(open(sys.argv[1]))["hooks"]["PreToolUse"]
+print([h["command"] for m in pre if m["matcher"] == "Bash" for h in m["hooks"]][0])' "$H12/settings.json")"
+printf '{"tool_name":"Bash","tool_input":{"command":"true"}}' | eval "$REGISTERED" >"$T/gate.out" 2>&1   || { cat "$T/gate.out"; fail "the registered command did not run: $REGISTERED"; }
+[ ! -s "$T/gate.out" ] || { cat "$T/gate.out"; fail "the gate said something about an unrelated command"; }
+ok "the registered command runs, even from a path with spaces"
 
 # The gate is opt-in: the ordinary config merge must not register it.
 H10="$T/home10"; mkdir -p "$H10"
@@ -231,6 +254,10 @@ ok "the gate is not registered without --hooks"
 
 set +e; CLAUDE_HOME="$H10" "$R/scripts/install.sh" --dry-run >/dev/null 2>&1; rc=$?; set -e
 [ "$rc" = 2 ] || fail "--dry-run without --hooks exited $rc, want 2"
+cp "$H10/settings.json" "$T/before-combo.json"
+set +e; CLAUDE_HOME="$H10" "$R/scripts/install.sh" --config-only --hooks --dry-run >/dev/null 2>&1; rc=$?; set -e
+[ "$rc" = 2 ] || fail "--config-only --hooks --dry-run exited $rc, want 2"
+cmp -s "$H10/settings.json" "$T/before-combo.json" || fail "--dry-run with --config-only wrote the config anyway"
 set +e; CLAUDE_HOME="$H10" "$R/scripts/install.sh" --bogus >/dev/null 2>&1; rc=$?; set -e
 [ "$rc" = 2 ] || fail "install.sh --bogus exited $rc, want 2"
 ok "install.sh rejects --dry-run alone and an unknown flag"
