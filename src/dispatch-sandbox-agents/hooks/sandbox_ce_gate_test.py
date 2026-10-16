@@ -391,10 +391,103 @@ def test_a_complete_lifecycle_needs_no_marker(home, repo):
     assert hook(f"git -C {d} merge --ff-only {BRANCH}", home=home) == {}
 
 
+# ---------------------------------------------------------------- exec-ing into a live run
+# Entering a sandbox with a command while its prompt run is still working overwrites the
+# run's status record, and the run comes back unreadable. Entering interactively is fine,
+# and so is resuming a run that has stopped -- which is how an unfinished lifecycle gets
+# finished.
+def enter(run_id=RUN_ID, command=None):
+    return f"{CLI} enter {run_id}" + (f" -- {command}" if command else "")
+
+
+def write_run_json(home, payload, run_id=RUN_ID):
+    (run_dir(home, run_id) / "run.json").write_text(json.dumps(payload))
+
+
+LIVE = {"id": RUN_ID, "status": "running", "started_at": "2026-10-16T09:00:00Z",
+        "exit_code": None, "tags": {"ticket": "7"}}
+STOPPED = {"id": RUN_ID, "status": "exited", "started_at": "2026-10-16T09:00:00Z",
+           "finished_at": "2026-10-16T11:20:00Z", "exit_code": 0, "tags": {"ticket": "7"}}
+
+
+def test_a_command_in_a_live_run_is_refused(home):
+    write_run_json(home, LIVE)
+    decision, reason = verdict(hook(enter(command='bash -lc "ls -la"'), home=home))
+    assert decision == "deny"
+    assert RUN_ID in reason
+    assert "running" in reason
+
+
+def test_entering_a_live_run_interactively_is_allowed(home):
+    write_run_json(home, LIVE)
+    out = hook(enter(), home=home)
+    assert verdict(out)[0] is None
+    assert "additionalContext" in out
+
+
+def test_resuming_a_run_that_has_stopped_is_allowed(home):
+    write_run_json(home, STOPPED)
+    out = hook(enter(command="claude -p --resume 7df7926a --model opus"), home=home)
+    assert verdict(out)[0] is None
+
+
+def test_resuming_a_run_that_is_still_live_is_refused(home):
+    write_run_json(home, LIVE)
+    decision, _ = verdict(hook(enter(command="claude -p --resume 7df7926a"), home=home))
+    assert decision == "deny"
+
+
+def test_a_run_whose_prompt_run_has_finished_is_not_live(home):
+    """Status can be left behind; a recorded exit means the prompt run is done."""
+    write_run_json(home, dict(LIVE, exit_code=0))
+    assert verdict(hook(enter(command="pytest -q"), home=home))[0] is None
+
+
+def test_a_nested_prompt_run_record_is_read(home):
+    write_run_json(home, dict(LIVE, prompt_run={"finished_at": "2026-10-16T11:20:00Z"}))
+    assert verdict(hook(enter(command="pytest -q"), home=home))[0] is None
+
+
+def test_a_run_with_no_run_json_is_not_second_guessed(home):
+    run_dir(home)
+    assert verdict(hook(enter(command="pytest -q"), home=home))[0] is None
+
+
+def test_an_unreadable_run_json_is_not_second_guessed(home):
+    (run_dir(home) / "run.json").write_text("{ truncated")
+    assert verdict(hook(enter(command="pytest -q"), home=home))[0] is None
+
+
+def test_the_call_is_found_even_behind_a_cd_into_the_sandbox_directory(home):
+    write_run_json(home, LIVE)
+    cmd = f"cd {home}/{CLI} && " + enter(command='bash -lc "ls"')
+    decision, _ = verdict(hook(cmd, home=home))
+    assert decision == "deny", "the call was read from the path in the cd, not the command"
+
+
 # ---------------------------------------------------------------- never raising
+def raw(payload):
+    return subprocess.run([sys.executable, str(HOOK)], input=payload,
+                          capture_output=True, text=True, timeout=120)
+
+
 def test_garbage_on_stdin_exits_zero_and_says_nothing():
-    p = subprocess.run([sys.executable, str(HOOK)], input="not json at all",
-                       capture_output=True, text=True, timeout=120)
+    p = raw("not json at all")
+    assert (p.returncode, p.stdout.strip(), p.stderr.strip()) == (0, "", "")
+
+
+@pytest.mark.parametrize("payload", [
+    "{}",
+    json.dumps({"tool_input": None}),
+    json.dumps({"tool_input": {}}),
+    json.dumps({"tool_input": {"command": None}}),
+    # not a string: whatever the gate does with it, it must not become a traceback the
+    # harness reads as a refusal
+    json.dumps({"tool_input": {"command": ["git", "merge", BRANCH]}}),
+    json.dumps({"tool_input": {"command": 17}}),
+])
+def test_a_payload_the_gate_cannot_read_exits_zero_and_says_nothing(payload):
+    p = raw(payload)
     assert (p.returncode, p.stdout.strip(), p.stderr.strip()) == (0, "", "")
 
 

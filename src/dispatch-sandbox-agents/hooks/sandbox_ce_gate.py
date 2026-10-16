@@ -241,6 +241,83 @@ def read_text(path):
         return ""
 
 
+def sandbox_call(cmd):
+    """The argv of an `agent-sandbox run|enter` call, found as a token rather than a substring.
+
+    `cd ~/agent-sandbox && agent-sandbox enter ...` used to be read from the first
+    occurrence of the name in the string, which is the path in the `cd`, and the call
+    itself was missed.
+    """
+    for argv in simple_commands(cmd):
+        for i, t in enumerate(argv[:-1]):
+            if os.path.basename(t) == "agent-sandbox" and argv[i + 1] in ("run", "enter"):
+                return argv[i:]
+    return None
+
+
+def read_run_json(run_id):
+    for base in run_dirs(run_id):
+        path = os.path.join(base, "run.json")
+        if os.path.exists(path):
+            try:
+                info = json.loads(read_text(path))
+            except ValueError:
+                return {}
+            return info if isinstance(info, dict) else {}
+    return {}
+
+
+FINISH_KEYS = ("finished_at", "ended_at", "completed_at", "exited_at", "finished",
+               "exit_code", "returncode")
+
+
+def has_finished(record):
+    # Identity, not `in (None, "", False)`: a clean `"exit_code": 0` equals False and would
+    # read as no exit recorded at all.
+    for key in FINISH_KEYS:
+        value = record.get(key)
+        if value is None or value is False or value == "":
+            continue
+        return True
+    return False
+
+
+def run_is_live(info):
+    """run.json says the run is running and records no finish for its prompt run."""
+    status = str(info.get("status") or info.get("state") or info.get("phase") or "").lower()
+    if status not in ("running", "starting", "launching", "live"):
+        return False
+    prompt = info.get("prompt_run") or info.get("prompt") or {}
+    if isinstance(prompt, dict) and has_finished(prompt):
+        return False
+    return not has_finished(info)
+
+
+def gate_enter(argv):
+    """`enter <id> -- <cmd>` while the prompt run is still working corrupts the run.
+
+    Interactive `enter <id>` has nothing to overwrite and passes. A resume is the normal
+    way to finish an unfinished lifecycle, so it passes too, once the run has stopped.
+    """
+    run_id, command = None, []
+    for i, t in enumerate(argv[2:]):
+        if t == "--":
+            command = argv[2 + i + 1:]
+            break
+        if run_id is None and not t.startswith("-"):
+            run_id = t
+    if not run_id or not command:
+        return
+    info = read_run_json(run_id)
+    if not run_is_live(info):
+        return
+    out("deny", f"Refused: run {run_id} is still running and its prompt run has recorded no "
+                f"finish, so entering it with a command would overwrite the run's own status "
+                f"record and can leave the run unreadable. Watch it with `agent-sandbox status "
+                f"{run_id}` or read its log, and once it has stopped, resume it with "
+                f"`claude -p --resume <session>` if it stopped early.")
+
+
 def transcript_text(run_id):
     """Everything the run recorded, or None when it recorded nothing.
 
@@ -358,24 +435,29 @@ def gate_merge(run_id, ref=None, repo=None):
                     f"into {SANDBOX}/runs/{run_id}/host-reviewed.")
 
 
-def main():
-    try:
-        cmd = (json.load(sys.stdin).get("tool_input") or {}).get("command") or ""
-    except Exception:
-        sys.exit(0)
-    if "agent-sandbox run" in cmd or "agent-sandbox enter" in cmd:
-        seg = cmd[cmd.find("agent-sandbox"):].split("&&")[0].split(">")[0]
-        try:
-            tokens = shlex.split(seg)
-        except ValueError:
-            tokens = seg.split()
-        if "run" in tokens[:2]:
-            gate_launch(cmd, tokens)
+def route(cmd):
+    argv = sandbox_call(cmd)
+    if argv:
+        if argv[1] == "run":
+            gate_launch(cmd, argv)
+        else:
+            gate_enter(argv)
         opus, running = running_counts()
         out(context=CHECKLIST.format(cap=OPUS_CAP, opus=opus, running=running))
     target = merge_target(cmd)
     if target:
         gate_merge(*target)
+
+
+def main():
+    try:
+        cmd = (json.load(sys.stdin).get("tool_input") or {}).get("command") or ""
+    except Exception:
+        sys.exit(0)
+    try:
+        route(cmd)
+    except Exception:
+        pass   # a gate that crashes must not be a gate that blocks every command
     sys.exit(0)
 
 
