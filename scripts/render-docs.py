@@ -87,11 +87,13 @@ HOOKS_SECTION = [
     "to the Compound Engineering lifecycle. At launch it refuses a run whose prompt lacks the "
     "lifecycle block, a mount of `~/.aws` or a `.env`, and an Opus launch over the cap. While "
     "a run works it refuses `agent-sandbox enter <id> -- <cmd>`, which would overwrite the "
-    "run's status record. At merge it refuses a `git fetch`, `cherry-pick` or `merge` of the "
-    "run's branch until the run's record shows `ce-work` (or `ce-debug`) and `ce-code-review`, "
-    "or until `~/agent-sandbox/runs/<id>/host-reviewed` names the commit a human reviewed, "
-    "which is then accepted for that commit and its ancestors and nothing later. Stdlib only, "
-    "and silent on its own errors, because it runs on every Bash call the owner makes.", "",
+    "run's status record. At merge it refuses a `git fetch`, `pull`, `cherry-pick` or `merge` "
+    "of the run's branch until the run's record shows `ce-work` (or `ce-debug`) and "
+    "`ce-code-review`, or until `~/agent-sandbox/runs/<id>/host-reviewed` names the commit a "
+    "human reviewed, which is then accepted for that commit and its ancestors and nothing "
+    "later. Every run one command lands is judged, and a run branch the gate cannot resolve "
+    "beside a landing verb is refused rather than guessed at. Stdlib only, and silent on its "
+    "own errors, because it runs on every Bash call the owner makes.", "",
     "  It lives at `src/dispatch-sandbox-agents/hooks/sandbox_ce_gate.py`, beside its tests in "
     "`src/dispatch-sandbox-agents/hooks/sandbox_ce_gate_test.py` "
     "(`uv run --with pytest pytest -q src/dispatch-sandbox-agents/hooks/sandbox_ce_gate_test.py`); "
