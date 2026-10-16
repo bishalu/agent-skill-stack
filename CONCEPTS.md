@@ -22,4 +22,4 @@ An obligation rather than advice. A run that skipped a phase it owed is refused 
 ### Host review
 The orchestrator's own review of a run's diff, standing in for a lifecycle phase the run did not complete itself.
 
-A host review names the commit it covered, and covers that commit and its ancestors only: whatever the run commits afterwards is outside it. It is the receipt the enforcement treats as authoritative, because a run's own record is written by the run.
+A host review names the commit it covered, and covers that commit and its ancestors only: whatever the run commits afterwards is outside it. It is the receipt the enforcement treats as authoritative, because a run writes its own record.
