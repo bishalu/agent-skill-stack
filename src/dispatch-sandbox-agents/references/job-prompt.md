@@ -6,6 +6,13 @@ cannot ask. Fill every slot, delete the lines a unit does not need, and keep it 
 screen: what the run needs to do the work, and nothing it can read for itself.
 
 ```
+CE lifecycle (mandatory, owned by the engineering router, in this order):
+1. Your FIRST action is the Skill tool with `engineering-router` on your ticket or job. Follow its answer: the single lifecycle owner for each phase, the supporting skills that advise that owner, and any specialist it escalates to (for example `differential-review` when the work touches secrets, auth or external calls). Re-enter the router whenever the work moves to a new phase.
+2. Planning: when the spec is thin (no Files, Approach and test scenarios, and no acceptance criteria concrete enough to code against), the planning owner is `compound-engineering:ce-plan`. Save its plan under `docs/plans/` and commit it before writing code. A detailed spec skips this step.
+3. Building: always `compound-engineering:ce-work`, or `compound-engineering:ce-debug` when the router names a diagnosis phase. Use `compound-engineering:ce-optimize` for a measured loop.
+4. Before the completion signal, run `compound-engineering:ce-code-review` on your branch's diff and fix what it confirms.
+5. If a lesson cost real time, record it with `compound-engineering:ce-compound` into `docs/solutions/`.
+
 You are <one sentence: the unit of work> in a sandbox worktree of <repo> at /workspace,
 on its own branch.
 

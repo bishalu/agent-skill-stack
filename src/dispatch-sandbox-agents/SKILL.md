@@ -37,6 +37,23 @@ Four kinds of work stay at the keyboard: ambiguous requirements, production-crit
 changes, work needing knowledge from repositories the sandbox cannot see, and a design
 decision the owner would weigh. Settle or split those first, then dispatch the rest.
 
+## The CE lifecycle, enforced
+
+Every run's prompt carries the block below, verbatim (its first line is the marker the gate looks for). The run's first action is `engineering-router`, which names one lifecycle owner per phase, the supporting skills and any escalation: thin specs plan with `ce-plan` first, detailed ones start at `ce-work`, and every run builds with `ce-work` (or `ce-debug` for diagnosis) and ends with `ce-code-review`.
+
+```
+CE lifecycle (mandatory, owned by the engineering router, in this order):
+1. Your FIRST action is the Skill tool with `engineering-router` on your ticket or job. Follow its answer: the single lifecycle owner for each phase, the supporting skills that advise that owner, and any specialist it escalates to (for example `differential-review` when the work touches secrets, auth or external calls). Re-enter the router whenever the work moves to a new phase.
+2. Planning: when the spec is thin (no Files, Approach and test scenarios, and no acceptance criteria concrete enough to code against), the planning owner is `compound-engineering:ce-plan`. Save its plan under `docs/plans/` and commit it before writing code. A detailed spec skips this step.
+3. Building: always `compound-engineering:ce-work`, or `compound-engineering:ce-debug` when the router names a diagnosis phase. Use `compound-engineering:ce-optimize` for a measured loop.
+4. Before the completion signal, run `compound-engineering:ce-code-review` on your branch's diff and fix what it confirms.
+5. If a lesson cost real time, record it with `compound-engineering:ce-compound` into `docs/solutions/`.
+```
+
+`~/.claude/hooks/sandbox_ce_gate.py` (a global `PreToolUse` hook on Bash) enforces it at both ends:
+- **At launch:** it refuses an `agent-sandbox run` whose prompt lacks the block, a mount of `~/.aws` or a `.env`, or an Opus launch over the cap. It grades the spec (the ticket's plan unit, or the job prompt) as detailed or thin and records what the run owes in `~/agent-sandbox/ce-expect/`.
+- **At merge:** it refuses to fetch, cherry-pick or merge `agent-sandbox/<id>` unless the transcript shows `engineering-router`, an implementation owner (`ce-work` or `ce-debug`) and `ce-code-review`, plus `ce-plan` when the spec was thin. If the host reviewed the diff itself, `touch ~/agent-sandbox/runs/<id>/host-reviewed`.
+
 ## 2. Size, model and effort
 
 | The work | Ambiguity | Blast radius | What it runs | `--tag workload=` | `--model` | `--effort` |
@@ -86,8 +103,9 @@ Detached, because leaving the operator shell ends everything in the container. `
 rather than a sleep loop: each run records its own outcome, so there is nothing to poll.
 
 **Quota is a resource too.** Four Opus runs in parallel hit the shared Claude usage limit
-on 2026-10-14. Cap it at two Opus runs at once inside four runs total, with every
-mechanical unit on Sonnet. When the limit stops a run, its session is still there:
+on 2026-10-14; the owner has since set the cap at four Opus runs at once across the machine
+(2026-10-15). Keep every mechanical unit on Sonnet, and let agent-sandbox admission bound the
+total number of runs. When the limit stops a run, its session is still there:
 `agent-sandbox enter <id> -- claude -p --resume <session-id> "continue the ticket"` once
 the limit resets, which pays for that context once rather than twice.
 

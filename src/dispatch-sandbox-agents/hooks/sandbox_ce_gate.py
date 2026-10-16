@@ -1,0 +1,191 @@
+#!/usr/bin/env python3
+"""PreToolUse(Bash) gate for agent-sandbox runs: the Compound Engineering lifecycle, enforced.
+
+At launch (`agent-sandbox run ... --prompt-file P [--arg TICKET=NN]`):
+  - DENY unless the prompt carries the CE lifecycle block (ce-plan when the spec is thin,
+    ce-work always, ce-code-review before the signal).
+  - DENY a mount of ~/.aws or any .env, and an Opus launch that would exceed the Opus cap.
+  - Grade the spec (ticket + plan unit, or the job prompt itself) as detailed or thin and
+    record what the run owes in ~/agent-sandbox/ce-expect/<ticket-or-prompt>.json.
+  - Otherwise allow, with the dispatch checklist and the spec verdict as context.
+At merge (`git fetch ... agent-sandbox/<id>`, or cherry-pick/merge naming it):
+  - DENY unless the run's transcript shows ce-work and ce-code-review, plus ce-plan when its
+    spec was graded thin, or ~/agent-sandbox/runs/<id>/host-reviewed exists (the host ran
+    ce-code-review on the diff itself and says so in that file).
+Every other command passes through silently.
+"""
+import glob, gzip, hashlib, json, os, re, shlex, subprocess, sys
+
+OPUS_CAP = 4
+HOME = os.path.expanduser("~")
+SANDBOX = os.path.join(HOME, "agent-sandbox")
+EXPECT_DIR = os.path.join(SANDBOX, "ce-expect")
+LIFECYCLE_MARKER = "CE lifecycle (mandatory"
+REQUIRED_IN_PROMPT = ("engineering-router", "compound-engineering:ce-plan", "compound-engineering:ce-work", "compound-engineering:ce-code-review")
+
+CHECKLIST = """dispatch-sandbox-agents applies. If that skill is not loaded in this session, load it (Skill tool: dispatch-sandbox-agents) first.
+1. One unit per run; the prompt states objective, output, tools/sources and boundaries.
+2. CE lifecycle in the prompt, owned by engineering-router (the run's first action): ce-plan first when the spec is thin, ce-work (or ce-debug) always, ce-code-review before the signal, ce-compound for costly lessons.
+3. Model/effort from the skill's table; at most {cap} Opus runs at once machine-wide (now running: {opus} Opus of {running} sandboxes).
+4. One scoped credential per run, mounted read-only; never ~/.aws or a .env; verify scope with a clean env.
+5. Launch from a plain clone, never a worktree; reserved mount targets (e.g. /run/secrets) are refused.
+6. After it finishes: the merge gate checks the transcript for the CE lifecycle; cherry-pick only the run's own commits, verify, sandbox-harvest, ce-compound, agent-sandbox rm.
+7. Never run a host /login while a sandbox is running."""
+
+
+def out(decision=None, reason=None, context=None):
+    spec = {"hookEventName": "PreToolUse"}
+    if decision:
+        spec["permissionDecision"] = decision
+        spec["permissionDecisionReason"] = reason
+    if context:
+        spec["additionalContext"] = context
+    print(json.dumps({"hookSpecificOutput": spec}))
+    sys.exit(0)
+
+
+def running_counts():
+    try:
+        ps = subprocess.run(["ps", "-ww", "-eo", "args"], capture_output=True, text=True, timeout=5).stdout  # -ww: no width cut, or --model is lost
+    except Exception:
+        return 0, 0
+    # Count the agent-sandbox process itself, not the shells that launched it (each run shows up
+    # once as `bash -c ... agent-sandbox run ...` and once as `python3 .../agent-sandbox run ...`).
+    own = re.compile(r"^(\S*python3?\s+)?\S*/?agent-sandbox (run|enter)\b")
+    runs = [l for l in ps.splitlines() if own.match(l)
+            and (("--prompt-file" in l) or ("enter" in l.split()[:3] and "claude -p" in l))]
+    opus = sum(1 for l in runs if re.search(r"--model\s+(opus|claude-opus)", l))
+    return opus, len(runs)
+
+
+def spec_is_detailed(prompt_text, ticket_text, plan_text):
+    """Detailed = an implementer can code against it without planning first."""
+    if ticket_text:
+        unit = re.search(r"\*\*Plan units?:\*\*\s*([^\n]+)", ticket_text)
+        if unit and plan_text:
+            ids = re.findall(r"U\d+[a-z]?", unit.group(1))
+            for uid in ids:
+                m = re.search(rf"^### {re.escape(uid)}\. .*?(?=^### |\Z)", plan_text, re.S | re.M)
+                if m and all(k in m.group(0) for k in ("**Files:**", "**Approach:**")) and (
+                        "**Test scenarios:**" in m.group(0) or "Test expectation" in m.group(0)):
+                    return True, f"plan unit {uid} has Files, Approach and test scenarios"
+        boxes = len(re.findall(r"^- \[[ x]\]", ticket_text, re.M))
+        files = len(re.findall(r"`[\w./-]+/[\w./-]+`", ticket_text))
+        if boxes >= 3 and files >= 2:
+            return True, f"ticket has {boxes} acceptance criteria and names {files} files"
+        return False, "ticket lacks a planned unit (Files/Approach/tests) and concrete criteria"
+    steps = len(re.findall(r"^\s*\d+\.\s", prompt_text, re.M))
+    if "Done means" in prompt_text and "Leave behind" in prompt_text and steps >= 3:
+        return True, f"job prompt states done-means, leave-behind and {steps} numbered steps"
+    return False, "job prompt lacks done-means, leave-behind or concrete steps"
+
+
+def gate_launch(cmd, tokens):
+    if "--prompt-file" not in tokens:
+        return  # interactive or one-shot command, not an agent run
+    pf = tokens[tokens.index("--prompt-file") + 1]
+    cwd_match = re.search(r"cd\s+(\S+)\s*&&", cmd)
+    base = os.path.expanduser(cwd_match.group(1)) if cwd_match else os.getcwd()
+    pf_path = pf if os.path.isabs(pf) else os.path.join(base, pf)
+    try:
+        prompt = open(os.path.expanduser(pf_path)).read()
+    except OSError:
+        out("deny", f"Cannot read --prompt-file {pf_path} to check its CE lifecycle block.")
+    problems = []
+    if LIFECYCLE_MARKER not in prompt or not all(s in prompt for s in REQUIRED_IN_PROMPT):
+        problems.append("the prompt lacks the CE lifecycle block (marker 'CE lifecycle (mandatory' naming compound-engineering:ce-plan, ce-work and ce-code-review)")
+    for i, t in enumerate(tokens):
+        if t == "--mount" and i + 1 < len(tokens):
+            src = os.path.expanduser(tokens[i + 1].split(":")[0])
+            if src.rstrip("/") == os.path.join(HOME, ".aws") or src.endswith(".env") or "/.env" in src:
+                problems.append(f"mount of {src} (never mount ~/.aws or a .env; mint a scoped token)")
+    model = tokens[tokens.index("--model") + 1] if "--model" in tokens else ""
+    opus, running = running_counts()
+    if "opus" in model and opus >= OPUS_CAP:
+        problems.append(f"{opus} Opus runs already running; cap is {OPUS_CAP}")
+    if problems:
+        out("deny", "Sandbox launch refused: " + "; ".join(problems) + ".")
+    ticket = next((a.split("=", 1)[1] for i, a in enumerate(tokens) if tokens[i - 1] == "--arg" and a.startswith("TICKET=")), None)
+    ticket_text = plan_text = ""
+    if ticket:
+        repo = base
+        for cand in glob.glob(os.path.join(repo, ".scratch", "*", "issues", f"{ticket}-*.md")):
+            ticket_text = open(cand).read()
+            pm = re.search(r"`(docs/plans/[^`]+\.md)`", ticket_text)
+            if pm and os.path.exists(os.path.join(repo, pm.group(1))):
+                plan_text = open(os.path.join(repo, pm.group(1))).read()
+            break
+    detailed, why = spec_is_detailed(prompt, ticket_text, plan_text)
+    key = f"ticket-{ticket}" if ticket else "prompt-" + hashlib.sha1(prompt.encode()).hexdigest()[:12]
+    os.makedirs(EXPECT_DIR, exist_ok=True)
+    json.dump({"key": key, "plan_required": not detailed, "router_required": True, "why": why, "prompt_file": pf_path},
+              open(os.path.join(EXPECT_DIR, key + ".json"), "w"))
+    verdict = (f"Spec graded DETAILED ({why}): the run may start at ce-work." if detailed
+               else f"Spec graded THIN ({why}): the run MUST run ce-plan before ce-work; the merge gate will check.")
+    out(context=CHECKLIST.format(cap=OPUS_CAP, opus=opus, running=running) + "\n" + verdict)
+
+
+def transcript_text(run_id):
+    for path in (os.path.join(SANDBOX, "runs", run_id, "stdout.log"),
+                 os.path.join(SANDBOX, "archive", run_id, "stdout.log.gz")):
+        if os.path.exists(path):
+            opener = gzip.open if path.endswith(".gz") else open
+            with opener(path, "rt", errors="ignore") as f:
+                return f.read()
+    return None
+
+
+def gate_merge(run_id):
+    if os.path.exists(os.path.join(SANDBOX, "runs", run_id, "host-reviewed")) or \
+       os.path.exists(os.path.join(SANDBOX, "archive", run_id, "host-reviewed")):
+        return
+    text = transcript_text(run_id)
+    if text is None:
+        out("deny", f"Merge refused: no transcript found for {run_id}, so its CE lifecycle cannot be verified. "
+                    f"Run ce-code-review on the diff on the host, then `touch {SANDBOX}/runs/{run_id}/host-reviewed`.")
+    used = set(re.findall(r'"skill":\s*"compound-engineering:(ce-[a-z-]+)"', text))
+    tags = {}
+    try:
+        tags = json.load(open(os.path.join(SANDBOX, "runs", run_id, "run.json"))).get("tags") or {}
+    except Exception:
+        pass
+    key = f"ticket-{tags.get('ticket')}" if tags.get("ticket") else None
+    plan_required = router_required = False
+    if key and os.path.exists(os.path.join(EXPECT_DIR, key + ".json")):
+        exp = json.load(open(os.path.join(EXPECT_DIR, key + ".json")))
+        plan_required, router_required = exp.get("plan_required", False), exp.get("router_required", False)
+    if re.search(r'"skill":\s*"engineering-router"', text):
+        used.add("engineering-router")
+    owed = (["engineering-router"] if router_required else []) + (["ce-plan"] if plan_required else []) + ["ce-code-review"]
+    missing = [s for s in owed if s not in used]
+    if not ({"ce-work", "ce-debug"} & used):
+        missing.append("ce-work (or ce-debug)")
+    if missing:
+        out("deny", f"Merge refused: run {run_id} never invoked {', '.join(missing)} "
+                    f"(used: {', '.join(sorted(used)) or 'no CE skills'}). Resume the run to finish its lifecycle, or run "
+                    f"ce-code-review on its diff on the host and then `touch {SANDBOX}/runs/{run_id}/host-reviewed`.")
+
+
+def main():
+    try:
+        cmd = (json.load(sys.stdin).get("tool_input") or {}).get("command") or ""
+    except Exception:
+        sys.exit(0)
+    if "agent-sandbox run" in cmd or "agent-sandbox enter" in cmd:
+        seg = cmd[cmd.find("agent-sandbox"):].split("&&")[0].split(">")[0]
+        try:
+            tokens = shlex.split(seg)
+        except ValueError:
+            tokens = seg.split()
+        if "run" in tokens[:2]:
+            gate_launch(cmd, tokens)
+        opus, running = running_counts()
+        out(context=CHECKLIST.format(cap=OPUS_CAP, opus=opus, running=running))
+    m = re.search(r"agent-sandbox/(\S+?-[0-9a-f]{8})\b", cmd)
+    if m and re.search(r"\bgit\b.*\b(fetch|cherry-pick|merge)\b", cmd):
+        gate_merge(m.group(1))
+    sys.exit(0)
+
+
+if __name__ == "__main__":
+    main()
