@@ -156,6 +156,53 @@ def test_a_narrow_terminal_does_not_hide_the_model_flag(tmp_path):
         proc.wait(timeout=30)
 
 
+# ---------------------------------------------------------------- what counts as a merge
+# The gate used to find the run id with one regex over the whole command and ask only
+# whether the words `git` and `merge` were both somewhere in it. Two false positives came
+# out of that: a path under `runs/<id>/` was read as the run id `runs/<id>`, and a commit
+# message naming a branch was read as a merge of it.
+@pytest.mark.parametrize("cmd, expected", [
+    # not a merge: the subcommand is not one of the three
+    (f'git commit -m "wip: {BRANCH} is ready, will merge after review"', None),
+    (f"git log --oneline {BRANCH} | grep merge", None),
+    (f"git checkout {BRANCH}", None),
+    (f"git branch -a | grep {BRANCH}", None),
+    (f"echo {BRANCH} | git merge-base --stdin HEAD", None),
+    # not a merge: a path that merely contains a run id
+    (f"cat /home/o/{CLI}/runs/{RUN_ID}/host-reviewed", None),
+    (f"git status && cat /home/o/{CLI}/runs/{RUN_ID}/run.json", None),
+    # not a merge: cherry-picking commits by sha names no run branch
+    ("git cherry-pick 1a2b3c4d..5e6f7a8b", None),
+    # a merge: every form of the ref that git itself would resolve
+    (f"git merge --ff-only {BRANCH}", (RUN_ID, BRANCH, None)),
+    (f'git merge {BRANCH} -m "landing the run"', (RUN_ID, BRANCH, None)),
+    (f"git merge origin/{BRANCH}", (RUN_ID, f"origin/{BRANCH}", None)),
+    (f"git fetch sandbox {BRANCH}:refs/remotes/sandbox/{RUN_ID}", (RUN_ID, BRANCH, None)),
+    (f"git fetch sandbox +{BRANCH}", (RUN_ID, BRANCH, None)),
+    (f"git cherry-pick main..{BRANCH}", (RUN_ID, BRANCH, None)),
+    (f"git -C /srv/repo cherry-pick {BRANCH}", (RUN_ID, BRANCH, "/srv/repo")),
+    (f"cd /srv/repo && git cherry-pick refs/remotes/origin/{BRANCH}",
+     (RUN_ID, f"refs/remotes/origin/{BRANCH}", "/srv/repo")),
+    (f"git -C /srv/repo fetch sandbox {BRANCH} && git -C /srv/repo cherry-pick FETCH_HEAD",
+     (RUN_ID, BRANCH, "/srv/repo")),
+])
+def test_only_a_git_fetch_cherry_pick_or_merge_of_the_run_branch_counts(cmd, expected):
+    assert gate.merge_target(cmd) == expected
+
+
+def test_a_commit_message_naming_the_branch_is_not_gated(home):
+    assert hook(f'git commit -m "wip: {BRANCH} will merge after review"', home=home) == {}
+
+
+def test_a_merge_of_the_branch_is_gated_under_its_own_run_id(home):
+    out = hook(f"cat /home/o/{CLI}/runs/{RUN_ID}/host-reviewed; git merge --ff-only {BRANCH}",
+               home=home)
+    decision, reason = verdict(out)
+    assert decision == "deny"
+    assert RUN_ID in reason
+    assert "runs/runs/" not in reason, "the path in the command was read as the run id"
+
+
 # ---------------------------------------------------------------- never raising
 def test_garbage_on_stdin_exits_zero_and_says_nothing():
     p = subprocess.run([sys.executable, str(HOOK)], input="not json at all",

@@ -33,6 +33,21 @@ CHECKLIST = """dispatch-sandbox-agents applies. If that skill is not loaded in t
 7. Never run a host /login while a sandbox is running."""
 
 
+MERGE_VERBS = ("fetch", "cherry-pick", "merge")
+# A run id is a slug and eight hex digits. No slash, so a path that happens to hold one
+# (`.../runs/<id>/host-reviewed`) cannot be read as the id itself.
+RUN_ID = r"[A-Za-z0-9._-]*[A-Za-z0-9._]-[0-9a-f]{8}"
+# `agent-sandbox/<id>`, or any form git would resolve to it: a remote-tracking name, a
+# short remote-qualified name, or a full ref path.
+BRANCH = re.compile(r"(?:refs/heads/|refs/remotes/[^/]+/|[A-Za-z0-9._-]+/)?"
+                    r"agent-sandbox/(" + RUN_ID + r")")
+# git's own options, the ones that take a separate value, skipped when looking for the
+# subcommand. `-C` is kept: it says which repository the command targets.
+GIT_VALUE_OPTS = ("-c", "--exec-path", "--git-dir", "--work-tree", "--namespace",
+                  "--config-env", "--super-prefix")
+SHELL_OPERATORS = "();<>|&"
+
+
 def out(decision=None, reason=None, context=None):
     spec = {"hookEventName": "PreToolUse"}
     if decision:
@@ -63,6 +78,87 @@ def running_counts():
     except Exception:
         return 0, 0
     return count_runs(ps)
+
+
+def simple_commands(cmd):
+    """A shell command as one argv list per simple command, operators dropped.
+
+    shlex with punctuation_chars keeps quoting intact, so a branch name inside a commit
+    message stays one token of a `git commit` and never looks like a ref argument.
+    """
+    try:
+        lexer = shlex.shlex(cmd, posix=True, punctuation_chars=True)
+        lexer.whitespace_split = True
+        lexer.commenters = ""
+        tokens = list(lexer)
+    except ValueError:
+        tokens = cmd.split()   # unbalanced quotes: this will not run as written either
+    argvs, cur = [], []
+    for t in tokens:
+        if t and all(c in SHELL_OPERATORS for c in t):
+            if cur:
+                argvs.append(cur)
+            cur = []
+        else:
+            cur.append(t)
+    if cur:
+        argvs.append(cur)
+    return argvs
+
+
+def git_calls(cmd):
+    """(repo, subcommand, args) for each git invocation, repo from `-C` or a leading `cd`."""
+    calls, cd_to = [], None
+    for argv in simple_commands(cmd):
+        if argv[0] == "cd" and len(argv) > 1:
+            cd_to = argv[1]
+            continue
+        i = 0
+        while i < len(argv) and (argv[i] in ("env", "sudo", "nohup", "time", "command", "xargs")
+                                 or re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", argv[i])):
+            i += 1
+        if i >= len(argv) or os.path.basename(argv[i]) != "git":
+            continue
+        repo, i = cd_to, i + 1
+        while i < len(argv):
+            t = argv[i]
+            if t in ("-C",) and i + 1 < len(argv):
+                repo = argv[i + 1]
+                i += 2
+            elif t in GIT_VALUE_OPTS and i + 1 < len(argv):
+                i += 2
+            elif t.startswith("-"):
+                i += 1
+            else:
+                break
+        if i < len(argv):
+            calls.append((repo, argv[i], argv[i + 1:]))
+    return calls
+
+
+def refs_in(arg):
+    """The ref names inside one git argument: a refspec, a range, or a revision suffix."""
+    return [p for p in re.split(r"\.\.\.?|[:^~@]", arg.lstrip("+")) if p]
+
+
+def merge_target(cmd):
+    """(run_id, ref, repo) when this command fetches, cherry-picks or merges a run branch.
+
+    Only the three subcommands that move a run's commits into the host's tree count. A
+    branch name in a commit message, a `git log` of it, or a path under `runs/<id>/` is
+    not a merge, and the id is never read out of a path.
+    """
+    for repo, verb, args in git_calls(cmd):
+        if verb not in MERGE_VERBS:
+            continue
+        for a in args:
+            if a == "--" or a.startswith("-"):
+                continue
+            for piece in refs_in(a):
+                m = BRANCH.fullmatch(piece)
+                if m:
+                    return m.group(1), piece, repo
+    return None
 
 
 def spec_is_detailed(prompt_text, ticket_text, plan_text):
@@ -142,7 +238,7 @@ def transcript_text(run_id):
     return None
 
 
-def gate_merge(run_id):
+def gate_merge(run_id, ref=None, repo=None):
     if os.path.exists(os.path.join(SANDBOX, "runs", run_id, "host-reviewed")) or \
        os.path.exists(os.path.join(SANDBOX, "archive", run_id, "host-reviewed")):
         return
@@ -188,9 +284,9 @@ def main():
             gate_launch(cmd, tokens)
         opus, running = running_counts()
         out(context=CHECKLIST.format(cap=OPUS_CAP, opus=opus, running=running))
-    m = re.search(r"agent-sandbox/(\S+?-[0-9a-f]{8})\b", cmd)
-    if m and re.search(r"\bgit\b.*\b(fetch|cherry-pick|merge)\b", cmd):
-        gate_merge(m.group(1))
+    target = merge_target(cmd)
+    if target:
+        gate_merge(*target)
     sys.exit(0)
 
 
