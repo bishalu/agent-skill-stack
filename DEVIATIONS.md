@@ -467,3 +467,13 @@ _This stack_
 - **`evals/` and `tests/` are dropped from the forked Trail of Bits plugins.** They are upstream CI fixtures, not runtime assets. Nothing in the skills references them.
 
 - **Compound Engineering is installed unmodified.** It is the default lifecycle owner, so its broad triggers are the intended ones, and its skills are already mutually disambiguated upstream.
+
+## Shipped hooks
+
+One, authored here, from the `dispatch-sandbox-agents` skill.
+
+- **`sandbox_ce_gate.py`** is a `PreToolUse` hook on Bash that holds agent-sandbox runs to the Compound Engineering lifecycle. At launch it refuses a run whose prompt lacks the lifecycle block, a mount of `~/.aws` or a `.env`, and an Opus launch over the cap. While a run works it refuses `agent-sandbox enter <id> -- <cmd>`, which would overwrite the run's status record. At merge it refuses a `git fetch`, `cherry-pick` or `merge` of the run's branch until the run's record shows `ce-work` (or `ce-debug`) and `ce-code-review`, or until `~/agent-sandbox/runs/<id>/host-reviewed` names the commit a human reviewed, which is then accepted for that commit and its ancestors and nothing later. Stdlib only, and silent on its own errors, because it runs on every Bash call the owner makes.
+
+  It lives at `src/dispatch-sandbox-agents/hooks/sandbox_ce_gate.py`, beside its tests in `src/dispatch-sandbox-agents/hooks/sandbox_ce_gate_test.py` (`uv run --with pytest pytest -q src/dispatch-sandbox-agents/hooks/sandbox_ce_gate_test.py`); `scripts/bootstrap.test.sh` covers the registration against a temporary config directory.
+
+  `scripts/install.sh --hooks` registers it, and `scripts/install.sh --hooks --dry-run` prints the change without making it. The entry joins `hooks.PreToolUse` under matcher `Bash` beside whatever hooks are already there and never replaces one. It is a separate step from the rest of the install because, unlike a skill, it can refuse a command.

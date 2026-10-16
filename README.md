@@ -28,6 +28,15 @@ time from one file, and every one of them is listed with the upstream text it re
 install unmodified, because it is the default owner and its triggers are meant to be
 broad.
 
+One hook ships too, and it is the only thing here that can refuse a command, so it is
+opt-in: `src/dispatch-sandbox-agents/hooks/sandbox_ce_gate.py` is a `PreToolUse` hook on
+Bash that holds sandboxed runs to the lifecycle. It refuses a run whose prompt lacks the
+CE block or whose mounts carry the whole `~/.aws`, refuses to exec a command into a run
+that is still working, and refuses to land a run's branch until its record shows the
+implementation owner and `ce-code-review`, or until you write the commit you reviewed
+yourself into `~/agent-sandbox/runs/<id>/host-reviewed`. Register it with
+`./scripts/install.sh --hooks`.
+
 ## What it does for a working day
 
 Install seven skill collections raw and they fight each other. These do not, and the
@@ -127,8 +136,9 @@ found that reading the descriptions never would have.
 ## Install
 
 ```bash
-./scripts/sync.sh      # clone or update upstreams, rebuild, regenerate the docs
-./scripts/install.sh   # symlink skills, install plugins, append the CLAUDE.md rule
+./scripts/sync.sh                  # clone or update upstreams, rebuild, regenerate the docs
+./scripts/install.sh               # symlink skills, install plugins, append the CLAUDE.md rule
+./scripts/install.sh --hooks       # opt in to the CE gate hook (--dry-run shows the change)
 ```
 
 Restart Claude Code afterwards.

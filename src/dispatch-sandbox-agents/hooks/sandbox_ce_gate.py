@@ -8,11 +8,21 @@ At launch (`agent-sandbox run ... --prompt-file P [--arg TICKET=NN]`):
   - Grade the spec (ticket + plan unit, or the job prompt itself) as detailed or thin and
     record what the run owes in ~/agent-sandbox/ce-expect/<ticket-or-prompt>.json.
   - Otherwise allow, with the dispatch checklist and the spec verdict as context.
-At merge (`git fetch ... agent-sandbox/<id>`, or cherry-pick/merge naming it):
-  - DENY unless the run's transcript shows ce-work and ce-code-review, plus ce-plan when its
-    spec was graded thin, or ~/agent-sandbox/runs/<id>/host-reviewed exists (the host ran
-    ce-code-review on the diff itself and says so in that file).
-Every other command passes through silently.
+While a run works (`agent-sandbox enter <id> -- <cmd>`):
+  - DENY when run.json says the run is still running and its prompt run has not finished:
+    entering with a command overwrites the run's status record. Interactive enter passes,
+    and so does `claude -p --resume` once the run has stopped.
+At merge (a git fetch, cherry-pick or merge whose ref is agent-sandbox/<id>):
+  - DENY unless the run's record shows ce-work and ce-code-review, plus ce-plan when its
+    spec was graded thin. The record is stdout.log and every session jsonl under the run's
+    agent-home, which is where a resumed run writes instead.
+  - ~/agent-sandbox/runs/<id>/host-reviewed is the host's own review. It holds the commit
+    that was reviewed, and only that commit or an ancestor of it is accepted.
+Every other command passes through silently, and any internal error exits 0 in silence.
+
+Installed by `scripts/install.sh --hooks` in the agent-skill-stack repo. Tested by
+sandbox_ce_gate_test.py next to this file. Stdlib only, by design: it runs on every Bash
+call the owner makes.
 """
 import glob, gzip, hashlib, json, os, re, shlex, subprocess, sys
 

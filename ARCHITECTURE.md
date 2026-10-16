@@ -70,7 +70,8 @@ Who owns each domain, who was competing for it as shipped, and what was done.
 
 ## Installation strategy
 
-Three mechanisms, chosen per source by what the source needs.
+Three mechanisms for skills, chosen per source by what the source needs, and one more for
+the single hook this repo ships.
 
 **Compound Engineering installs natively, unmodified.** Its skills lean on plugin assets
 under `src/`, and as the default owner its broad triggers are the intended ones.
@@ -87,6 +88,13 @@ survive a real plugin install, and a plugin's routing metadata cannot be changed
 outside the plugin. So the selected plugins are rebuilt into `build/marketplace/` and
 `build/marketplace-aws/` and installed from there. Claude's plugin cache is never
 hand-edited.
+
+**The CE gate is a hook, registered on request.** `dispatch-sandbox-agents` ships
+`src/dispatch-sandbox-agents/hooks/sandbox_ce_gate.py`, a `PreToolUse` hook on Bash that holds sandboxed runs to the
+lifecycle at launch, during the run, and at merge. A skill advises; this refuses, so it
+cannot arrive as a side effect of installing skills. `install.sh --hooks` registers it in
+`settings.json` beside whatever hooks are already there, pointing at the skill through the
+link rather than at a copy, and `--hooks --dry-run` prints the change first.
 
 Nothing under `upstream/` is ever modified. Every edit is a frontmatter key in
 `curation.json`, applied at build time, and listed in [DEVIATIONS.md](DEVIATIONS.md).

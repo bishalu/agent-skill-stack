@@ -50,9 +50,18 @@ CE lifecycle (mandatory, owned by the engineering router, in this order):
 5. If a lesson cost real time, record it with `compound-engineering:ce-compound` into `docs/solutions/`.
 ```
 
-`~/.claude/hooks/sandbox_ce_gate.py` (a global `PreToolUse` hook on Bash) enforces it at both ends:
+The gate ships with this skill: [`hooks/sandbox_ce_gate.py`](hooks/sandbox_ce_gate.py), a
+`PreToolUse` hook on Bash. Register it once with `scripts/install.sh --hooks` in the skill
+stack; `--hooks --dry-run` prints the change first. It then holds three moments:
+
 - **At launch:** it refuses an `agent-sandbox run` whose prompt lacks the block, a mount of `~/.aws` or a `.env`, or an Opus launch over the cap. It grades the spec (the ticket's plan unit, or the job prompt) as detailed or thin and records what the run owes in `~/agent-sandbox/ce-expect/`.
-- **At merge:** it refuses to fetch, cherry-pick or merge `agent-sandbox/<id>` unless the transcript shows `engineering-router`, an implementation owner (`ce-work` or `ce-debug`) and `ce-code-review`, plus `ce-plan` when the spec was thin. If the host reviewed the diff itself, `touch ~/agent-sandbox/runs/<id>/host-reviewed`.
+- **While a run works:** it refuses `agent-sandbox enter <id> -- <cmd>` while that run's prompt run is still going, because entering with a command overwrites the run's status record. Interactive `enter <id>` passes, and so does `claude -p --resume <session>` once the run has stopped.
+- **At merge:** it refuses a `git fetch`, `cherry-pick` or `merge` of `agent-sandbox/<id>` unless the run's record shows `engineering-router`, an implementation owner (`ce-work` or `ce-debug`) and `ce-code-review`, plus `ce-plan` when the spec was graded thin. It reads both records a run can leave: `stdout.log` from the launch, and the session jsonl under the run's `agent-home` that a resume writes instead.
+
+Reviewed the diff yourself? Write the commit you reviewed into the marker, with
+`git rev-parse <ref> > ~/agent-sandbox/runs/<id>/host-reviewed`. The gate then accepts
+that commit or an ancestor of it. Commits the run made after your review are refused
+rather than carried through on the strength of it.
 
 ## 2. Size, model and effort
 
