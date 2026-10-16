@@ -203,6 +203,62 @@ def test_a_merge_of_the_branch_is_gated_under_its_own_run_id(home):
     assert "runs/runs/" not in reason, "the path in the command was read as the run id"
 
 
+# ---------------------------------------------------------------- where the transcript is
+# A run launched with --prompt-file writes stdout.log. A run resumed with
+# `enter <id> -- claude -p --resume <session>` writes nothing there: its record is the
+# session jsonl under the run's own agent-home. Reading only stdout.log made every
+# resumed run look like a run with no transcript at all.
+def skill_use(name):
+    """One transcript line in the shape the runs actually write."""
+    return json.dumps({"type": "assistant", "message": {"role": "assistant", "content": [
+        {"type": "tool_use", "name": "Skill", "input": {"skill": name, "args": ""}}]}})
+
+
+def transcript(*skills):
+    return "\n".join([json.dumps({"type": "system", "subtype": "init"})]
+                     + [skill_use(s) for s in skills]) + "\n"
+
+
+def write_session(d, skills, session="7df7926a-6874-4666-afe6-21396ec8b34f"):
+    p = d / "agent-home" / "claude" / "projects" / "-workspace"
+    p.mkdir(parents=True, exist_ok=True)
+    (p / f"{session}.jsonl").write_text(transcript(*skills))
+
+
+def test_a_resumed_run_is_judged_on_its_session_jsonl(home):
+    write_session(run_dir(home), ["compound-engineering:ce-work",
+                                  "compound-engineering:ce-code-review"])
+    assert hook(f"git merge --ff-only {BRANCH}", home=home) == {}
+
+
+def test_the_launch_log_and_the_resumed_session_are_read_together(home):
+    d = run_dir(home)
+    (d / "stdout.log").write_text(transcript("compound-engineering:ce-work"))
+    write_session(d, ["compound-engineering:ce-code-review"])
+    assert hook(f"git merge --ff-only {BRANCH}", home=home) == {}
+
+
+def test_a_resumed_run_that_skipped_the_review_is_still_refused(home):
+    write_session(run_dir(home), ["compound-engineering:ce-work"])
+    decision, reason = verdict(hook(f"git merge --ff-only {BRANCH}", home=home))
+    assert decision == "deny"
+    assert "ce-code-review" in reason
+    assert "no transcript" not in reason, "the session jsonl was not read"
+
+
+def test_an_archived_runs_session_jsonl_is_read(home):
+    write_session(run_dir(home, archived=True), ["compound-engineering:ce-debug",
+                                                 "compound-engineering:ce-code-review"])
+    assert hook(f"git cherry-pick {BRANCH}", home=home) == {}
+
+
+def test_a_run_with_no_record_at_all_is_refused(home):
+    run_dir(home)
+    decision, reason = verdict(hook(f"git merge --ff-only {BRANCH}", home=home))
+    assert decision == "deny"
+    assert "no transcript" in reason
+
+
 # ---------------------------------------------------------------- never raising
 def test_garbage_on_stdin_exits_zero_and_says_nothing():
     p = subprocess.run([sys.executable, str(HOOK)], input="not json at all",

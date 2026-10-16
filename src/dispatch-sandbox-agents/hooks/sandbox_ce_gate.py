@@ -228,14 +228,37 @@ def gate_launch(cmd, tokens):
     out(context=CHECKLIST.format(cap=OPUS_CAP, opus=opus, running=running) + "\n" + verdict)
 
 
+def run_dirs(run_id):
+    return (os.path.join(SANDBOX, "runs", run_id), os.path.join(SANDBOX, "archive", run_id))
+
+
+def read_text(path):
+    opener = gzip.open if path.endswith(".gz") else open
+    try:
+        with opener(path, "rt", errors="ignore") as f:
+            return f.read()
+    except OSError:
+        return ""
+
+
 def transcript_text(run_id):
-    for path in (os.path.join(SANDBOX, "runs", run_id, "stdout.log"),
-                 os.path.join(SANDBOX, "archive", run_id, "stdout.log.gz")):
-        if os.path.exists(path):
-            opener = gzip.open if path.endswith(".gz") else open
-            with opener(path, "rt", errors="ignore") as f:
-                return f.read()
-    return None
+    """Everything the run recorded, or None when it recorded nothing.
+
+    Two places, because a run has two ways to be driven. A launch with --prompt-file
+    writes stdout.log. A resume (`enter <id> -- claude -p --resume <session>`) writes to
+    the session jsonl under the run's own agent-home instead, so a merge judged on
+    stdout.log alone cannot see the lifecycle a resumed run completed.
+    """
+    chunks = []
+    for base in run_dirs(run_id):
+        for name in ("stdout.log", "stdout.log.gz"):
+            path = os.path.join(base, name)
+            if os.path.exists(path):
+                chunks.append(read_text(path))
+        home = os.path.join(base, "agent-home")
+        for path in sorted(glob.glob(os.path.join(home, "**", "*.jsonl"), recursive=True)):
+            chunks.append(read_text(path))
+    return "\n".join(chunks) if chunks else None
 
 
 def gate_merge(run_id, ref=None, repo=None):
