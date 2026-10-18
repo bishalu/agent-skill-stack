@@ -831,3 +831,85 @@ def test_an_archived_runs_gzipped_session_record_is_read(home):
         f.write(transcript("compound-engineering:ce-work", "compound-engineering:ce-code-review"))
     context = verified(hook(f"git merge --ff-only {BRANCH}", home=home))
     assert "ce-code-review" in context
+
+
+# ---------------------------------------------------------------- runs seeded with the guard
+# A run seeded with ce_lifecycle_guard.py copies every completed ce-code-review record into
+# its agent home. For those runs, naming the review skill is not enough: S5 of
+# vibeset-audio-embed invoked it, ran the reviewers by hand, and left no record.
+def guarded_run(home, skills=("compound-engineering:ce-work", "compound-engineering:ce-code-review")):
+    d = run_dir(home)
+    hooks = d / "agent-home" / "claude" / "hooks"
+    hooks.mkdir(parents=True, exist_ok=True)
+    (hooks / "ce_lifecycle_guard.py").write_text("# guard\n")
+    (d / "stdout.log").write_text(transcript(*skills))
+    return d
+
+
+def branch_ahead(d):
+    """Add one commit to the run branch that main does not have; return its SHA."""
+    git(d, "checkout", "-q", BRANCH)
+    (d / "c.txt").write_text("c\n")
+    git(d, "add", "c.txt")
+    git(d, "commit", "-q", "-m", "run work")
+    sha = git(d, "rev-parse", "HEAD")
+    git(d, "checkout", "-q", "-")
+    return sha
+
+
+def run_record(d, sha, verdict="Ready with fixes", report=True, name="20261018-010000-cd"):
+    rec = d / "agent-home" / "claude" / "ce-review-records" / name
+    rec.mkdir(parents=True, exist_ok=True)
+    (rec / "metadata.json").write_text(json.dumps({"head_sha": sha, "verdict": verdict}))
+    if report:
+        (rec / "report.md").write_text("# review\n")
+
+
+def test_a_guarded_run_with_a_covering_record_is_verified(home, repo):
+    d_repo, _, _ = repo
+    tip = branch_ahead(d_repo)
+    run_record(guarded_run(home), tip)
+    context = verified(hook(f"git -C {d_repo} cherry-pick main..{BRANCH}", home=home))
+    assert tip[:12] in context
+
+
+def test_a_guarded_run_that_only_named_the_review_is_refused(home, repo):
+    d_repo, _, _ = repo
+    branch_ahead(d_repo)
+    guarded_run(home)
+    decision, reason = verdict(hook(f"git -C {d_repo} cherry-pick main..{BRANCH}", home=home))
+    assert decision == "deny"
+    assert "no completed ce-code-review record" in reason
+
+
+def test_a_guarded_runs_review_of_already_landed_commits_does_not_count(home, repo):
+    d_repo, _, second = repo
+    branch_ahead(d_repo)
+    run_record(guarded_run(home), second)
+    decision, reason = verdict(hook(f"git -C {d_repo} cherry-pick main..{BRANCH}", home=home))
+    assert decision == "deny"
+    assert "brings in" in reason
+
+
+def test_a_guarded_runs_not_ready_review_is_refused(home, repo):
+    d_repo, _, _ = repo
+    tip = branch_ahead(d_repo)
+    run_record(guarded_run(home), tip, verdict="Not ready")
+    decision, reason = verdict(hook(f"git -C {d_repo} cherry-pick main..{BRANCH}", home=home))
+    assert decision == "deny"
+    assert "Not ready" in reason
+
+
+def test_a_guarded_runs_record_without_a_report_is_refused(home, repo):
+    d_repo, _, _ = repo
+    tip = branch_ahead(d_repo)
+    run_record(guarded_run(home), tip, report=False)
+    assert verdict(hook(f"git -C {d_repo} cherry-pick main..{BRANCH}", home=home))[0] == "deny"
+
+
+def test_a_run_seeded_before_the_guard_is_judged_on_its_transcript(home, repo):
+    d_repo, _, _ = repo
+    branch_ahead(d_repo)
+    (run_dir(home) / "stdout.log").write_text(
+        transcript("compound-engineering:ce-work", "compound-engineering:ce-code-review"))
+    verified(hook(f"git -C {d_repo} cherry-pick main..{BRANCH}", home=home))

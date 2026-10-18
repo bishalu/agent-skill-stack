@@ -735,7 +735,64 @@ def judge_merge(run_id, ref, repo, verb, cwd):
                         f"finish its lifecycle, or run ce-code-review on its diff on the host and "
                         f"then write the reviewed commit's SHA into "
                         f"{SANDBOX}/runs/{run_id}/host-reviewed.{note}")
+    if guarded(run_id):
+        ok, why = run_review_record(run_id, ref, repo, cwd)
+        if not ok:
+            return "deny", (f"run {run_id} invoked {REVIEW_SKILL} but {why}. Naming the skill "
+                            f"is not a review: run ce-code-review on its branch tip on the host, "
+                            f"then write that commit's SHA into "
+                            f"{SANDBOX}/runs/{run_id}/host-reviewed.")
+        return None, (f"CE lifecycle verified for {run_id}: {', '.join(sorted(used))}; {why}.")
     return None, (f"CE lifecycle verified for {run_id}: {', '.join(sorted(used))}.")
+
+
+GUARD_FILE = os.path.join("agent-home", "claude", "hooks", "ce_lifecycle_guard.py")
+RUN_RECORDS = os.path.join("agent-home", "claude", "ce-review-records")
+
+
+def guarded(run_id):
+    """The run was seeded with the in-sandbox lifecycle guard, which copies every completed
+    ce-code-review record into its agent home. Runs seeded before the guard have no such
+    records and are judged on their transcript alone."""
+    return any(os.path.exists(os.path.join(base, GUARD_FILE)) for base in run_dirs(run_id))
+
+
+def run_review_record(run_id, ref, repo, cwd):
+    """(ok, why): a completed ce-code-review record from inside the run whose reviewed head
+    is one of the commits this landing brings in: an ancestor of `ref` (or `ref` itself)
+    that the target checkout does not already contain. Fail closed on any unknown."""
+    where = os.path.expanduser(repo) if repo else cwd
+    records = []
+    for base in run_dirs(run_id):
+        records += sorted(glob.glob(os.path.join(base, RUN_RECORDS, "*", "metadata.json")))
+    if not records:
+        return False, "its sandbox left no completed ce-code-review record"
+    not_ready = None
+    for meta in records:
+        try:
+            data = json.loads(read_text(meta))
+        except ValueError:
+            continue
+        run = os.path.dirname(meta)
+        sha = str(data.get("head_sha") or "")
+        if not re.fullmatch(r"[0-9a-fA-F]{7,40}", sha):
+            continue
+        if not any(os.path.exists(os.path.join(run, f)) for f in ("report.md", "review.json")):
+            continue
+        inside = git_run(where, "merge-base", "--is-ancestor", sha, ref)
+        if inside is None or inside.returncode != 0:
+            continue
+        landed = git_run(where, "merge-base", "--is-ancestor", sha, "HEAD")
+        if landed is None or landed.returncode == 0:
+            continue   # reviewed only commits the target already has
+        if str(data.get("verdict") or "").strip().lower() == "not ready":
+            not_ready = os.path.basename(run)
+            continue
+        return True, f"ce-code-review {os.path.basename(run)} reviewed {sha[:12]}"
+    if not_ready:
+        return False, f"its ce-code-review {not_ready} said Not ready"
+    return False, ("none of its ce-code-review records reviewed a commit this landing brings "
+                   "in, with a report beside it")
 
 
 def gate_merge(cmd, targets, cwd):
