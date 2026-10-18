@@ -46,7 +46,7 @@ CE lifecycle (mandatory, owned by the engineering router, in this order):
 1. Your FIRST action is the Skill tool with `engineering-router` on your ticket or job. Follow its answer: the single lifecycle owner for each phase, the supporting skills that advise that owner, and any specialist it escalates to (for example `differential-review` when the work touches secrets, auth or external calls). Re-enter the router whenever the work moves to a new phase.
 2. Planning: when the spec is thin (no Files, Approach and test scenarios, and no acceptance criteria concrete enough to code against), the planning owner is `compound-engineering:ce-plan`. Save its plan under `docs/plans/` and commit it before writing code. A detailed spec skips this step.
 3. Building: always `compound-engineering:ce-work`, or `compound-engineering:ce-debug` when the router names a diagnosis phase. Use `compound-engineering:ce-optimize` for a measured loop.
-4. Before the completion signal, run `compound-engineering:ce-code-review` on your branch's diff and fix what it confirms.
+4. Before the completion signal, run `compound-engineering:ce-code-review` (the CE review, not the built-in `code-review` skill) on your branch's diff and fix what it confirms.
 5. If a lesson cost real time, record it with `compound-engineering:ce-compound` into `docs/solutions/`.
 ```
 
@@ -55,12 +55,17 @@ The gate ships with this skill: [`hooks/sandbox_ce_gate.py`](hooks/sandbox_ce_ga
 stack; `--hooks --dry-run` prints the change first. It then holds three moments:
 
 - **At launch:** it refuses an `agent-sandbox run` whose prompt lacks the block, a mount of `~/.aws` or a `.env`, or an Opus launch over the cap. It grades the spec (the ticket's plan unit, or the job prompt) as detailed or thin and records what the run owes in `~/agent-sandbox/ce-expect/`.
-- **While a run works:** it refuses `agent-sandbox enter <id> -- <cmd>` while that run's prompt run is still going, because entering with a command overwrites the run's status record. Interactive `enter <id>` passes, and so does `claude -p --resume <session>` once the run has stopped.
+- **While a run works:** it refuses `agent-sandbox enter <id> -- <cmd>` while that run's prompt run is still going, because entering with a command overwrites the run's status record. Interactive `enter <id>` passes, and so does `claude -p --resume <session>` once the run has stopped, provided the resume prompt names `compound-engineering:ce-code-review` exactly whenever the run has not run it yet. A resume re-sends no lifecycle block, and a resumed run once read "run ce-code-review" as the built-in `code-review`.
 - **At merge:** it refuses a `git fetch`, `pull`, `cherry-pick` or `merge` of `agent-sandbox/<id>` unless the run's record shows `engineering-router`, an implementation owner (`ce-work` or `ce-debug`) and `ce-code-review`, plus `ce-plan` when the spec was graded thin. It reads both records a run can leave: `stdout.log` from the launch, and the session jsonl under the run's `agent-home` that a resume writes instead. Every run a command lands is judged, and one refusal refuses the command.
 
-Reviewed the diff yourself? Write the commit you reviewed into the marker, with
-`git rev-parse <ref> > ~/agent-sandbox/runs/<id>/host-reviewed`. The gate then accepts
-that commit or an ancestor of it. Commits the run made after your review are refused
+Landing a run that skipped its review? Run `compound-engineering:ce-code-review` on the
+run's branch tip yourself (in `~/agent-sandbox/worktrees/<id>`, before `agent-sandbox rm`),
+apply what it confirms, then write the reviewed commit into the marker with
+`git rev-parse <ref> > ~/agent-sandbox/runs/<id>/host-reviewed`. The gate accepts that
+commit or an ancestor of it only when a completed ce-code-review record (its
+`metadata.json` beside `report.md` or `review.json`) names that same commit as its
+`head_sha` with a verdict other than "Not ready". Reading part of the diff is not a
+review, and an empty marker is refused. Commits the run made after your review are refused
 rather than carried through on the strength of it. A fetch passes on the marker alone,
 because a fetch lands nothing and is what makes the commits local in the first place; the
 cherry-pick or merge that follows is the one checked against the reviewed commit.

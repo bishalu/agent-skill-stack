@@ -341,6 +341,16 @@ def test_a_resumed_run_that_skipped_the_review_is_still_refused(home):
     assert "no transcript" not in reason, "the session jsonl was not read"
 
 
+def test_a_run_that_used_the_builtin_code_review_is_told_so(home):
+    """S1 of vibeset-audio-embed ran the built-in `code-review` twice and no CE review."""
+    write_session(run_dir(home), ["engineering-router", "compound-engineering:ce-work",
+                                  "code-review"])
+    decision, reason = verdict(hook(f"git merge --ff-only {BRANCH}", home=home))
+    assert decision == "deny"
+    assert "built-in `code-review`" in reason
+    assert "compound-engineering:ce-code-review" in reason
+
+
 def test_an_archived_runs_session_jsonl_is_read(home):
     write_session(run_dir(home, archived=True), ["compound-engineering:ce-debug",
                                                  "compound-engineering:ce-code-review"])
@@ -453,17 +463,40 @@ def mark(home, content, run_id=RUN_ID, archived=False):
     (run_dir(home, run_id, archived) / "host-reviewed").write_text(content)
 
 
-def test_the_reviewed_commit_is_accepted(home, repo):
+@pytest.fixture(autouse=True)
+def review_root(tmp_path, monkeypatch):
+    """Every test reads ce-code-review records from its own directory, never the owner's
+    real /tmp, so a review the owner ran cannot make a test pass."""
+    root = tmp_path / "ce-review-root"
+    root.mkdir()
+    monkeypatch.setenv("CE_REVIEW_ROOT", str(root))
+    return root
+
+
+def record_review(root, sha, verdict="Ready with fixes", report=True, name="20261018-000000-ab"):
+    run = root / "ce-code-review" / name
+    run.mkdir(parents=True, exist_ok=True)
+    (run / "metadata.json").write_text(json.dumps(
+        {"run_id": name, "branch": BRANCH, "head_sha": sha, "verdict": verdict,
+         "completed_at": "2026-10-18T00:00:00Z"}))
+    if report:
+        (run / "report.md").write_text("# review\n")
+    return run
+
+
+def test_the_reviewed_commit_is_accepted(home, repo, review_root):
     d, _, second = repo
+    record_review(review_root, second)
     mark(home, second + "\n")
     decision, reason = verdict(hook(f"git -C {d} merge --ff-only {BRANCH}", home=home))
     assert decision == "allow"
     assert second[:12] in reason
 
 
-def test_an_ancestor_of_the_reviewed_commit_is_accepted(home, repo):
+def test_an_ancestor_of_the_reviewed_commit_is_accepted(home, repo, review_root):
     """An older copy of the branch holds commits the review already covered."""
     d, _, second = repo
+    record_review(review_root, second)
     mark(home, second)
     decision, _ = verdict(hook(f"git -C {d} cherry-pick origin/{BRANCH}", home=home))
     assert decision == "allow"
@@ -479,13 +512,48 @@ def test_a_commit_the_review_never_saw_is_refused(home, repo):
     assert "ancestor" in reason
 
 
-def test_an_empty_legacy_marker_is_accepted_with_a_warning(home, repo):
+def test_an_empty_marker_is_refused(home, repo):
+    """An empty marker names no commit and no review, so it would exempt everything."""
     d, _, _ = repo
     mark(home, "")
     decision, reason = verdict(hook(f"git -C {d} merge --ff-only {BRANCH}", home=home))
-    assert decision == "allow"
-    assert "legacy" in reason.lower()
+    assert decision == "deny"
+    assert "empty" in reason
     assert "host-reviewed" in reason
+
+
+def test_a_marker_without_a_review_record_is_refused(home, repo):
+    """A SHA in the marker is a claim; the ce-code-review record is the receipt."""
+    d, _, second = repo
+    mark(home, second)
+    decision, reason = verdict(hook(f"git -C {d} merge --ff-only {BRANCH}", home=home))
+    assert decision == "deny"
+    assert "no completed ce-code-review record" in reason
+
+
+def test_a_review_of_a_different_commit_does_not_back_the_marker(home, repo, review_root):
+    d, first, second = repo
+    record_review(review_root, first)
+    mark(home, second)
+    decision, _ = verdict(hook(f"git -C {d} merge --ff-only {BRANCH}", home=home))
+    assert decision == "deny"
+
+
+def test_a_not_ready_review_does_not_back_the_marker(home, repo, review_root):
+    d, _, second = repo
+    record_review(review_root, second, verdict="Not ready")
+    mark(home, second)
+    decision, reason = verdict(hook(f"git -C {d} merge --ff-only {BRANCH}", home=home))
+    assert decision == "deny"
+    assert "Not ready" in reason
+
+
+def test_a_review_that_never_wrote_its_report_does_not_count(home, repo, review_root):
+    d, _, second = repo
+    record_review(review_root, second, report=False)
+    mark(home, second)
+    decision, _ = verdict(hook(f"git -C {d} merge --ff-only {BRANCH}", home=home))
+    assert decision == "deny"
 
 
 def test_a_marker_holding_something_other_than_a_sha_is_refused(home, repo):
@@ -513,8 +581,9 @@ def test_a_merge_outside_any_repo_is_refused(home, tmp_path):
     assert "git repository" in reason
 
 
-def test_an_archived_runs_marker_still_counts(home, repo):
+def test_an_archived_runs_marker_still_counts(home, repo, review_root):
     d, _, second = repo
+    record_review(review_root, second)
     mark(home, second, archived=True)
     decision, _ = verdict(hook(f"git -C {d} merge --ff-only {BRANCH}", home=home))
     assert decision == "allow"
@@ -548,18 +617,20 @@ def test_a_cherry_pick_still_needs_the_ref_to_be_checkable(home, repo):
     assert BRANCH in reason
 
 
-def test_the_allow_is_not_handed_to_a_compound_command(home, repo):
+def test_the_allow_is_not_handed_to_a_compound_command(home, repo, review_root):
     """An allow waves the whole Bash call through, so it is only ever given to a command
     that is nothing but the covered merge."""
     d, _, second = repo
+    record_review(review_root, second)
     mark(home, second)
     out = hook(f"git -C {d} merge --ff-only {BRANCH} && rm -rf /srv/other", home=home)
     assert verdict(out)[0] is None, "the gate must not authorise what rides along"
     assert second[:12] in out.get("additionalContext", "")
 
 
-def test_the_repo_is_taken_from_a_leading_cd(home, repo):
+def test_the_repo_is_taken_from_a_leading_cd(home, repo, review_root):
     d, _, second = repo
+    record_review(review_root, second)
     mark(home, second)
     out = hook(f"cd {d} && git merge --ff-only {BRANCH}", home=home)
     assert verdict(out)[0] is None
@@ -616,8 +687,32 @@ def test_entering_a_live_run_interactively_is_allowed(home):
 
 def test_resuming_a_run_that_has_stopped_is_allowed(home):
     write_run_json(home, STOPPED)
-    out = hook(enter(command="claude -p --resume 7df7926a --model opus"), home=home)
+    cmd = ('claude -p --resume 7df7926a --model opus "finish, then run '
+           'compound-engineering:ce-code-review on the branch diff"')
+    out = hook(enter(command=cmd), home=home)
     assert verdict(out)[0] is None
+
+
+def test_a_resume_that_does_not_name_the_owed_review_is_refused(home):
+    """The short name "ce-code-review" was resolved to the built-in `code-review` once."""
+    write_run_json(home, STOPPED)
+    cmd = 'claude -p --resume 7df7926a --model sonnet "continue, then run ce-code-review"'
+    decision, reason = verdict(hook(enter(command=cmd), home=home))
+    assert decision == "deny"
+    assert "compound-engineering:ce-code-review" in reason
+
+
+def test_a_resume_after_the_review_already_ran_needs_no_name(home):
+    write_run_json(home, STOPPED)
+    write_session(run_dir(home), ["compound-engineering:ce-work",
+                                  "compound-engineering:ce-code-review"])
+    out = hook(enter(command='claude -p --resume 7df7926a "fix the last test"'), home=home)
+    assert verdict(out)[0] is None
+
+
+def test_a_non_claude_command_after_the_run_stopped_is_not_a_resume(home):
+    write_run_json(home, STOPPED)
+    assert verdict(hook(enter(command="pytest -q"), home=home))[0] is None
 
 
 def test_resuming_a_run_that_is_still_live_is_refused(home):
@@ -712,3 +807,27 @@ def test_a_payload_the_gate_cannot_read_exits_zero_and_says_nothing(payload):
 
 def test_an_unparseable_command_exits_zero():
     assert hook('git merge "unbalanced') == {}
+
+
+def test_a_skill_call_far_into_a_long_transcript_line_is_still_read(home):
+    """Real transcripts put the Skill call after long reasoning text on the same line."""
+    d = run_dir(home) / "agent-home" / "claude" / "projects" / "-workspace"
+    d.mkdir(parents=True, exist_ok=True)
+    long_line = json.dumps({"type": "assistant", "message": {"role": "assistant", "content": [
+        {"type": "text", "text": "x" * 20000},
+        {"type": "tool_use", "name": "Skill",
+         "input": {"skill": "compound-engineering:ce-code-review", "args": ""}}]}})
+    (d / "s.jsonl").write_text("\n".join([skill_use("compound-engineering:ce-work"), long_line]) + "\n")
+    context = verified(hook(f"git merge --ff-only {BRANCH}", home=home))
+    assert "ce-code-review" in context
+
+
+def test_an_archived_runs_gzipped_session_record_is_read(home):
+    """`agent-sandbox rm` gzips session transcripts into the archive."""
+    import gzip
+    d = run_dir(home, archived=True) / "agent-home" / "claude" / "projects" / "-workspace"
+    d.mkdir(parents=True, exist_ok=True)
+    with gzip.open(d / "7df7926a.jsonl.gz", "wt") as f:
+        f.write(transcript("compound-engineering:ce-work", "compound-engineering:ce-code-review"))
+    context = verified(hook(f"git merge --ff-only {BRANCH}", home=home))
+    assert "ce-code-review" in context

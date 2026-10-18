@@ -25,7 +25,7 @@ CE lifecycle (mandatory, owned by the engineering router, in this order):
 1. Your FIRST action is the Skill tool with `engineering-router` on your ticket or job. Follow its answer: the single lifecycle owner for each phase, the supporting skills that advise that owner, and any specialist it escalates to (for example `differential-review` when the work touches secrets, auth or external calls). Re-enter the router whenever the work moves to a new phase.
 2. Planning: when the spec is thin (no Files, Approach and test scenarios, and no acceptance criteria concrete enough to code against), the planning owner is `compound-engineering:ce-plan`. Save its plan under `docs/plans/` and commit it before writing code. A detailed spec skips this step.
 3. Building: always `compound-engineering:ce-work`, or `compound-engineering:ce-debug` when the router names a diagnosis phase. Use `compound-engineering:ce-optimize` for a measured loop.
-4. Before the completion signal, run `compound-engineering:ce-code-review` on your branch's diff and fix what it confirms.
+4. Before the completion signal, run `compound-engineering:ce-code-review` (the CE review, not the built-in `code-review` skill) on your branch's diff and fix what it confirms.
 5. If a lesson cost real time, record it with `compound-engineering:ce-compound` into `docs/solutions/`.
 
 You are implementing ticket {{TICKET}} of <project>. The repo is at /workspace, a git

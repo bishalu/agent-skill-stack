@@ -8,7 +8,11 @@ At launch (`agent-sandbox run ... --prompt-file P [--arg TICKET=NN]`):
   - Grade the spec (ticket + plan unit, or the job prompt itself) as detailed or thin and
     record what the run owes in ~/agent-sandbox/ce-expect/<ticket-or-prompt>.json.
   - Otherwise allow, with the dispatch checklist and the spec verdict as context.
-While a run works (`agent-sandbox enter <id> -- <cmd>`):
+While a run works, or is resumed (`agent-sandbox enter <id> -- <cmd>`):
+  - DENY a command-form resume (`claude ... --resume`) of a run whose record does not yet
+    show ce-code-review, unless the resume prompt names `compound-engineering:ce-code-review`
+    exactly. A resume re-sends no lifecycle block, and a short name such as
+    "ce-code-review" was once resolved to the built-in `code-review` skill.
   - DENY when run.json says the run is still running and its prompt run has not finished:
     entering with a command overwrites the run's status record. Interactive enter passes,
     and so does `claude -p --resume` once the run has stopped.
@@ -17,7 +21,11 @@ At merge (a git fetch, pull, cherry-pick or merge whose ref is agent-sandbox/<id
     spec was graded thin. The record is stdout.log and every session jsonl under the run's
     agent-home, which is where a resumed run writes instead.
   - ~/agent-sandbox/runs/<id>/host-reviewed is the host's own review. It holds the commit
-    that was reviewed, and only that commit or an ancestor of it is accepted.
+    that was reviewed, and only that commit or an ancestor of it is accepted, and only when a
+    ce-code-review record (metadata.json plus report.md or review.json under
+    /tmp/compound-engineering-<uid>/ce-code-review/<run>/) names that same commit as its
+    head_sha with a verdict other than "Not ready". A marker is a receipt for a review that
+    ran, not a statement that one did. An empty marker is refused.
   - Every run the command lands is judged, and a refusal of one refuses the command.
   - DENY when the command lands commits with git and names a run branch the parse cannot
     resolve to one run: a substitution, a nested shell, an xargs template, a wildcard
@@ -50,7 +58,7 @@ CHECKLIST = """dispatch-sandbox-agents applies. If that skill is not loaded in t
 5. Launch from a plain clone, never a worktree; reserved mount targets (e.g. /run/secrets) are refused.
 6. Never enter a working run with a command: `enter <id> -- <cmd>` overwrites the run's status record while its prompt run is going. Watch it, or resume it once it has stopped.
 7. After it finishes: the merge gate checks the run's record for the CE lifecycle; cherry-pick only the run's own commits, verify, sandbox-harvest, ce-compound, agent-sandbox rm.
-8. Reviewed the diff yourself? `git rev-parse <ref> > ~/agent-sandbox/runs/<id>/host-reviewed`. The gate then accepts that commit and its ancestors, and nothing the run commits later.
+8. Run skipped its review? Run compound-engineering:ce-code-review on the run's branch tip yourself, then `git rev-parse <ref> > ~/agent-sandbox/runs/<id>/host-reviewed`. The gate accepts that commit and its ancestors only when a ce-code-review record names it as head_sha; a partial read is not a review.
 9. Never run a host /login while a sandbox is running."""
 
 
@@ -433,6 +441,7 @@ def gate_enter(argv):
         return
     info = read_run_json(run_id)
     if not run_is_live(info):
+        gate_resume(run_id, command)
         return
     out("deny", f"Refused: run {run_id} is still running and its prompt run has recorded no "
                 f"finish, so entering it with a command would overwrite the run's own status "
@@ -441,7 +450,29 @@ def gate_enter(argv):
                 f"`claude -p --resume <session>` if it stopped early.")
 
 
+REVIEW_SKILL = "compound-engineering:ce-code-review"
+
+
+def gate_resume(run_id, command):
+    """A command-form resume re-sends no lifecycle block. When the run still owes its CE
+    review, the resume prompt must name the review skill exactly, so the resumed session
+    cannot satisfy "run the review" with the similarly named built-in `code-review`."""
+    words = " ".join(command)
+    if "claude" not in words or not re.search(r"(^|\s)(--resume|-r|--continue|-c)(\s|=|$)", words):
+        return
+    found, text = transcript_record(run_id)
+    if re.search(r'"skill":\s*"compound-engineering:ce-code-review"', text):
+        return
+    if REVIEW_SKILL in words:
+        return
+    out("deny", f"Refused: run {run_id} has not yet run its CE review, and this resume prompt "
+                f"does not name `{REVIEW_SKILL}`. A resume re-sends no lifecycle block, so name "
+                f"the skill exactly (not the built-in `code-review`), for example: \"... then run "
+                f"{REVIEW_SKILL} on the branch diff and fix what it confirms\".")
+
+
 SKILL_HINT = '"skill"'
+SKILL_USE = re.compile(r'"skill":\s*"[^"\\]{1,200}"')
 
 
 def skill_lines(path):
@@ -457,7 +488,9 @@ def skill_lines(path):
         with opener(path, "rt", errors="ignore") as f:
             for line in f:
                 if SKILL_HINT in line:
-                    kept.append(line[:8192])
+                    # Keep every skill name on the line, wherever it sits. A cut at a fixed
+                    # width lost Skill calls that follow long reasoning text on the same line.
+                    kept.extend(m.group(0) for m in SKILL_USE.finditer(line))
     except OSError:
         return []
     return kept
@@ -480,7 +513,7 @@ def session_records(base):
                        if not os.path.islink(os.path.join(dirpath, d))]
         for name in sorted(filenames):
             path = os.path.join(dirpath, name)
-            if not name.endswith(".jsonl") or os.path.islink(path):
+            if not name.endswith((".jsonl", ".jsonl.gz")) or os.path.islink(path):
                 continue
             if os.path.realpath(path).startswith(root + os.sep):
                 found.append(path)
@@ -509,6 +542,58 @@ def transcript_record(run_id):
             found = True
             lines += skill_lines(path)
     return found, "\n".join(lines)
+
+
+REVIEW_SUBDIR = "ce-code-review"
+
+
+def review_roots():
+    """Where ce-code-review writes its run directories: the owner's scratch root, or the
+    one named by CE_REVIEW_ROOT (tests point it at a temporary directory)."""
+    override = os.environ.get("CE_REVIEW_ROOT")
+    if override:
+        return [override]
+    uid = os.getuid()
+    roots = [f"/tmp/compound-engineering-{uid}"]
+    tmpdir = os.environ.get("TMPDIR")
+    if tmpdir:
+        roots.append(os.path.join(tmpdir, f"compound-engineering-{uid}"))
+    return roots
+
+
+def review_record(sha):
+    """(ok, why): is there a completed ce-code-review whose reviewed head is `sha`?
+
+    A review that ran leaves metadata.json naming the commit it read (`head_sha`) and its
+    verdict, next to the rendered report.md (or review.json in agent mode). Fail closed:
+    an unreadable record is no record, and a "Not ready" verdict is not a pass.
+    """
+    sha = sha.lower()
+    not_ready = None
+    for root in review_roots():
+        for meta in sorted(glob.glob(os.path.join(root, REVIEW_SUBDIR, "*", "metadata.json"))):
+            try:
+                data = json.loads(read_text(meta))
+            except ValueError:
+                continue
+            head = str(data.get("head_sha") or "").lower()
+            if not head or not (head.startswith(sha) or sha.startswith(head)):
+                continue
+            run = os.path.dirname(meta)
+            if not any(os.path.exists(os.path.join(run, f)) for f in ("report.md", "review.json")):
+                continue
+            verdict = str(data.get("verdict") or "")
+            if verdict.strip().lower() == "not ready":
+                not_ready = run
+                continue
+            return True, f"ce-code-review {os.path.basename(run)} reviewed {sha[:12]} ({verdict or 'no verdict'})"
+    if not_ready:
+        return False, (f"the ce-code-review at {not_ready} reviewed {sha[:12]} and said Not ready. "
+                       f"Fix what it found, review again, and write the new reviewed commit")
+    return False, (f"no completed ce-code-review record names {sha[:12]} as its reviewed head, "
+                   f"so the marker is not backed by a review. Run ce-code-review on the run's "
+                   f"branch tip (for example in ~/agent-sandbox/worktrees/<id>), then write that "
+                   f"commit into the marker")
 
 
 def host_review(run_id):
@@ -570,10 +655,10 @@ def judge_marker(run_id, sha, ref, repo, verb, cwd):
     """The host-reviewed marker, which is an exemption and so is checked harder than one."""
     marker = os.path.join(SANDBOX, "runs", run_id, "host-reviewed")
     if not sha:
-        return "allow", (f"the legacy empty host-reviewed marker for {run_id} allows this. "
-                         f"WARNING: an empty marker names no commit, so it exempts every commit "
-                         f"the run has made since the review. Write the reviewed commit's SHA "
-                         f"into {marker} instead, and the landing will be checked against it.")
+        return "deny", (f"{marker} is empty. An empty marker names no commit and points at no "
+                        f"review, so it would exempt every commit the run makes. Run "
+                        f"ce-code-review on the run's branch tip, then write that commit's SHA "
+                        f"into the marker.")
     if not re.fullmatch(r"[0-9a-f]{7,40}", sha):
         return "deny", (f"{marker} holds {sha.splitlines()[0][:60]!r}, which is not a commit "
                         f"SHA. Write the commit the review covered (`git rev-parse HEAD` in the "
@@ -589,7 +674,10 @@ def judge_marker(run_id, sha, ref, repo, verb, cwd):
                          f"commit.")
     ok, why = reviewed_covers(sha, ref, repo, cwd)
     if ok:
-        return "allow", f"the host reviewed {sha[:12]} for {run_id}, and {why}."
+        backed, record = review_record(sha)
+        if not backed:
+            return "deny", f"{record}. ({marker})"
+        return "allow", f"the host reviewed {sha[:12]} for {run_id} ({record}), and {why}."
     return "deny", (f"{why}. Re-run ce-code-review over the new commits, then write the "
                     f"reviewed commit into {marker}.")
 
@@ -636,12 +724,17 @@ def judge_merge(run_id, ref, repo, verb, cwd):
     missing = [s for s in owed if s not in used]
     if not ({"ce-work", "ce-debug"} & used):
         missing.append("ce-work (or ce-debug)")
+    builtin = ("ce-code-review" in missing
+               and re.search(r'"skill":\s*"code-review"', text) is not None)
     if missing:
+        note = (" It ran the built-in `code-review` skill, which is not the lifecycle's "
+                "review: the CE review is `compound-engineering:ce-code-review`."
+                if builtin else "")
         return "deny", (f"run {run_id} never invoked {', '.join(missing)} "
                         f"(used: {', '.join(sorted(used)) or 'no CE skills'}). Resume the run to "
                         f"finish its lifecycle, or run ce-code-review on its diff on the host and "
                         f"then write the reviewed commit's SHA into "
-                        f"{SANDBOX}/runs/{run_id}/host-reviewed.")
+                        f"{SANDBOX}/runs/{run_id}/host-reviewed.{note}")
     return None, (f"CE lifecycle verified for {run_id}: {', '.join(sorted(used))}.")
 
 
