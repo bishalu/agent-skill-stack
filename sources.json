@@ -55,7 +55,7 @@
       "authors": "HashiCorp",
       "install": "vendored-skill",
       "role": "Terraform authoring \u2014 three skills of sixteen; the rest is provider development",
-      "pinnedSha": "c2d65dfe492f74d360d35b859b88932222470bd8",
+      "pinnedSha": "5e30fa5c867ba6777c37e4206babfd08049c396f",
       "pinnedVersion": ""
     },
     "aws": {
