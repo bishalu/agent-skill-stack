@@ -39,7 +39,7 @@ Both passive failures found here were caught by test 1 while tests 2 and 3 staye
 
 ## Coverage by skill
 
-Counted from `eval/corpus.jsonl` and `eval/heldout.jsonl` (67 cases), with fire counts observed across the 104 sessions in the two latest sweeps.
+Counted from `eval/corpus.jsonl` and `eval/heldout.jsonl` (68 cases), with fire counts observed across the 104 sessions in the two latest sweeps.
 
 ### Passive
 
@@ -48,7 +48,7 @@ Wants a require, several forbids, and a neighbour case.
 | Skill | Source | Required by | Forbidden by | Allowed in | Times fired |
 | --- | --- | --- | --- | --- | --- |
 | `aws-sdk-python-usage` | aws | 1 | 3 | 4 | 4 |
-| `engineering-router` | this repo | 0 | 3 | 64 | 68 |
+| `engineering-router` | this repo | 0 | 3 | 65 | 68 |
 | `modern-python` | trailofbits | 1 | 4 | 3 | 3 |
 | `react-best-practices` | vercel | 2 | 13 | 9 | 14 |
 | `terraform-style-guide` | hashicorp | 0 | 3 | 3 | 4 |
@@ -67,7 +67,7 @@ Wants a require on its precondition and a forbid on the near miss.
 | `composition-patterns` | vercel | 2 | 5 | 8 | 4 |
 | `diagnosing-bugs` | mattpocock | 2 | 15 | 0 | 4 |
 | `differential-review` | trailofbits | 2 | 12 | 8 | 4 |
-| `domain-modeling` | mattpocock | 2 | 6 | 3 | 4 |
+| `domain-modeling` | mattpocock | 3 | 6 | 3 | 4 |
 | `fp-check` | trailofbits | 1 | 0 | 4 | 4 |
 | `grilling` | mattpocock | 0 | 4 | 0 | 0 |
 | `prototype` | mattpocock | 0 | 5 | 0 | 0 |
@@ -93,7 +93,7 @@ Not model-selectable, so a zero fire count is the correct result.
 | Skill | Source | Required by | Forbidden by | Allowed in | Times fired |
 | --- | --- | --- | --- | --- | --- |
 | `audit-context-building` | trailofbits | 0 | 6 | 0 | 0 |
-| `code-review` | mattpocock | 0 | 61 | 0 | 0 |
+| `code-review` | mattpocock | 0 | 62 | 0 | 0 |
 | `codeql` | trailofbits | 0 | 8 | 0 | 0 |
 | `grill-me` | mattpocock | 0 | 0 | 0 | 0 |
 | `grill-with-docs` | mattpocock | 0 | 0 | 0 | 0 |
