@@ -39,7 +39,7 @@ Both passive failures found here were caught by test 1 while tests 2 and 3 staye
 
 ## Coverage by skill
 
-Counted from `eval/corpus.jsonl` and `eval/heldout.jsonl` (69 cases), with fire counts observed across the 104 sessions in the two latest sweeps.
+Counted from `eval/corpus.jsonl` and `eval/heldout.jsonl` (70 cases), with fire counts observed across the 104 sessions in the two latest sweeps.
 
 ### Passive
 
@@ -48,7 +48,7 @@ Wants a require, several forbids, and a neighbour case.
 | Skill | Source | Required by | Forbidden by | Allowed in | Times fired |
 | --- | --- | --- | --- | --- | --- |
 | `aws-sdk-python-usage` | aws | 1 | 3 | 4 | 4 |
-| `engineering-router` | this repo | 0 | 3 | 66 | 68 |
+| `engineering-router` | this repo | 0 | 3 | 67 | 68 |
 | `modern-python` | trailofbits | 1 | 4 | 3 | 3 |
 | `react-best-practices` | vercel | 2 | 13 | 9 | 14 |
 | `terraform-style-guide` | hashicorp | 0 | 3 | 3 | 4 |
@@ -82,7 +82,7 @@ Wants a require on its precondition and a forbid on the near miss.
 | `terraform-test` | hashicorp | 1 | 0 | 1 | 2 |
 | `variant-analysis` | trailofbits | 1 | 2 | 3 | 2 |
 | `web-design-guidelines` | vercel | 2 | 8 | 6 | 4 |
-| `writing-for-agents` | mattpocock | 2 | 6 | 0 | 0 |
+| `writing-for-agents` | mattpocock | 3 | 6 | 0 | 0 |
 
 ### Manual
 
