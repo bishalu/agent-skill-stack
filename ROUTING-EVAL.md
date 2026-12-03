@@ -23,7 +23,7 @@ The runner exits non-zero the moment two lifecycle owners fire in one session.
 
 ## Corpus
 
-39 cases in `eval/corpus.jsonl`, covering clear positives, clear negatives, ambiguous
+40 cases in `eval/corpus.jsonl`, covering clear positives, clear negatives, ambiguous
 prompts, cross-domain prompts, and cases built to force a collision. 29 more in
 `eval/heldout.jsonl` use deliberately different wording for the same routing intents, to
 catch descriptions tuned to the corpus.

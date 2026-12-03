@@ -39,7 +39,7 @@ Both passive failures found here were caught by test 1 while tests 2 and 3 staye
 
 ## Coverage by skill
 
-Counted from `eval/corpus.jsonl` and `eval/heldout.jsonl` (68 cases), with fire counts observed across the 104 sessions in the two latest sweeps.
+Counted from `eval/corpus.jsonl` and `eval/heldout.jsonl` (69 cases), with fire counts observed across the 104 sessions in the two latest sweeps.
 
 ### Passive
 
@@ -48,7 +48,7 @@ Wants a require, several forbids, and a neighbour case.
 | Skill | Source | Required by | Forbidden by | Allowed in | Times fired |
 | --- | --- | --- | --- | --- | --- |
 | `aws-sdk-python-usage` | aws | 1 | 3 | 4 | 4 |
-| `engineering-router` | this repo | 0 | 3 | 65 | 68 |
+| `engineering-router` | this repo | 0 | 3 | 66 | 68 |
 | `modern-python` | trailofbits | 1 | 4 | 3 | 3 |
 | `react-best-practices` | vercel | 2 | 13 | 9 | 14 |
 | `terraform-style-guide` | hashicorp | 0 | 3 | 3 | 4 |
@@ -103,7 +103,7 @@ Not model-selectable, so a zero fire count is the correct result.
 | `technical-writing` | cursor | 0 | 0 | 0 | 0 |
 | `to-spec` | mattpocock | 0 | 0 | 0 | 0 |
 | `to-tickets` | mattpocock | 0 | 0 | 0 | 0 |
-| `unslop` | cursor | 0 | 24 | 0 | 2 |
+| `unslop` | cursor | 0 | 0 | 0 | 2 |
 | `vercel-optimize` | vercel | 0 | 1 | 1 | 0 |
 | `wayfinder` | mattpocock | 0 | 3 | 0 | 0 |
 | `why` | cursor | 0 | 0 | 0 | 2 |
