@@ -508,7 +508,7 @@
   "emilkowalski": {
     "install": "vendored-skill",
     "cloneDir": "emilkowalski_skills",
-    "note": "One of twelve. The only motion guidance in the stack carrying real numbers — per-element duration budgets, a frequency table, interruptibility mechanics. The eleven siblings are construction-side or platform-specific and would collide with ce-work.",
+    "note": "One of twenty-one. The only motion guidance in the stack carrying real numbers — per-element duration budgets, a frequency table, interruptibility mechanics. The twenty siblings are construction-side or platform-specific and would collide with ce-work.",
     "skills": {
       "improve-animations": {
         "path": "skills/improve-animations",
@@ -518,7 +518,7 @@
           "description": "Audit a whole surface's motion and return prioritized findings with exact target values: easing and duration budgets, purpose-and-frequency gating, interruptibility, transform-origin, reduced-motion, and token cohesion. Read-only on source. Manual invocation only; it hands findings to the planning owner. Its execute variant is not used here — implementation, worktrees and diff verdicts belong to the ce-* lifecycle. Where a repo ships a motion spec, that spec is the authority and these tables are the fallback.",
           "disable-model-invocation": true
         },
-        "reason": "Demoted to MANUAL rather than narrowed. Two reasons, both matching how vercel-optimize was handled in Phase 3. First, expense: Phase 2 of the workflow fans out up to eight read-only subagents, and Phase 4 writes plan files into the consuming repo. Side-effecting and expensive workflows are never auto-selected. Second, trigger breadth: upstream fires on 'make this app feel better', which is a claim on any frontend request. The skill itself is well behaved — its Hard Rule 1 forbids touching source and its Hard Rule 4 is a prompt-injection defence — so the only real collision is the execute invocation variant, which dispatches an executor into a worktree and renders a verdict on the diff: ce-work, ce-worktree and ce-code-review at once. The description disclaims that variant. Demoting also neutralizes its dangling reference to review-animations, which is not installed. AUDIT.md and PLAN-TEMPLATE.md travel with it; SKILL.md alone is inert, since the values live in AUDIT.md."
+        "reason": "Demoted to MANUAL rather than narrowed. Two reasons, both matching how vercel-optimize was handled in Phase 3. First, expense: Phase 2 of the workflow fans out up to eight read-only subagents, and Phase 4 writes plan files into the consuming repo. Side-effecting and expensive workflows are never auto-selected. Second, trigger breadth: upstream fires on 'make this app feel better', which is a claim on any frontend request. The skill itself is well behaved — its Hard Rule 1 forbids touching source and its Hard Rule 4 is a prompt-injection defence — so the only real collision is the execute invocation variant, which dispatches an executor into a worktree and renders a verdict on the diff: ce-work, ce-worktree and ce-code-review at once. The description disclaims that variant. Demoting also neutralizes the execute variant's dangling reference to ../review-animations/STANDARDS.md, which is not installed. AUDIT.md's pointer to ../choreograph/SKILL.md for group entrances dangles too, since choreograph is excluded; the 30–80ms stagger budget it elaborates stays inline in AUDIT.md. AUDIT.md and PLAN-TEMPLATE.md travel with it; SKILL.md alone is inert, since the values live in AUDIT.md."
       }
     },
     "excluded": {
@@ -528,7 +528,11 @@
       "apple-design": "Ten of seventeen sections cover gesture, drag, momentum and rubber-banding for UI this environment does not build, and its competing set of principle names would be reasoned against a consuming repo's own design doc.",
       "animation-vocabulary, emil-design-eng": "Reference material with no trigger that routes here.",
       "prototype, pick-ui-library, ask-sonner": "ce-prototype owns prototyping; the other two are library-selection advice for stacks not in use.",
-      "animate-expo, write-swift": "No React Native, Expo, or Swift work in this environment."
+      "animate-expo, write-swift": "No React Native, Expo, or Swift work in this environment.",
+      "animation-performance, fix-layout-shift, remove-animations": "Diagnose-and-fix workflows on motion and layout: 'find the cause when an animation drops frames', 'find and fix every layout shift' and 'feels slow' are ce-debug's trigger, and each goes on to edit code, which is ce-work's phase. The frame-budget values animation-performance carries are already in improve-animations' AUDIT.md section 5.",
+      "choreograph, gestures, mobile-native": "Construction-side: each fires on building or fixing UI (staggered entrances, drag and sheet interactions, mobile web polish), which is ce-work's phase.",
+      "break-ui": "Adds a worst-case-data toggle to the UI and reports what broke with a fix for each: implementation and review at once, ce-work and ce-code-review.",
+      "ask-emil, learn-taste": "Manual-only upstream. ask-emil routes across the upstream skills, most of which are not installed here; learn-taste turns a session's corrections into durable rules, which is ce-compound's phase."
     }
   },
   "$local": {
