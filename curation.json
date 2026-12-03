@@ -441,7 +441,7 @@
     "cloneDir": "aws_agent-toolkit-for-aws",
     "marketplaceName": "aws-curated",
     "buildDir": "marketplace-aws",
-    "note": "Forked and trimmed rather than installed whole. The upstream plugin ships 21 skills and costs about 5,000 always-on tokens, roughly 250 per skill, and more than half of them cover services absent from this environment (Swift SDK, Keyspaces, Neptune, Timestream, DocumentDB, CDK, CloudFormation, CodePipeline). Nine are kept. The plugin's MCP server, hooks, and manifests are preserved, which is why this is a plugin fork and not a set of vendored skills.",
+    "note": "Forked and trimmed rather than installed whole. The upstream plugin shipped 21 skills when the fork was cut (29 at the current pin) and cost about 5,000 always-on tokens, roughly 250 per skill, and more than half of them cover services absent from this environment (Swift SDK, Keyspaces, Neptune, Timestream, DocumentDB, CDK, CloudFormation, CodePipeline). Nine are kept. The plugin's MCP server, hooks, and manifests are preserved, which is why this is a plugin fork and not a set of vendored skills.",
     "plugins": {
       "aws-core": {
         "class": "PASSIVE",
@@ -473,7 +473,10 @@
       "launch-with-aws": "An owner-shaped migration workflow ('analysis through migration to deployment') that would compete with ce-work and with the Vercel MCP for the deployment phase. It never fired in the routing eval, but removing it removes the risk.",
       "aws-cdk, aws-cloudformation, aws-deployment": "This environment's IaC is Terraform, and its CI is GitHub Actions, not CodePipeline.",
       "aws-database": "Routes across Aurora, DynamoDB, DocumentDB, Keyspaces, Neptune and Timestream. The databases here are plain PostgreSQL reached through SQLAlchemy.",
-      "aws-sdk-swift-usage, aws-ai-ml, aws-blocks, aws-compute, aws-containers, aws-serverless, signing-in-to-aws": "No Swift, SageMaker, AWS Blocks, EC2, ECS or Lambda surface in this environment. aws-containers is the likeliest of these to be wanted back once the Docker services land on ECS."
+      "aws-sdk-swift-usage, aws-ai-ml, aws-cdk-blocks, aws-compute, aws-containers, aws-serverless, signing-in-to-aws": "No Swift, SageMaker, AWS CDK Blocks (renamed upstream from aws-blocks), EC2, ECS or Lambda surface in this environment. aws-containers is the likeliest of these to be wanted back once the Docker services land on ECS.",
+      "aws-amplify": "Bills itself as 'the default for deploying or hosting any website or web app on AWS', even when Amplify is not named. Deployment is owned here by the Vercel MCP server, and this is the same competitor launch-with-aws was removed for.",
+      "aws-investigation, aws-well-architected-review": "Owner-level. aws-investigation investigates what is happening in an AWS account from recorded evidence, which is ce-debug's diagnosis phase; aws-well-architected-review is a full review workflow over code and IaC, which is ce-code-review's. aws-investigation is the likelier one to return, narrowed to an escalation from ce-debug, if AWS incidents become routine work here.",
+      "aws-app-monetization, aws-emulator": "aws-app-monetization adds pricing, metering and a paywall to an app's code, an implementation workflow on ce-work's phase that also touches payments; aws-emulator has no surface here, since nothing runs AWS service APIs locally."
     }
   },
   "jakubkrehel": {
