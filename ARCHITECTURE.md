@@ -50,10 +50,12 @@ model-invocable because a manual skill cannot be called by another, so each carr
 description narrowed to that delegation or an explicit request.
 
 The bundle is the entry for starting a whole new endeavor larger than one session, and
-nothing else. The router suggests `/wayfinder` there and the user starts it; Compound
-owns everything else. Its spec and tickets may feed `dispatch-sandbox-agents`, and every
-sandbox run still builds with `ce-work` and reviews with `ce-code-review`. `/implement`
-and `/implement-spec` are for the keyboard.
+nothing else. The router suggests `/wayfinder` there and lets the user choose it or
+`ce-brainstorm` before either runs; Compound owns everything else. Its spec and tickets
+may feed `dispatch-sandbox-agents`, and every sandbox run still builds with `ce-work` and
+reviews with `ce-code-review`. `/implement` and `/implement-spec` are for the keyboard,
+and their closing call to Pocock's `code-review` cannot reach it, because it is manual
+here, so their branch is reviewed with `ce-code-review`.
 
 ## Conflict matrix
 

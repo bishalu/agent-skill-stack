@@ -36,9 +36,10 @@ the same phase.
 
 **Starting a whole new large endeavor** — more than one session can hold, with the
 way to the destination still in fog — is the one place the Matt Pocock **wayfinder
-bundle** is the right entry. Suggest `/wayfinder` and let the user start it: it is
-manual-only. A cleared map hands off through `/to-spec` and `/to-tickets`. Until the
-user types it, and for everything else, the table above holds.
+bundle** is the right entry. Suggest `/wayfinder`, which is manual-only, and let the
+user choose between it and scoping with `ce-brainstorm`; start no owner until they
+choose. A cleared map hands off through `/to-spec` and `/to-tickets`. For everything
+else, the table above holds.
 
 The bundle is `wayfinder`, `grill-me`, `grill-with-docs`, `to-spec`, `to-tickets`,
 `implement`, `implement-spec` and `setup-matt-pocock-skills`, which the user types,
@@ -98,4 +99,6 @@ opinion), and `lfg` run only when the user names them.
 6. **A sandbox run is always CE.** A run dispatched by `dispatch-sandbox-agents`
    builds with `ce-work` and reviews with `ce-code-review`, including runs that work
    tickets from `/to-spec` and `/to-tickets`. `/implement` and `/implement-spec` are
-   at-the-keyboard skills the user types.
+   at-the-keyboard skills the user types. Their closing call to `code-review` cannot
+   reach that skill, which is manual here, so their branch is reviewed with
+   `ce-code-review`.

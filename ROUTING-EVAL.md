@@ -133,8 +133,9 @@ worst case went from 0/2 to 1/2, which is better rather than fixed.
 **The wayfinder suggestion is not scored.** `/wayfinder` is manual-only, so on a whole
 new large endeavor the router suggests it in the reply rather than firing it, and the
 harness records only `Skill` calls. The four `wayfinder`-tagged cases score what is
-observable: no bundle technique fires on its own, nothing starts building, and a term or
-ADR in ordinary feature work leaves `domain-modeling` out. They were added on 2026-12-03
+observable: on a new endeavor no bundle technique and no lifecycle owner fires before
+the user chooses, and a term or ADR in ordinary feature work leaves `domain-modeling`
+out. They were added on 2026-12-03
 and have not been run yet, because a run needs the branch installed into
 `~/.claude`.
 
