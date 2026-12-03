@@ -57,9 +57,9 @@
         "class": "CONDITIONAL",
         "domain": "domain modeling",
         "frontmatter": {
-          "description": "Settle what the project's nouns mean and write the decision down. Use when the user asks whether two or more terms name the same concept, wants the ubiquitous language or glossary sharpened, questions a name that has drifted, or is writing or editing a CONTEXT.md or an ADR. Not for module boundaries or interface shape, and not a general planning step."
+          "description": "Settle what the project's nouns mean and write the decision down. Use when the user asks whether two or more terms name the same concept, wants the ubiquitous language or glossary sharpened, questions a name that has drifted, or is writing or editing a GLOSSARY.md or an ADR. Not for module boundaries or interface shape, and not a general planning step."
         },
-        "reason": "Upstream description is short and its 'discussing codebase terminology' clause is vague enough to catch general planning. Sharpened to the concrete trigger (are these the same concept? / CONTEXT.md / ADR) and given a negative boundary against codebase-design."
+        "reason": "Upstream description is short and its 'discussing codebase terminology' clause is vague enough to catch general planning. Sharpened to the concrete trigger (are these the same concept? / GLOSSARY.md / ADR) and given a negative boundary against codebase-design. Upstream renamed the glossary from CONTEXT.md to GLOSSARY.md (mattpocock/skills d80fa0f), and the override follows it."
       },
       "codebase-design": {
         "path": "skills/engineering/codebase-design",
