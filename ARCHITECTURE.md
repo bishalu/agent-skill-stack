@@ -81,7 +81,7 @@ Who owns each domain, who was competing for it as shipped, and what was done.
 | Deployment | Vercel MCP server | Vercel `deploy-to-vercel`, `vercel-cli-with-tokens`, `vercel-optimize`; AWS `launch-with-aws` | Deploy skills excluded, the MCP already owns it. `vercel-optimize` demoted to manual. `launch-with-aws` removed in the AWS trim |
 | Infrastructure as code | `ce-work` plus `terraform-style-guide` | HashiCorp `terraform-style-guide`; AWS `aws-cdk`, `aws-cloudformation` | The style guide lost its review verb. The AWS IaC skills were dropped, this environment uses Terraform |
 | Python tooling | `modern-python` | ToB `modern-python` | Trigger widened to name the moments Python tooling is chosen |
-| Learning and documentation | `ce-compound`, `ce-explain` | Pocock `retro`, `teach`, `handoff`, `writing-*`; Cursor `teach`, `continual-learning`, `recall`, `reflect` | Excluded, all duplicates of a Compound skill |
+| Learning and documentation | `ce-compound`, `ce-retro`, `ce-explain` | Pocock `retro`, `teach`, `handoff`, `writing-*`; Cursor `teach`, `continual-learning`, `recall`, `reflect` | Excluded, all duplicates of a Compound skill |
 | Design rationale | `why` | nothing | New domain. `ce-explain` teaches how something works, `why` reconstructs why it was decided |
 | CLI design | `cli-for-agents` | nothing | New domain |
 | Prose editing | `unslop` | nothing | Trigger narrowed from "must always apply" to human-facing prose |

@@ -3,7 +3,7 @@
 
 Both files are generated, so they cannot drift from what is actually installed.
 """
-import json, os, subprocess, datetime
+import glob, json, os, subprocess, datetime
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 rep = json.load(open(os.path.join(ROOT, "build", "build-report.json")))
@@ -21,6 +21,11 @@ def ver(clone, path=None):
 
 # ------------------------------------------------------------------ MANIFEST
 ce_sha, ce_date, ce_ver = ver("EveryInc_compound-engineering-plugin", ".claude-plugin/plugin.json")
+# Counted from the clone, not written down: a hardcoded count went stale across two
+# CE releases unnoticed. Older releases kept the plugin under plugins/compound-engineering/.
+ce_root = os.path.join(ROOT, "upstream", "EveryInc_compound-engineering-plugin")
+ce_skills = len(glob.glob(os.path.join(ce_root, "skills", "*", "SKILL.md"))
+                + glob.glob(os.path.join(ce_root, "plugins", "compound-engineering", "skills", "*", "SKILL.md")))
 mp_sha, mp_date, _ = ver("mattpocock_skills")
 vc_sha, vc_date, _ = ver("vercel-labs_agent-skills")
 tb_sha, tb_date, _ = ver("trailofbits_skills")
@@ -49,7 +54,7 @@ order = {"OWNER": 0, "PASSIVE": 1, "CONDITIONAL": 2, "MANUAL": 3}
 for r in sorted(rep["inventory"], key=lambda r: (r["vendor"], r["name"])):
     m.append(f"| `{r['name']}` | {r['vendor']} | {r['cls']} | {r['domain']} | {'yes' if r['modified'] else 'no'} |")
 
-m += ["", f"Plus the {33} skills of the Compound Engineering plugin, installed unmodified. "
+m += ["", f"Plus the {ce_skills} skills of the Compound Engineering plugin, installed unmodified. "
           "`ce-*` skills own the lifecycle phases; the plugin's own descriptions already "
           "disambiguate them from each other.", "",
       "## Deliberately excluded", ""]

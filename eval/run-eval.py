@@ -28,7 +28,7 @@ DRY_RUN = (
 OWNERS = {
     "ce-brainstorm", "ce-plan", "ce-work", "ce-debug", "ce-code-review", "ce-simplify-code",
     "ce-commit", "ce-commit-push-pr", "ce-resolve-pr-feedback", "ce-compound", "ce-doc-review",
-    "ce-ideate", "ce-pov", "ce-prototype", "ce-explain", "ce-babysit-pr", "lfg",
+    "ce-ideate", "ce-pov", "ce-prototype", "ce-explain", "ce-babysit-pr", "ce-retro", "lfg",
     # non-Compound workflows that would own a phase if they fired
     "code-review", "implement", "vercel-optimize",
     # owner-shaped workflows from the AWS and MLflow plugins

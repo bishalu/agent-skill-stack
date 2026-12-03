@@ -28,6 +28,7 @@ Pick **exactly one** owner, or none. Never two.
 | feedback already on a PR resolved | `ce-resolve-pr-feedback` |
 | the change committed, pushed, shipped | `ce-commit` / `ce-commit-push-pr` |
 | the lesson from this work kept | `ce-compound` |
+| a retro on how agents worked in this repo, and its environment fixes | `ce-retro` |
 
 Compound Engineering owns every phase by default. A non-Compound workflow becomes
 the owner only when the request is a genuinely different operation — a dependency
