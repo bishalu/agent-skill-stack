@@ -204,7 +204,7 @@ _Upstream_
 
 _This stack_
 
-> Settle what the project's nouns mean and record the decision in GLOSSARY.md or an ADR. Use when wayfinder or grill-with-docs delegates here, or when the user explicitly asks whether two or more terms name the same concept or wants the project's glossary sharpened. A technique for the wayfinder bundle: a term or ADR met while planning, building, debugging or reviewing stays with the running ce-* owner, and module boundaries belong to codebase-design.
+> Settle what the project's nouns mean and record the decision in GLOSSARY.md or an ADR. Use when wayfinder or grill-with-docs delegates here, or when the user explicitly asks whether two or more terms name the same concept, wants the project's glossary sharpened, or asks for an ADR. A technique for the wayfinder bundle: a term or ADR met while planning, building, debugging or reviewing stays with the running ce-* owner, and module boundaries belong to codebase-design.
 
 ## `grilling`  ·  mattpocock  ·  CONDITIONAL
 
