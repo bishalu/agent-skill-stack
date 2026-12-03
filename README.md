@@ -88,7 +88,7 @@ name, so a widened trigger cannot slip past unnoticed.
 
 **Context you pay for on every prompt.** About 8,800 tokens of always-on skill
 descriptions, roughly 1% of a 1M window. Trimming got it there. The AWS plugin dropped from 21 skills
-to 9, and four skills that only run when you type them carry
+to 9, and five skills that only run when you type them carry
 `disable-model-invocation`, which drops them out of the model's listing.
 
 Every count above comes from the stored runs, not from memory. Regenerate them with:
