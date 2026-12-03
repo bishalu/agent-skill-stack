@@ -13,13 +13,9 @@
       "Bash(systemctl --user list-units:*)",
       "Bash(systemctl --user is-active:*)",
       "Edit(**/.milestones/STATUS.md)",
-      "Write(**/.milestones/STATUS.md)",
       "Edit(**/.milestones/notes-*.md)",
-      "Write(**/.milestones/notes-*.md)",
       "Edit(**/.milestones/evaluation-*.md)",
-      "Write(**/.milestones/evaluation-*.md)",
-      "Edit(**/.milestones/mutations/**)",
-      "Write(**/.milestones/mutations/**)"
+      "Edit(**/.milestones/mutations/**)"
     ]
   },
   "skillOverrides": {
