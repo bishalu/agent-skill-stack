@@ -358,7 +358,7 @@
         "path": "pstack/skills/unslop",
         "class": "MANUAL",
         "domain": "prose editing (documentation tooling)",
-        "reason": "Unmodified, including its upstream disable-model-invocation: true, so it runs only when typed. Upstream added that flag in pstack #300 (2026-09-01) and dropped 'Must always apply' from the description, which removes the unconditional trigger the old override narrowed; the override is deleted rather than carried. Prose that ships is ce-noslop's, which Compound now owns and the model can select, so a model-invocable unslop would be a second owner for the same operation."
+        "reason": "Unmodified, including its upstream disable-model-invocation: true, so it runs only when typed. Upstream added that flag in pstack #300 (2026-09-01) and later dropped 'Must always apply' from the description (#572, 2026-10-11), which removes the unconditional trigger the old override narrowed; the override is deleted rather than carried. Prose that ships is ce-noslop's, which Compound now owns and the model can select, so a model-invocable unslop would be a second owner for the same operation."
       },
       "cli-for-agents": {
         "path": "cli-for-agent/skills/cli-for-agents",
@@ -506,7 +506,7 @@
     "excluded": {
       "better-accessibility, better-colors": "web-design-guidelines already owns accessibility and contrast review, and axe runs inside the consuming repo's own verify gate. Installing these puts a second owner on that phase.",
       "better-ui, better-interface, explain-interface, interface-review": "Owner-level competitors. interface-review is a review workflow (ce-code-review), explain-interface is a teaching artifact (ce-explain), and better-ui/better-interface duplicate frontend-design's remit on new surfaces.",
-      "better-writing": "unslop owns prose that ships; technical-writing owns the docs.",
+      "better-writing": "ce-noslop owns prose that ships; technical-writing owns the docs.",
       "break, variant": "Adversarial stress-testing and variant generation — useful, but outside the domains this stack curates, and break overlaps the security plugins already installed.",
       "better-motion, build-design": "Construction-side: better-motion decides what animates and builds it, and build-design implements UI from a Figma file or image. Both are ce-work's phase; build-design's design-match loop is what ce-work's Figma sync already does.",
       "afk, state-machine, upskill": "Manual-only upstream and owner-level. afk works a project unattended and builds on a branch (ce-work, and dispatch-sandbox-agents here), state-machine writes a throwaway states page (ce-prototype), and upskill builds skills, hooks and automations from past sessions (writing-for-agents and ce-compound)."

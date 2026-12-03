@@ -3,7 +3,7 @@
 
 Both files are generated, so they cannot drift from what is actually installed.
 """
-import glob, json, os, subprocess, datetime
+import glob, json, os, subprocess, sys, datetime
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 rep = json.load(open(os.path.join(ROOT, "build", "build-report.json")))
@@ -26,6 +26,8 @@ ce_sha, ce_date, ce_ver = ver("EveryInc_compound-engineering-plugin", ".claude-p
 ce_root = os.path.join(ROOT, "upstream", "EveryInc_compound-engineering-plugin")
 ce_skills = len(glob.glob(os.path.join(ce_root, "skills", "*", "SKILL.md"))
                 + glob.glob(os.path.join(ce_root, "plugins", "compound-engineering", "skills", "*", "SKILL.md")))
+if not ce_skills:
+    sys.exit(f"render-docs: no Compound Engineering skills found under {ce_root}")
 mp_sha, mp_date, _ = ver("mattpocock_skills")
 vc_sha, vc_date, _ = ver("vercel-labs_agent-skills")
 tb_sha, tb_date, _ = ver("trailofbits_skills")

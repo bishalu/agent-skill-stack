@@ -33,7 +33,7 @@ for c in ALL:
     for s in c.get("allow", []): allow[s] += 1
 
 # observed behaviour from the two latest full sweeps
-fired = collections.Counter(); sessions = 0
+fired = collections.Counter(); sessions = 0; last_fired = {}
 for f in ("final-corpus.json", "final-heldout.json", "coverage-gaps.json"):
     p = os.path.join(ROOT, "eval", "results", f)
     if not os.path.exists(p):
@@ -44,6 +44,7 @@ for f in ("final-corpus.json", "final-heldout.json", "coverage-gaps.json"):
             sessions += 1
             for s in run["fired"]:
                 fired[s] += 1
+                last_fired[s] = max(last_fired.get(s, ""), d.get("ranAt", "")[:10])
 
 def rows(want):
     out = []
@@ -140,12 +141,15 @@ for c, title, note in (
         w(f"| `{name}` | {src} | {r} | {f_} | {a} | {fi} |")
     w("")
     # The fire counts come from stored sweeps, which can predate a skill turning manual.
-    # Say so rather than let a nonzero count sit under "zero is correct" unexplained.
-    stale = [name for name, *_, fi in rows(c) if c == "MANUAL" and fi]
-    if stale:
-        w("Nonzero counts here (" + ", ".join(f"`{n}`" for n in stale) + ") come from "
-          "stored sweeps that ran while the skill was still model-selectable. They show "
-          "the sweeps are older than the classification, not a manual skill firing.")
+    # Give the date of the latest sweep that saw each fire, and leave the verdict to the
+    # reader: a fire recorded after the skill went manual means it became selectable.
+    fired_manual = [name for name, *_, fi in rows(c) if c == "MANUAL" and fi]
+    if fired_manual:
+        w("The latest sweep that recorded each nonzero count ran on: "
+          + ", ".join(f"`{n}` {last_fired.get(n) or 'an undated sweep'}" for n in fired_manual)
+          + ". A fire from a sweep run before the skill went manual shows the sweep is older "
+          "than the classification. A fire from a later sweep means the skill became "
+          "model-selectable, which is a failure.")
         w("")
 
 uncovered = [n for n in sorted(cls)

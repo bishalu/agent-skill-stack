@@ -108,7 +108,7 @@ Not model-selectable, so a zero fire count is the correct result.
 | `wayfinder` | mattpocock | 0 | 3 | 0 | 0 |
 | `why` | cursor | 0 | 0 | 0 | 2 |
 
-Nonzero counts here (`unslop`, `why`) come from stored sweeps that ran while the skill was still model-selectable. They show the sweeps are older than the classification, not a manual skill firing.
+The latest sweep that recorded each nonzero count ran on: `unslop` 2026-08-24, `why` 2026-08-24. A fire from a sweep run before the skill went manual shows the sweep is older than the classification. A fire from a later sweep means the skill became model-selectable, which is a failure.
 
 ## Skills with no eval coverage
 
