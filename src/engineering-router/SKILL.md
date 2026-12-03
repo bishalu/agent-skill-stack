@@ -48,6 +48,12 @@ plus `grilling`, `domain-modeling`, `prototype` and `research`, which those skil
 call by name. Its members run on that delegation or on the user's explicit request,
 never as an owner or supporting skill for other work.
 
+**Claude Code's bundled skills keep their own lanes.** `simplify` is its pass before a
+commit and does not stand in for `ce-simplify-code`. A security review of a change goes to
+`ce-code-review` with `differential-review`, and agent instructions are edited with
+`writing-for-agents`: `security-review` and `init` run only when the user types them.
+`code-review` is hidden from the model by this stack's settings.
+
 **A single request that spans phases still gets one owner at a time.** Finish the
 phase, then re-enter here for the next one.
 

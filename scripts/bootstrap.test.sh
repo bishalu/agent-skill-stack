@@ -70,6 +70,15 @@ HABS="$(cd "$H" && pwd)"
 ! grep -q '_comment' "$H/settings.json" || fail "the snippet's _comment leaked into settings.json"
 ok "placeholders expanded"
 
+[ "$(get "$H/settings.json" skillOverrides.code-review)" = user-invocable-only ] \
+  || fail "the bundled code-review is not hidden from the model"
+H2="$T/home-override"; mkdir -p "$H2"
+printf '{"skillOverrides": {"code-review": "on", "doctor": "off"}}\n' > "$H2/settings.json"
+merge "$H2" || { cat "$T/merge.out"; fail "merge over an owner skillOverrides exited non-zero"; }
+[ "$(get "$H2/settings.json" skillOverrides.code-review)" = on ] || fail "the owner's own code-review override was replaced"
+[ "$(get "$H2/settings.json" skillOverrides.doctor)" = off ] || fail "an unrelated owner skillOverrides entry was dropped"
+ok "skillOverrides set once, owner values win"
+
 grep -q 'keep this paragraph' "$H/CLAUDE.md" || fail "CLAUDE.md owner content dropped"
 [ "$(grep -c 'agent-skill-stack:start' "$H/CLAUDE.md")" = 1 ] || fail "CLAUDE.md block not present once"
 grep -q 'Opus at most' "$H/CLAUDE.md" || fail "Opus cap preference missing from the block"

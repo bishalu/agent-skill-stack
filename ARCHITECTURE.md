@@ -57,6 +57,24 @@ reviews with `ce-code-review`. `/implement` and `/implement-spec` are for the ke
 and their closing call to Pocock's `code-review` cannot reach it, because it is manual
 here, so their branch is reviewed with `ce-code-review`.
 
+## Claude Code's bundled skills
+
+Claude Code ships skills of its own, and four sit on a Compound phase. A bundled skill
+stays visible to the model only while its lane is clear.
+
+- `code-review` would compete with `ce-code-review` for every review request.
+  `install.sh` sets it to `user-invocable-only` under `skillOverrides`, which hides it
+  from the model and leaves it typable. Pocock's manual `code-review` shares the name and
+  is unaffected, since it was already hidden.
+- `simplify` is Claude Code's pass before a commit. It stays, because Compound's
+  simplify phase does not run on every change; `ce-simplify-code` still owns tightening
+  code before review.
+- `security-review` and `init` are commands `skillOverrides` is not documented to reach,
+  and the one switch that hides them, `disableBundledSkills`, removes every bundled skill.
+  They stay, and the router gives each a lane: a security review of a change goes to
+  `ce-code-review` with `differential-review`, and agent instructions are edited with
+  `writing-for-agents`. Eval cases forbid both, so a drift shows in the sweep.
+
 ## Conflict matrix
 
 Who owns each domain, who was competing for it as shipped, and what was done.

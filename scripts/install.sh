@@ -155,7 +155,8 @@ print("   " + what + " " + str(target))
 PY
 
 echo "== managed settings"
-# Lists are unioned and the autoMode environment lines appended only when missing, so a
+# Lists are unioned, the autoMode environment lines appended only when missing, and a
+# string value set only where the owner has none, so a
 # rerun changes nothing and the owner's other keys and rules are never dropped. The write
 # is a rename, because a running Claude Code session reads this file.
 python3 - "$G/settings.json" "$R/src/settings-snippet.json" "$G" <<'PY'
@@ -183,7 +184,12 @@ for section, lists in snippet.items():
     if not isinstance(dst, dict):
         sys.exit(f"   {target}: {section} is not an object; leaving the file untouched")
     for key, items in lists.items():
-        union(dst, key, items)
+        if isinstance(items, str):
+            if key not in dst:
+                dst[key] = items
+                added += 1
+        else:
+            union(dst, key, items)
 
 target.parent.mkdir(parents=True, exist_ok=True)
 fd, tmp = tempfile.mkstemp(dir=target.parent, prefix=".settings.", suffix=".json")
