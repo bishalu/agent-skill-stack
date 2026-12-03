@@ -23,7 +23,7 @@ Read these first:
 - <path>: <what it settles>
 
 How to work:
-- <the repo's own lifecycle owner: ce-work then ce-code-review, or the implement skill>
+- Build with `compound-engineering:ce-work`, then review with `compound-engineering:ce-code-review`.
 - Verify with `<the exact command>`. It must pass, and its output is the evidence.
 - Commit to the current branch in small, complete commits. End every commit message
   with "Co-Authored-By: <the configured trailer>".

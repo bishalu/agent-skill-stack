@@ -26,8 +26,10 @@ invalidated.
 
 - **A job with no spec** ("fix these three bugs unattended"): one self-contained prompt
   per unit, from [`references/job-prompt.md`](references/job-prompt.md).
-- **A spec and its tickets**, from `/to-spec` and `/to-tickets`: work the **frontier**,
-  the tickets whose blockers are all done. `python3 scripts/frontier.py <path>` prints
+- **A spec and its tickets**, from `/to-spec` and `/to-tickets` (often after a
+  `/wayfinder` map): work the **frontier**, the tickets whose blockers are all done.
+  Each run still builds with `ce-work` and reviews with `ce-code-review`; `/implement`
+  and `/implement-spec` stay at the keyboard. `python3 scripts/frontier.py <path>` prints
   `ready`, `blocked` and `done` from the local ticket files; one reusable prompt from
   [`references/ticket-prompt.md`](references/ticket-prompt.md) serves every run, filled
   per run with `--arg TICKET=NN`.
