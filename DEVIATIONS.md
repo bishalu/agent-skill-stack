@@ -114,13 +114,13 @@ _This stack_
 
 ## `better-layout`  ·  jakubkrehel  ·  CONDITIONAL
 
-**Why.** Same two structural deviations as better-typography: the keyword trigger list is narrowed to the act of structuring or reflowing, and the Block/Approve verdict is disclaimed because it is an owner-level review output. Its hit-area handoff is redirected to web-design-guidelines, which is installed, rather than to the uninstalled better-accessibility. Its RTL and pseudo-localization material is inert in a single-locale environment and is left in place rather than trimmed — bodies are not edited, and an unused section costs only context.
+**Why.** Same two structural deviations as better-typography: the scope-only upstream description ('Sets grouping, alignment, reading order, responsive structure and room for translated text') is narrowed to the act of structuring or reflowing, and the standalone review's Block/Approve verdict in reporting.md is disclaimed because it is an owner-level review output. Its hit-area handoff is redirected to web-design-guidelines, which is installed, rather than to the uninstalled better-accessibility. Its RTL and pseudo-localization material is inert in a single-locale environment and is left in place rather than trimmed — bodies are not edited, and an unused section costs only context.
 
 **`description`**
 
 _Upstream_
 
-> description: Helps with grouping, alignment, reading order, progressive disclosure and other details that make a good layout.
+> description: Sets grouping, alignment, reading order, responsive structure and room for translated text, so a layout holds up when it is resized, translated or mirrored.
 
 _This stack_
 
@@ -128,13 +128,13 @@ _This stack_
 
 ## `better-typography`  ·  jakubkrehel  ·  CONDITIONAL
 
-**Why.** Three deviations, all in the description. (1) Upstream triggers on a ~20-keyword list ('typography, font loading, woff2, variable fonts, ... drop cap') broad enough to co-fire with frontend-design on any design task; narrowed to the act of setting or correcting a type value. (2) Upstream ends 'End with Block when any HIGH remains, Approve otherwise' — an owner-level review verdict that collides with ce-code-review. Bodies are never edited here (build.py apply_overrides touches frontmatter only), so the description disclaims it. (3) Its handoffs to sibling skills better-accessibility, better-colors, better-ui and better-writing are dangling — none are installed. Rather than name substitutes in the description, the spec-wins clause covers the one case that actually bites: upstream mandates curly quotes and natural-case copy, which contradicts unslop rules 17/19 and the house style in a consuming repo's own design doc.
+**Why.** Three deviations, all in the description. (1) Upstream's description is a scope statement with no trigger ('Sets and reviews how text renders, from the type scale and spacing to font features, wrapping, truncation and punctuation'), and it names review as half the job, so it would co-fire with frontend-design on any design task and with ce-code-review on any review; narrowed to the act of setting or correcting a type value. (2) Its reporting.md ends a standalone review with 'End with Block when any HIGH remains, Approve otherwise' — an owner-level review verdict that collides with ce-code-review. Bodies are never edited here (build.py apply_overrides touches frontmatter only), so the description disclaims it. (3) Its handoffs to sibling skills better-accessibility, better-colors, better-motion and better-writing are dangling — none are installed; only better-layout is. Rather than name substitutes in the description, the spec-wins clause covers the one case that actually bites: upstream mandates curly quotes and natural-case copy, which contradicts unslop rules 17/19 and the house style in a consuming repo's own design doc.
 
 **`description`**
 
 _Upstream_
 
-> description: Focuses on type scale, spacing, sizing, variable fonts, OpenType features, wrapping, truncation and other details that make typography feel great across your product.
+> description: Sets and reviews how text renders, from the type scale and spacing to font features, wrapping, truncation and punctuation.
 
 _This stack_
 
