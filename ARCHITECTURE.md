@@ -82,9 +82,9 @@ Who owns each domain, who was competing for it as shipped, and what was done.
 | Infrastructure as code | `ce-work` plus `terraform-style-guide` | HashiCorp `terraform-style-guide`; AWS `aws-cdk`, `aws-cloudformation` | The style guide lost its review verb. The AWS IaC skills were dropped, this environment uses Terraform |
 | Python tooling | `modern-python` | ToB `modern-python` | Trigger widened to name the moments Python tooling is chosen |
 | Learning and documentation | `ce-compound`, `ce-retro`, `ce-explain` | Pocock `retro`, `teach`, `handoff`, `writing-*`; Cursor `teach`, `continual-learning`, `recall`, `reflect` | Excluded, all duplicates of a Compound skill |
-| Design rationale | `why` | nothing | New domain. `ce-explain` teaches how something works, `why` reconstructs why it was decided |
+| Design rationale | `ce-explain` | Cursor `why` | `why` went manual-only upstream and is installed that way, for `/why`. `ce-explain` explains how and why something has its current shape from evidence, so it owns the question when nobody types `/why` |
 | CLI design | `cli-for-agents` | nothing | New domain |
-| Prose editing | `unslop` | nothing | Trigger narrowed from "must always apply" to human-facing prose |
+| Prose editing | `ce-noslop` | Cursor `unslop` | `unslop` went manual-only upstream and is installed that way, for `/unslop`. `ce-noslop` owns rewriting prose free of AI tells |
 | Documentation style | `technical-writing` | nothing | Manual by design. Decides the document mode and how its sentences address the reader, where `unslop` removes the tells. This README was written against both |
 
 ## Installation strategy

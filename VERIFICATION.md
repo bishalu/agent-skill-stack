@@ -80,10 +80,8 @@ Wants a require on its precondition and a forbid on the near miss.
 | `supply-chain-risk-auditor` | trailofbits | 2 | 0 | 1 | 4 |
 | `tdd` | mattpocock | 2 | 0 | 8 | 4 |
 | `terraform-test` | hashicorp | 1 | 0 | 1 | 2 |
-| `unslop` | cursor | 1 | 24 | 0 | 2 |
 | `variant-analysis` | trailofbits | 1 | 2 | 3 | 2 |
 | `web-design-guidelines` | vercel | 2 | 8 | 6 | 4 |
-| `why` | cursor | 1 | 0 | 0 | 2 |
 | `writing-for-agents` | mattpocock | 2 | 6 | 0 | 0 |
 
 ### Manual
@@ -105,8 +103,12 @@ Not model-selectable, so a zero fire count is the correct result.
 | `technical-writing` | cursor | 0 | 0 | 0 | 0 |
 | `to-spec` | mattpocock | 0 | 0 | 0 | 0 |
 | `to-tickets` | mattpocock | 0 | 0 | 0 | 0 |
+| `unslop` | cursor | 0 | 24 | 0 | 2 |
 | `vercel-optimize` | vercel | 0 | 1 | 1 | 0 |
 | `wayfinder` | mattpocock | 0 | 3 | 0 | 0 |
+| `why` | cursor | 0 | 0 | 0 | 2 |
+
+Nonzero counts here (`unslop`, `why`) come from stored sweeps that ran while the skill was still model-selectable. They show the sweeps are older than the classification, not a manual skill firing.
 
 ## Skills with no eval coverage
 

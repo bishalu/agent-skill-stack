@@ -139,6 +139,14 @@ for c, title, note in (
     for name, src, r, f_, a, fi in rows(c):
         w(f"| `{name}` | {src} | {r} | {f_} | {a} | {fi} |")
     w("")
+    # The fire counts come from stored sweeps, which can predate a skill turning manual.
+    # Say so rather than let a nonzero count sit under "zero is correct" unexplained.
+    stale = [name for name, *_, fi in rows(c) if c == "MANUAL" and fi]
+    if stale:
+        w("Nonzero counts here (" + ", ".join(f"`{n}`" for n in stale) + ") come from "
+          "stored sweeps that ran while the skill was still model-selectable. They show "
+          "the sweeps are older than the classification, not a manual skill firing.")
+        w("")
 
 uncovered = [n for n in sorted(cls)
              if cls[n] != "MANUAL" and req[n] == 0 and forb[n] == 0 and allow[n] == 0]

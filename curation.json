@@ -356,12 +356,9 @@
     "skills": {
       "unslop": {
         "path": "pstack/skills/unslop",
-        "class": "CONDITIONAL",
+        "class": "MANUAL",
         "domain": "prose editing (documentation tooling)",
-        "frontmatter": {
-          "description": "Cut AI tells from prose: puffery, formulaic transitions, vague attribution, em-dash pileups, and the rhythms that read as machine-written. Use when asked to unslop, de-slop, humanise, or clean up drafted writing, when prose is said to sound like ChatGPT or read as robotic, and when drafting or revising a README, doc, or announcement meant for people to read. Not for code, commit messages, or code comments."
-        },
-        "reason": "Upstream description is 'Cut AI tells from any writing. Must always apply.' — an unconditional trigger with no boundary, which in an engineering session would fire on commit messages, code comments, and every incidental piece of text. Narrowed to human-facing prose, with the negative boundary against code, and the concrete trigger words kept."
+        "reason": "Unmodified, including its upstream disable-model-invocation: true, so it runs only when typed. Upstream added that flag in pstack #300 (2026-09-01) and dropped 'Must always apply' from the description, which removes the unconditional trigger the old override narrowed; the override is deleted rather than carried. Prose that ships is ce-noslop's, which Compound now owns and the model can select, so a model-invocable unslop would be a second owner for the same operation."
       },
       "cli-for-agents": {
         "path": "cli-for-agent/skills/cli-for-agents",
@@ -372,12 +369,9 @@
       },
       "why": {
         "path": "pstack/skills/why",
-        "class": "CONDITIONAL",
+        "class": "MANUAL",
         "domain": "design-rationale archaeology",
-        "frontmatter": {
-          "description": "Reconstruct why a decision was made, from the evidence rather than from the code as it stands: source control, issue tracker, long-form docs, chat, incident history. Use for \"why does X work this way\", \"why did we pick Y\", design rationale, a regression whose origin matters, a postmortem, or a threshold nobody can justify. Not for how something works today, and not a planning or review step."
-        },
-        "reason": "Upstream trigger listed the phrasings but not the boundary, leaving it adjacent to ce-explain (which teaches how something works) and ce-pov (which gives a verdict). Added the explicit contrast so it takes only the archaeology question."
+        "reason": "Unmodified, including its upstream disable-model-invocation: true, so it runs only when typed. Upstream made it manual in pstack #300 (2026-09-01) and cut it to a single instruction: answer from the commits and PR discussions, cite the authors, mark inferences. The old override existed to keep a model-selectable why off ce-explain's and ce-pov's ground; as a manual skill it cannot race, and ce-explain, which explains how and why something has its current shape from evidence, owns the question when no one types /why. Its description still points at pstack's how, which is not installed."
       },
       "technical-writing": {
         "path": "pstack/skills/technical-writing",
@@ -391,12 +385,17 @@
       "review-and-ship, thermo-nuclear-code-quality-review, thermo-nuclear-review, thermos, pr-review-canvas, make-pr-easy-to-review, new-branch-and-pr, get-pr-comments, fix-ci, loop-on-ci, deslop, interrogate, blast-radius": "Compound owns review, CI, and the shipping tail. Several of these are good skills; none can run without putting a second owner on a phase Compound already holds.",
       "teach, continual-learning, recall, reflect, weekly-review, what-did-i-get-done, workflow-from-chats": "Duplicates of ce-explain, ce-compound, and ce-handoff.",
       "tdd (pstack), architect, how, figure-it-out": "Overlap the Pocock methodology layer and ce-plan.",
-      "principle-* (21 skills)": "A MANUAL principle set. Free contextually, but most of it restates what Compound and the Pocock layer already encode, and 21 slash commands is its own kind of clutter.",
+      "principle-* (24 skills)": "A MANUAL principle set. Free contextually, but most of it restates what Compound and the Pocock layer already encode, and 24 slash commands is its own kind of clutter.",
       "arena, swarm, orchestrate, ralph-loop, ralph-loop-help, cancel-ralph": "Multi-agent orchestration, which this host provides natively through Workflow and Agent.",
       "cursor-sdk, create-plugin-scaffold, review-plugin-submission, docs-canvas, agent-compatibility, cursor-team-kit misc, third_party/x": "Cursor-product-specific; inert in Claude Code.",
       "typescript-best-practices": "A real gap, but its trigger is 'any .ts or .tsx file' — it would fire on every TypeScript touch. Worth revisiting with a narrowed description.",
       "control-ui, control-cli, create-verification-skill, maintain-verification-skill, verify-this": "Overlap the project's own verify-site skill and ToB fp-check.",
-      "benny automations, setup-pstack, poteto-mode, bro, no-comments, show-me-your-work, automate-me": "Personal-workflow and automation scaffolding for another person's setup."
+      "benny automations, setup-pstack, poteto-mode, bro, no-comments, show-me-your-work, automate-me": "Personal-workflow and automation scaffolding for another person's setup.",
+      "correct, benchmark-checklist, create-formal-verification-skill, maintain-formal-verification-skill, statechart": "Manual-only upstream. correct turns repeated agent mistakes into checks, which is ce-retro's and ce-compound's ground; the formal-verification pair joins the verification-skill pair already excluded; statechart needs TLA+ or Lean, absent here; benchmark-checklist vets a measurement that ce-optimize already owns.",
+      "ketchup, ketchup-video, in-your-own-words, reframe, sharpen, poteto-help": "Manual-only upstream conversation aids for another person's setup: catch-ups, restating goals, rewording a prompt, and pstack's own help.",
+      "dyl-stack (build-figma, dyl-mode, dyl-ready-pr, dyl-review, principle-the-algorithm)": "A second personal stack layered on pstack. build-figma implements a Figma frame into UI (ce-work, with its Figma sync); dyl-ready-pr and dyl-review are the shipping and review tail Compound owns; dyl-mode and its principle are one person's working style.",
+      "origin-apps, third_party/google-*, third_party/tailscale, third_party/x-money": "Product- and service-specific: Cursor Origin, Google Workspace tools, Tailscale for Grok Bot, and X Money. Inert in this environment.",
+      "harness/pstack/claude-code": "Upstream's generated Claude Code copy of pstack. unslop and why are byte-identical there; technical-writing's copy adds a pointer to a Claude Code adapter doc outside the skill directory, which would dangle once vendored. The vendored paths stay under pstack/skills."
     }
   },
   "hashicorp": {

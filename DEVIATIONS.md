@@ -32,34 +32,6 @@ _This stack_
 
 > AWS operations from Python: service clients and resources, sessions and credentials, ClientError handling, paginators and waiters, S3 uploads, downloads and presigned URLs, DynamoDB table operations, and boto3 or botocore client configuration. Use for any AWS service call written in a Python codebase, including requests that name the service and the operation without naming Python, boto3, or botocore. Use whenever code imports boto3 or botocore, or the user asks about AWS from Python.
 
-## `unslop`  ·  cursor  ·  CONDITIONAL
-
-**Why.** Upstream description is 'Cut AI tells from any writing. Must always apply.' — an unconditional trigger with no boundary, which in an engineering session would fire on commit messages, code comments, and every incidental piece of text. Narrowed to human-facing prose, with the negative boundary against code, and the concrete trigger words kept.
-
-**`description`**
-
-_Upstream_
-
-> description: Cut AI tells from any writing. Must always apply.
-
-_This stack_
-
-> Cut AI tells from prose: puffery, formulaic transitions, vague attribution, em-dash pileups, and the rhythms that read as machine-written. Use when asked to unslop, de-slop, humanise, or clean up drafted writing, when prose is said to sound like ChatGPT or read as robotic, and when drafting or revising a README, doc, or announcement meant for people to read. Not for code, commit messages, or code comments.
-
-## `why`  ·  cursor  ·  CONDITIONAL
-
-**Why.** Upstream trigger listed the phrasings but not the boundary, leaving it adjacent to ce-explain (which teaches how something works) and ce-pov (which gives a verdict). Added the explicit contrast so it takes only the archaeology question.
-
-**`description`**
-
-_Upstream_
-
-> description: "Use for 'why does X work this way', 'why we picked Y', design rationale, regressions, postmortems, or data-backed thresholds. Discovers available MCPs and queries each evidence category (source control, issue tracker, long-form docs, real-time chat, infrastructure observability, error tracking, product analytics warehouse) in parallel, then returns a cited read on decisions and tradeoffs. Use how for runtime behavior."
-
-_This stack_
-
-> Reconstruct why a decision was made, from the evidence rather than from the code as it stands: source control, issue tracker, long-form docs, chat, incident history. Use for "why does X work this way", "why did we pick Y", design rationale, a regression whose origin matters, a postmortem, or a threshold nobody can justify. Not for how something works today, and not a planning or review step.
-
 ## `improve-animations`  ·  emilkowalski  ·  MANUAL
 
 **Why.** Demoted to MANUAL rather than narrowed. Two reasons, both matching how vercel-optimize was handled in Phase 3. First, expense: Phase 2 of the workflow fans out up to eight read-only subagents, and Phase 4 writes plan files into the consuming repo. Side-effecting and expensive workflows are never auto-selected. Second, trigger breadth: upstream fires on 'make this app feel better', which is a claim on any frontend request. The skill itself is well behaved — its Hard Rule 1 forbids touching source and its Hard Rule 4 is a prompt-injection defence — so the only real collision is the execute invocation variant, which dispatches an executor into a worktree and renders a verdict on the diff: ce-work, ce-worktree and ce-code-review at once. The description disclaims that variant. Demoting also neutralizes the execute variant's dangling reference to ../review-animations/STANDARDS.md, which is not installed. AUDIT.md's pointer to ../choreograph/SKILL.md for group entrances dangles too, since choreograph is excluded; the 30–80ms stagger budget it elaborates stays inline in AUDIT.md. AUDIT.md and PLAN-TEMPLATE.md travel with it; SKILL.md alone is inert, since the values live in AUDIT.md.

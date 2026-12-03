@@ -139,6 +139,13 @@ out. They were added on 2026-12-03
 and have not been run yet, because a run needs the branch installed into
 `~/.claude`.
 
+**`why` and `unslop` are manual now, and the sweeps are older.** Upstream pstack made
+both manual-only on 2026-09-01, and the build has passed that flag through since the
+2026-09-12 sync. The sweeps that show them firing ran in August, so the `why` row in the
+table above records the stack as it was then. `ho-why-hashed` no longer requires `why`
+and accepts `ce-explain`, and `ho-unslop-draft` now requires `ce-noslop`. Both changed on
+2026-12-03 and have not been run, for the same reason as the wayfinder cases.
+
 **Every case is scored on skill selection, not on outcome.** The harness proves the right
 skills were chosen. Whether the work that follows is any good is a different question and
 this corpus does not ask it.

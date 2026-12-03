@@ -45,7 +45,7 @@
       "authors": "Cursor, and per-plugin authors (pstack: Lauren Tan)",
       "install": "vendored-skill",
       "role": "documentation tooling \u2014 not part of the engineering routing stack",
-      "pinnedSha": "889ec4b68fa5aab0e867dad71ec3fdf386ae48f3",
+      "pinnedSha": "4d765844c6c93c170ea776e338068c78f9d56030",
       "pinnedVersion": ""
     },
     "hashicorp": {
