@@ -342,7 +342,10 @@
       "property-based-testing, mutation-testing": "Would put a third voice in the testing domain alongside Compound and the Pocock TDD methodology. Genuinely useful — add deliberately if the testing strategy calls for them.",
       "c-review, rust-review, modern-cpp, writing-lean-proofs, dwarf-expert, zeroize-audit, constant-time-analysis, firebase-apk-scanner, burpsuite-project-parser, yara-authoring": "Language or tooling surfaces absent from this environment.",
       "building-secure-contracts, entry-point-analyzer, dimensional-analysis, trailmark": "Smart-contract and binary-analysis specialisms; no blockchain or native work here. trailmark also needs an external binary.",
-      "devcontainer-setup, open-sourcing, goal-prompt, skill-improver, testing-handbook-skills, spec-to-code-compliance, vulnerability-triage-brocards, culture-index, let-fate-decide, semgrep-rule-creator, semgrep-rule-variant-creator, claude-in-chrome-troubleshooting": "Out of scope for a general engineering lifecycle, or duplicative of skills already installed."
+      "devcontainer-setup, open-sourcing, goal-prompt, skill-improver, testing-handbook-skills, spec-to-code-compliance, vulnerability-triage-brocards, culture-index, let-fate-decide, semgrep-rule-creator, semgrep-rule-variant-creator, chrome-mcp-troubleshooting (renamed upstream from claude-in-chrome-troubleshooting)": "Out of scope for a general engineering lifecycle, or duplicative of skills already installed.",
+      "patching-bugs, regression-hunt, post-patch-validation": "Owner-level workflows on phases Compound owns. patching-bugs reproduces a bug, patches it and commits the proof (ce-debug, then ce-work); regression-hunt investigates regressions in a PR or commit (ce-code-review and ce-debug); post-patch-validation adjudicates a patch before it merges (ce-code-review, with differential-review already escalating on security surfaces).",
+      "review-walkthrough": "Manual-only upstream, so it cannot race, but it renders a walkthrough of a diff under review, a phase ce-code-review owns, and nothing here routes to it.",
+      "cvss-scoring": "Scores a vulnerability as a CVSS v4.0 vector. No owner collision, but no workflow in this stack asks for CVSS vectors. Add deliberately, as CONDITIONAL, if triage starts needing them."
     },
     "buildDir": "marketplace"
   },
