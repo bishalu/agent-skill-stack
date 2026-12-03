@@ -75,7 +75,7 @@
         "class": "MANUAL",
         "domain": "setup/maintenance",
         "frontmatter": {},
-        "reason": "Unmodified — already disable-model-invocation upstream. Included because code-review's Spec axis reads docs/agents/issue-tracker.md, which only this skill writes."
+        "reason": "Unmodified — already disable-model-invocation upstream. Included because code-review's Spec axis, wayfinder, to-spec, to-tickets and implement-spec all read the issue-tracker doc (docs/agents/issue-tracker.md) that only this skill writes; wayfinder reads its 'Wayfinding operations' section."
       },
       "writing-for-agents": {
         "path": "skills/productivity/writing-for-agents",
@@ -109,11 +109,42 @@
           "description": "Build a throwaway logic or UI prototype that answers one design question, captured on a throwaway branch and linked from the ticket it settles. Use when a wayfinder prototype ticket delegates here. Not the general prototyping workflow: a standalone request to prototype something belongs to ce-prototype."
         },
         "reason": "Upstream trigger ('sanity-check whether a state model or logic feels right, or explore what a UI should look like') is an owner-level collision with ce-prototype. Narrowed to wayfinder delegation only, with an explicit hand-off to ce-prototype. Left model-invocable on purpose: wayfinder resolves prototype tickets by calling this skill by name. Replaces a hand-copied ~/.claude/skills/prototype that sat outside the stack."
+      },
+      "to-spec": {
+        "path": "skills/engineering/to-spec",
+        "class": "MANUAL",
+        "domain": "spec synthesis (wayfinder handoff)",
+        "reason": "Installed at the owner's request (2026-10-14) as the handoff chain wayfinder's own docs name for a cleared map: to-spec collapses the map's linked decisions into one spec, to-tickets slices it into tracer-bullet implementation tickets, implement builds from them. Unmodified: all three ship disable-model-invocation: true upstream, so, like wayfinder, they run only when typed and never compete with ce-plan or ce-work for a routing decision."
+      },
+      "to-tickets": {
+        "path": "skills/engineering/to-tickets",
+        "class": "MANUAL",
+        "domain": "implementation tickets (wayfinder handoff)",
+        "reason": "Installed at the owner's request (2026-10-14) as the handoff chain wayfinder's own docs name for a cleared map: to-spec collapses the map's linked decisions into one spec, to-tickets slices it into tracer-bullet implementation tickets, implement builds from them. Unmodified: all three ship disable-model-invocation: true upstream, so, like wayfinder, they run only when typed and never compete with ce-plan or ce-work for a routing decision."
+      },
+      "implement": {
+        "path": "skills/engineering/implement",
+        "class": "MANUAL",
+        "domain": "implementation from spec/tickets (wayfinder handoff)",
+        "reason": "Installed at the owner's request (2026-10-14) as the handoff chain wayfinder's own docs name for a cleared map: to-spec collapses the map's linked decisions into one spec, to-tickets slices it into tracer-bullet implementation tickets, implement builds from them. Unmodified: all three ship disable-model-invocation: true upstream, so, like wayfinder, they run only when typed and never compete with ce-plan or ce-work for a routing decision."
+      },
+      "implement-spec": {
+        "path": "skills/engineering/implement-spec",
+        "class": "MANUAL",
+        "domain": "whole-spec implementation over a ticket task graph (wayfinder handoff)",
+        "reason": "Installed at the owner's request (2026-10-14) with to-spec, to-tickets and implement: it is the orchestrator that works a spec's tickets as a task graph with parallel implementer subagents in worktrees and lands them on one integration branch. Upstream graduated it from in-progress/ to engineering/ (24f41cc), so the path moved with it. Unmodified; manual-only upstream (disable-model-invocation: true), so it never competes with ce-work for routing."
+      },
+      "grill-with-docs": {
+        "path": "skills/engineering/grill-with-docs",
+        "class": "MANUAL",
+        "domain": "design interrogation with glossary and ADRs (entry point)",
+        "reason": "Vendored as a MANUAL entry point of the wayfinder bundle, the same way grill-me is. Unmodified: upstream already ships disable-model-invocation: true, so it never competes with ce-brainstorm for a routing decision and runs only as /grill-with-docs. Its whole body calls grilling and domain-modeling by name, and both are installed. Replaces a hand-copied ~/.claude/skills/grill-with-docs that sat outside the stack and was identical to upstream 58af1d7; install.sh moves that copy aside the first time it links this one."
       }
     },
     "excluded": {
-      "implement, to-spec, to-tickets, triage, grill-with-docs, improve-codebase-architecture, ask-matt, handoff, teach, retro, writing-*": "Owner-level or near-owner-level competitors to the Compound lifecycle (planning, requirements, implementation, handoff, learning), or duplicates of a Compound skill (ce-prototype, ce-handoff, ce-explain, ce-pov). Excluded rather than demoted, to keep the skill listing small. (writing-for-agents has since been installed: it owns agent-facing documents, a domain nothing else covered. grilling and grill-me have since been installed: grilling narrowed to an explicit grill request with a non-ownership clause, grill-me unmodified because it is already manual-only. ce-brainstorm keeps sole ownership of requirements.) (wayfinder has since been installed at the owner's request, with prototype and research narrowed to wayfinder delegation so they cannot compete with ce-prototype or the planning owner; wayfinder itself is manual-only upstream.)",
-      "resolving-merge-conflicts, wizard, git-guardrails-claude-code, setup-pre-commit, migrate-to-shoehorn, scaffold-exercises, setup-ts-deep-modules": "Useful but outside the four lifecycle domains this stack curates; omitted to protect the context budget. Add with scripts/build.sh if wanted."
+      "resolving-merge-conflicts, wizard, git-guardrails-claude-code, setup-pre-commit, migrate-to-shoehorn, scaffold-exercises, setup-ts-deep-modules": "Useful but outside the four lifecycle domains this stack curates; omitted to protect the context budget. Add with scripts/build.sh if wanted.",
+      "triage, improve-codebase-architecture, ask-matt, handoff, teach, retro, writing-*": "Owner-level or near-owner-level competitors to the Compound lifecycle (planning, requirements, implementation, handoff, learning), or duplicates of a Compound skill (ce-prototype, ce-handoff, ce-explain, ce-pov). Excluded rather than demoted, to keep the skill listing small. (writing-for-agents has since been installed: it owns agent-facing documents, a domain nothing else covered. grilling and grill-me have since been installed: grilling narrowed to an explicit grill request with a non-ownership clause, grill-me unmodified because it is already manual-only. ce-brainstorm keeps sole ownership of requirements.) (wayfinder has since been installed at the owner's request, with prototype and research narrowed to wayfinder delegation so they cannot compete with ce-prototype or the planning owner; wayfinder itself is manual-only upstream.) (to-spec, to-tickets and implement have since been installed at the owner's request as wayfinder's handoff chain; all three are manual-only upstream.) (grill-with-docs has since been installed as a manual entry point of the wayfinder bundle, unmodified.)",
+      "pr, chief-of-staff, perfect-docs, software-factory, loop-me, to-questionnaire, wait-what": "New or not yet considered upstream as of 58af1d7. pr is model-invoked and shapes pull request bodies, which ce-commit-push-pr owns; the rest are in-progress or productivity skills outside the domains this stack curates."
     }
   },
   "vercel": {
