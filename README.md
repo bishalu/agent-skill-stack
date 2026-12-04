@@ -20,7 +20,7 @@ time from one file, and every one of them is listed with the upstream text it re
 | Lifecycle | [Compound Engineering](https://github.com/EveryInc/compound-engineering-plugin) | Brainstorm, plan, implement, debug, review, PR, ship, capture the learning |
 | Methodology | [Matt Pocock](https://github.com/mattpocock/skills) | Module design, test-first, deep diagnosis inside a CE phase; the wayfinder bundle for starting a whole new large endeavor |
 | Frontend | [Vercel Labs](https://github.com/vercel-labs/agent-skills) | React and Next.js performance, component API shape, accessibility audit |
-| Security | [Trail of Bits](https://github.com/trailofbits/skills) | Security diffs, supply chain, static analysis, variant hunting, Python tooling |
+| Security | [Trail of Bits](https://github.com/trailofbits/skills) | Security diffs and supply-chain audits |
 | Infrastructure | [AWS](https://github.com/aws/agent-toolkit-for-aws), [HashiCorp](https://github.com/hashicorp/agent-skills) | boto3, Bedrock, IAM, CloudWatch, Terraform authoring and tests |
 | Tooling | [Cursor](https://github.com/cursor/plugins) | CLI design, design-rationale archaeology, prose editing, documentation style |
 
@@ -88,7 +88,7 @@ name, so a widened trigger cannot slip past unnoticed.
 
 **Context you pay for on every prompt.** About 8,800 tokens of always-on skill
 descriptions, roughly 1% of a 1M window. Trimming got it there. The AWS plugin dropped from 21 skills
-to 9, and five skills that only run when you type them carry
+to 8, and five skills that only run when you type them carry
 `disable-model-invocation`, which drops them out of the model's listing.
 
 Every count above comes from the stored runs, not from memory. Regenerate them with:

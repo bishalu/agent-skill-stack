@@ -54,8 +54,8 @@ nothing else. The router suggests `/wayfinder` there and lets the user choose it
 `ce-brainstorm` before either runs; Compound owns everything else. Its spec and tickets
 may feed `dispatch-sandbox-agents`, and every sandbox run still builds with `ce-work` and
 reviews with `ce-code-review`. `/implement` and `/implement-spec` are for the keyboard,
-and their closing call to Pocock's `code-review` cannot reach it, because it is manual
-here, so their branch is reviewed with `ce-code-review`.
+and their closing call to Pocock's `code-review` names a skill this stack does not
+install, so their branch is reviewed with `ce-code-review`.
 
 ## Claude Code's bundled skills
 
@@ -64,8 +64,8 @@ stays visible to the model only while its lane is clear.
 
 - `code-review` would compete with `ce-code-review` for every review request.
   `install.sh` sets it to `user-invocable-only` under `skillOverrides`, which hides it
-  from the model and leaves it typable. Pocock's manual `code-review` shares the name and
-  is unaffected, since it was already hidden.
+  from the model and leaves it typable. Pocock's `code-review`, which shared the name, was
+  dropped in 2026-12.
 - `simplify` is Claude Code's pass before a commit. It stays, because Compound's
   simplify phase does not run on every change; `ce-simplify-code` still owns tightening
   code before review.
@@ -88,17 +88,17 @@ Who owns each domain, who was competing for it as shipped, and what was done.
 | Architecture | `ce-plan` plus `codebase-design` | Pocock `codebase-design`, `improve-codebase-architecture`; Cursor `how` | `codebase-design` narrowed to boundary questions and delegation. The rest excluded |
 | Domain modeling | the running CE owner | Pocock `domain-modeling` against `ce-plan` and `ce-brainstorm` | Narrowed to wayfinder and `grill-with-docs` delegation and an explicit request to settle terms. A term or ADR met in ordinary work stays with the CE owner; the router no longer attaches `domain-modeling` as a supporting skill |
 | Debugging | `ce-debug` | Pocock `diagnosing-bugs`, a direct collision, both triggered on "debug this" | Rewritten as an escalation trigger: failed prior attempts, or delegation from `ce-debug` |
-| Code review | `ce-code-review` | Pocock `code-review`; ToB `differential-review`, `semgrep`, `second-opinion`; Vercel `react-best-practices` and `web-design-guidelines`; Cursor `review-and-ship`, `thermo-nuclear-review`, `interrogate`. A nine-way collision | Pocock `code-review` demoted to manual. `differential-review` gated on security surfaces. `semgrep` lost "find bugs" and "security audit". The Vercel pair lost their review verbs. Everything else excluded |
+| Code review | `ce-code-review` | Pocock `code-review`; ToB `differential-review`, `semgrep`, `second-opinion`; Vercel `react-best-practices` and `web-design-guidelines`; Cursor `review-and-ship`, `thermo-nuclear-review`, `interrogate`. A nine-way collision | Pocock `code-review` and ToB `semgrep` installed narrowed, then dropped in 2026-12. `differential-review` gated on security surfaces. The Vercel pair lost their review verbs. Everything else excluded |
 | Frontend implementation | `ce-work` plus `react-best-practices` | Vercel `react-best-practices` | Kept as a passive overlay, non-ownership stated, trigger widened after it missed unnamed-framework work |
 | Component API design | `composition-patterns` | Vercel `composition-patterns` against `codebase-design` | Narrowed to the public prop shape of a reusable component |
 | UI and UX review | `web-design-guidelines` | Vercel `web-design-guidelines` against `ce-code-review` and `ce-polish` | Narrowed to explicit request or delegation |
-| Security review | `differential-review` | ToB `differential-review`, `audit-context-building`, `sharp-edges` | Gated on named surfaces. `audit-context-building` demoted to manual. `sharp-edges` reframed as a misuse-resistance question |
-| Static analysis | `semgrep` | ToB `semgrep`, `codeql` | `semgrep` narrowed. `codeql` demoted to manual because it builds databases |
+| Security review | `differential-review` | ToB `differential-review`, `audit-context-building`, `sharp-edges` | Gated on named surfaces. `audit-context-building` (manual) and `sharp-edges` (reframed as a misuse-resistance question) were dropped in 2026-12, with the rest of the research-grade ToB plugins |
+| Static analysis | none installed | ToB `semgrep`, `codeql` | Installed narrowed, `codeql` manual, then the plugin was dropped in 2026-12: about one use each. One `/plugin install` away |
 | Dependency and supply chain | `supply-chain-risk-auditor` | none | Unmodified. The router keeps it out of the feature lifecycle |
 | Git, PR, CI | `ce-commit*`, `ce-babysit-pr`, `ce-resolve-pr-feedback` | ToB `gh-cli`, `git-cleanup`, `github-triage`; Cursor `fix-ci`, `loop-on-ci`, `new-branch-and-pr` | Excluded |
-| Deployment | Vercel MCP server | Vercel `deploy-to-vercel`, `vercel-cli-with-tokens`, `vercel-optimize`; AWS `launch-with-aws` | Deploy skills excluded, the MCP already owns it. `vercel-optimize` demoted to manual. `launch-with-aws` removed in the AWS trim |
+| Deployment | Vercel MCP server | Vercel `deploy-to-vercel`, `vercel-cli-with-tokens`, `vercel-optimize`; AWS `launch-with-aws` | Deploy skills excluded, the MCP already owns it. `vercel-optimize` demoted to manual, then dropped in 2026-12. `launch-with-aws` removed in the AWS trim |
 | Infrastructure as code | `ce-work` plus `terraform-style-guide` | HashiCorp `terraform-style-guide`; AWS `aws-cdk`, `aws-cloudformation` | The style guide lost its review verb. The AWS IaC skills were dropped, this environment uses Terraform |
-| Python tooling | `modern-python` | ToB `modern-python` | Trigger widened to name the moments Python tooling is chosen |
+| Python tooling | `ce-work` | ToB `modern-python` | Installed as a passive overlay, then dropped in 2026-12: it overlapped the owner's own Python lint and repo-template rules |
 | Learning and documentation | `ce-compound`, `ce-retro`, `ce-explain` | Pocock `retro`, `teach`, `handoff`, `writing-*`; Cursor `teach`, `continual-learning`, `recall`, `reflect` | Excluded, all duplicates of a Compound skill |
 | Design rationale | `ce-explain` | Cursor `why` | `why` went manual-only upstream and is installed that way, for `/why`. `ce-explain` explains how and why something has its current shape from evidence, so it owns the question when nobody types `/why` |
 | CLI design | `cli-for-agents` | nothing | New domain |

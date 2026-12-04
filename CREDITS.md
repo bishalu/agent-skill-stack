@@ -38,9 +38,10 @@ Engineering's work, and the 40-odd rule files under `rules/` are theirs verbatim
 [trailofbits/skills](https://github.com/trailofbits/skills) by
 [Trail of Bits](https://www.trailofbits.com). **CC BY-SA 4.0.**
 
-Eleven plugins forked into a local marketplace so their routing metadata can be
-narrowed. Five descriptions changed. Every skill body, reference file, agent, hook, and
-script is theirs unmodified.
+Two plugins forked into a local marketplace so their routing metadata can be narrowed:
+`differential-review` and `supply-chain-risk-auditor`. One description changed. Every
+skill body, reference file, agent, hook, and script is theirs unmodified. Eight more
+were carried until 2026-12 and dropped for lack of use; MANIFEST.md lists them.
 
 The ShareAlike term matters. The forked plugins under `build/marketplace/` derive from
 CC BY-SA 4.0 material, so they stay CC BY-SA 4.0, with attribution and a statement of
@@ -52,7 +53,7 @@ build. Redistribute this repo's build output and that licence travels with it.
 [aws/agent-toolkit-for-aws](https://github.com/aws/agent-toolkit-for-aws) by Amazon Web
 Services. Apache 2.0.
 
-The `aws-core` plugin, forked and trimmed from 21 skills to 9. The trim is the only
+The `aws-core` plugin, forked and trimmed from 21 skills to 8. The trim is the only
 change to the skills themselves, which are AWS's work unmodified. The plugin manifest's
 description was rewritten, because the upstream blurb advertises CDK, CloudFormation,
 Neptune, Keyspaces and the Swift SDK, none of which survive the trim.

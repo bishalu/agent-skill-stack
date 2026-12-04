@@ -32,7 +32,7 @@ Pick **exactly one** owner, or none. Never two.
 
 Compound Engineering owns every phase by default. A non-Compound workflow becomes
 the owner only when the request is a genuinely different operation — a dependency
-audit, a static-analysis scan, a deployment — not a differently worded version of
+audit, a deployment — not a differently worded version of
 the same phase.
 
 **Starting a whole new large endeavor** — more than one session can hold, with the
@@ -79,17 +79,12 @@ Escalate when the evidence is there, not because the topic sounds serious.
   upload, external calls, unsafe or native boundaries, dependency updates, or
   security configuration** → run `differential-review` alongside the review owner.
   A review request with no such surface gets the review owner alone.
-- **A vulnerability or bad pattern has just been found** → `variant-analysis` for
-  its siblings, `fp-check` before reporting a finding as real.
 - **Dependencies, lockfiles, or third-party package risk are the subject** →
   `supply-chain-risk-auditor`, directly. Do not wrap a dependency audit in the
   feature lifecycle.
-- **A CI workflow invokes an AI agent** → `agentic-actions-auditor`.
-- **An API or config surface is being judged for misuse-resistance** → `sharp-edges`.
 
-Expensive and side-effecting workflows are never auto-selected. `codeql`,
-`audit-context-building`, `vercel-optimize`, `code-review` (the two-axis second
-opinion), and `lfg` run only when the user names them.
+Expensive and side-effecting workflows are never auto-selected: `lfg` runs only when
+the user names it.
 
 ## Invariants
 
@@ -106,6 +101,6 @@ opinion), and `lfg` run only when the user names them.
 6. **A sandbox run is always CE.** A run dispatched by `dispatch-sandbox-agents`
    builds with `ce-work` and reviews with `ce-code-review`, including runs that work
    tickets from `/to-spec` and `/to-tickets`. `/implement` and `/implement-spec` are
-   at-the-keyboard skills the user types. Their closing call to `code-review` cannot
-   reach that skill, which is manual here, so their branch is reviewed with
+   at-the-keyboard skills the user types. Their closing call to `code-review` names a
+   skill this stack does not install, so their branch is reviewed with
    `ce-code-review`.
