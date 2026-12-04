@@ -155,10 +155,12 @@ print("   " + what + " " + str(target))
 PY
 
 echo "== managed settings"
-# Lists are unioned, the autoMode environment lines appended only when missing, and a
-# string value set only where the owner has none, so a
-# rerun changes nothing and the owner's other keys and rules are never dropped. The write
-# is a rename, because a running Claude Code session reads this file.
+# Lists are unioned and the autoMode environment lines appended only when missing, so a rerun
+# changes nothing and the owner's other keys and rules are never dropped. skillOverrides is
+# managed (the skill listing tiers): every value written is recorded in
+# $CLAUDE_HOME/.agent-skill-stack-managed.json, and a later run updates or removes a key only
+# while its live value still equals that record. A key the owner changed is left and named.
+# The write is a rename, because a running Claude Code session reads this file.
 python3 - "$G/settings.json" "$R/src/settings-snippet.json" "$G" <<'PY'
 import json, os, pathlib, sys, tempfile
 
@@ -179,17 +181,49 @@ def union(dst, key, items):
             have.append(item)
             added += 1
 
+state_path = pathlib.Path(home) / ".agent-skill-stack-managed.json"
+state = json.loads(state_path.read_text()) if state_path.exists() else {}
+managed = state.get("skillOverrides", {})
+# Values earlier releases of this stack set before the record existed. A live value still equal
+# to one of them was the stack's, not the owner's, so it is managed like a recorded one.
+for key, was in {"code-review": "user-invocable-only"}.items():
+    managed.setdefault(key, was)
+recorded, kept = {}, []
+
 for section, lists in snippet.items():
     dst = settings.setdefault(section, {})
     if not isinstance(dst, dict):
         sys.exit(f"   {target}: {section} is not an object; leaving the file untouched")
     for key, items in lists.items():
-        if isinstance(items, str):
+        if section == "skillOverrides":
+            live = dst.get(key)
+            if key not in dst or (key in managed and live == managed[key] and live != items):
+                dst[key] = items
+                added += 1
+            elif live != items:
+                kept.append(f"{key}: {live} (the stack sets {items})")
+                continue
+            recorded[key] = items
+        elif isinstance(items, str):
             if key not in dst:
                 dst[key] = items
                 added += 1
         else:
             union(dst, key, items)
+
+# A tier the snippet no longer carries is removed, but only where it is still the value
+# install.sh wrote.
+overrides = settings.get("skillOverrides", {})
+for key, was in managed.items():
+    if key in recorded:
+        continue
+    if overrides.get(key) == was:
+        del overrides[key]
+        added += 1
+    elif key in overrides:
+        kept.append(f"{key}: {overrides[key]} (no longer set by the stack)")
+for line in kept:
+    print(f"   kept your skillOverrides value {line}")
 
 target.parent.mkdir(parents=True, exist_ok=True)
 fd, tmp = tempfile.mkstemp(dir=target.parent, prefix=".settings.", suffix=".json")
@@ -204,6 +238,8 @@ finally:
     # After the rename tmp is gone; after a failed write it is removed here.
     if os.path.exists(tmp):
         os.unlink(tmp)
+state["skillOverrides"] = recorded
+state_path.write_text(json.dumps(state, indent=2, sort_keys=True) + "\n")
 print(f"   {added} entr{'y' if added == 1 else 'ies'} added to {target}")
 PY
 }

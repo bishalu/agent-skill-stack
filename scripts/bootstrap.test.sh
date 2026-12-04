@@ -27,7 +27,23 @@ get() { python3 -c 'import json,sys
 s=json.load(open(sys.argv[1]))
 for k in sys.argv[2].split("."): s=s[k]
 print(s)' "$1" "$2"; }
-merge() { CLAUDE_HOME="$1" "$R/scripts/install.sh" --config-only >"$T/merge.out" 2>&1; }
+# The merge tests must never start claude: install.sh --config-only ends with the listing probe.
+export LISTING_CHECK=skip
+merge() { CLAUDE_HOME="$1" "${2:-$R}/scripts/install.sh" --config-only >"$T/merge.out" 2>&1; }
+# A copy of just what --config-only reads, so a test can change the snippet without touching src/.
+repo_copy() { mkdir -p "$1/scripts" "$1/src"; cp "$R/scripts/install.sh" "$1/scripts/";
+  cp "$R/src/settings-snippet.json" "$R/src/claude-md-snippet.md" "$1/src/"; }
+snippet_set() { python3 - "$1/src/settings-snippet.json" "$2" "$3" <<'PY'
+import json, sys
+p, key, val = sys.argv[1:]
+s = json.load(open(p))
+if val == "-":
+    s["skillOverrides"].pop(key)
+else:
+    s["skillOverrides"][key] = val
+json.dump(s, open(p, "w"), indent=2)
+PY
+}
 
 MILESTONE_LINE="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["autoMode"]["environment"][0])' "$R/src/settings-snippet.json")"
 
@@ -71,14 +87,64 @@ HABS="$(cd "$H" && pwd)"
 ! grep -q '_comment' "$H/settings.json" || fail "the snippet's _comment leaked into settings.json"
 ok "placeholders expanded"
 
-[ "$(get "$H/settings.json" skillOverrides.code-review)" = user-invocable-only ] \
-  || fail "the bundled code-review is not hidden from the model"
+[ "$(get "$H/settings.json" skillOverrides.code-review)" = name-only ] \
+  || fail "the code-review stub is not name-only"
+python3 - "$H/settings.json" "$H/.agent-skill-stack-managed.json" "$R/src/settings-snippet.json" <<'PY' \
+  || fail "the first merge did not set and record every snippet override"
+import json, sys
+live = json.load(open(sys.argv[1]))["skillOverrides"]
+rec = json.load(open(sys.argv[2]))["skillOverrides"]
+want = json.load(open(sys.argv[3]))["skillOverrides"]
+assert all(live.get(k) == v for k, v in want.items()), "live"
+assert rec == want, "record"
+PY
+ok "first merge sets every snippet override and records it"
+
 H2="$T/home-override"; mkdir -p "$H2"
 printf '{"skillOverrides": {"code-review": "on", "doctor": "off"}}\n' > "$H2/settings.json"
 merge "$H2" || { cat "$T/merge.out"; fail "merge over an owner skillOverrides exited non-zero"; }
 [ "$(get "$H2/settings.json" skillOverrides.code-review)" = on ] || fail "the owner's own code-review override was replaced"
 [ "$(get "$H2/settings.json" skillOverrides.doctor)" = off ] || fail "an unrelated owner skillOverrides entry was dropped"
-ok "skillOverrides set once, owner values win"
+grep -q 'kept your skillOverrides value code-review: on' "$T/merge.out" || { cat "$T/merge.out"; fail "the kept owner value was not named"; }
+ok "skillOverrides set once, owner values win and are named"
+
+# An earlier release set code-review to user-invocable-only before any record existed. That
+# value was the stack's, so the merge moves it to the stub's name-only tier.
+H13="$T/home-legacy"; mkdir -p "$H13"
+printf '{"skillOverrides": {"code-review": "user-invocable-only"}}\n' > "$H13/settings.json"
+merge "$H13" || { cat "$T/merge.out"; fail "merge over the legacy code-review value exited non-zero"; }
+[ "$(get "$H13/settings.json" skillOverrides.code-review)" = name-only ] \
+  || fail "the previous stack default for code-review was kept instead of replaced"
+ok "the previous stack default for code-review is replaced"
+
+# Tier changes land on the next merge, unless the owner changed the key by hand.
+C="$T/repo-copy"; repo_copy "$C"
+H14="$T/home-tiers"; mkdir -p "$H14"
+merge "$H14" "$C" || { cat "$T/merge.out"; fail "merge from the repo copy exited non-zero"; }
+snippet_set "$C" dataviz off
+merge "$H14" "$C" || { cat "$T/merge.out"; fail "merge after a tier change exited non-zero"; }
+[ "$(get "$H14/settings.json" skillOverrides.dataviz)" = off ] || fail "a changed tier did not land on a key the stack wrote"
+python3 - "$H14/settings.json" <<'PY'
+import json, sys
+p = sys.argv[1]; s = json.load(open(p)); s["skillOverrides"]["dataviz"] = "on"; json.dump(s, open(p, "w"))
+PY
+snippet_set "$C" dataviz name-only
+merge "$H14" "$C" || { cat "$T/merge.out"; fail "merge over an owner-changed tier exited non-zero"; }
+[ "$(get "$H14/settings.json" skillOverrides.dataviz)" = on ] || fail "the owner's hand-set tier was replaced"
+grep -q 'kept your skillOverrides value dataviz: on' "$T/merge.out" || { cat "$T/merge.out"; fail "the kept tier was not named"; }
+ok "a tier change lands on a key the stack wrote, and an owner's hand-set tier is kept"
+
+snippet_set "$C" loop -
+python3 - "$H14/settings.json" <<'PY'
+import json, sys
+p = sys.argv[1]; s = json.load(open(p)); s["skillOverrides"]["schedule"] = "on"; json.dump(s, open(p, "w"))
+PY
+snippet_set "$C" schedule -
+merge "$H14" "$C" || { cat "$T/merge.out"; fail "merge after removing snippet keys exited non-zero"; }
+python3 -c 'import json,sys; o=json.load(open(sys.argv[1]))["skillOverrides"]; assert "loop" not in o, o' "$H14/settings.json" \
+  || fail "a key removed from the snippet stayed although its value was the stack's"
+[ "$(get "$H14/settings.json" skillOverrides.schedule)" = on ] || fail "a removed key the owner had changed was deleted"
+ok "a key removed from the snippet is deleted only while its value is the one the stack wrote"
 
 grep -q 'keep this paragraph' "$H/CLAUDE.md" || fail "CLAUDE.md owner content dropped"
 [ "$(grep -c 'agent-skill-stack:start' "$H/CLAUDE.md")" = 1 ] || fail "CLAUDE.md block not present once"
