@@ -26,10 +26,11 @@ for r in REP["inventory"]:
     source[r["name"]] = r["vendor"]
 # A skill tiered name-only in the settings snippet is listed as a bare name: the model can
 # still call it, but nothing in the listing tells it when to.
+NAME_ONLY = "NAME-ONLY"
 TIERS = json.load(open(os.path.join(ROOT, "src", "settings-snippet.json"))).get("skillOverrides", {})
 for name in cls:
     if TIERS.get(name) == "name-only" and cls[name] != "MANUAL":
-        cls[name] = "NAME-ONLY"
+        cls[name] = NAME_ONLY
 
 # coverage from the case files
 req = collections.Counter(); forb = collections.Counter(); allow = collections.Counter()
@@ -136,7 +137,7 @@ w("")
 for c, title, note in (
     ("PASSIVE", "Passive", "Wants a require, several forbids, and a neighbour case."),
     ("CONDITIONAL", "Conditional", "Wants a require on its precondition and a forbid on the near miss."),
-    ("NAME-ONLY", "Name-only", "Listed as a bare name (`skillOverrides` in `src/settings-snippet.json`): reached by delegation, a typed `/name`, or a request that names it."),
+    (NAME_ONLY, "Name-only", "Listed as a bare name (`skillOverrides` in `src/settings-snippet.json`): reached by delegation, a typed `/name`, or a request that names it."),
     ("MANUAL", "Manual", "Not model-selectable, so a zero fire count is the correct result."),
 ):
     w(f"### {title}")
@@ -161,7 +162,7 @@ for c, title, note in (
         w("")
 
 uncovered = [n for n in sorted(cls)
-             if cls[n] not in ("MANUAL", "NAME-ONLY") and req[n] == 0 and forb[n] == 0 and allow[n] == 0]
+             if cls[n] not in ("MANUAL", NAME_ONLY) and req[n] == 0 and forb[n] == 0 and allow[n] == 0]
 w("## Skills with no eval coverage")
 w("")
 if uncovered:

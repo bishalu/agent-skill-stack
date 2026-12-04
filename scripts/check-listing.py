@@ -192,7 +192,7 @@ def classify(name, home, cwd, plugins, cur, stack):
     return "unmanaged"
 
 
-def description(name, entry):
+def description(entry):
     """The description part of an entry: what follows `- name: ` or `- name (alias): `."""
     m = ENTRY.match(entry)
     return entry[m.end():] if m and entry[m.end() - 2:m.end()] == ": " else ""
@@ -202,9 +202,10 @@ def frontmatter_flag(path, key):
     if not os.path.isfile(path):
         return None
     text = open(path, encoding="utf-8").read()
-    if not text.startswith("---"):
+    end = text.find("\n---", 3)
+    if not text.startswith("---") or end < 0:
         return None
-    fm = text[3:text.find("\n---", 3)]
+    fm = text[3:end]
     m = re.search(r"^" + re.escape(key) + r":\s*(\S+)", fm, re.M)
     return m.group(1).strip("\"'").lower() if m else None
 
@@ -228,11 +229,11 @@ def main():
     try:
         cwd = os.path.abspath(os.path.expanduser(a.cwd)) if a.cwd else os.path.join(tmp, "cwd")
         os.makedirs(cwd, exist_ok=True)
-        run_claude(probe, cwd, os.path.join(tmp, "pass1.log"), ["--settings", '{"skillListingBudgetFraction":0.2}'])
+        pass1, dbg = os.path.join(tmp, "pass1.log"), os.path.join(tmp, "pass2.log")
+        run_claude(probe, cwd, pass1, ["--settings", '{"skillListingBudgetFraction":0.2}'])
         entries = parse_listing(probe.bodies, version)
-        del probe.bodies[:]
-        run_claude(probe, cwd, os.path.join(tmp, "pass2.log"), [])
-        dbg = os.path.join(tmp, "pass2.log")
+        probe.bodies.clear()
+        run_claude(probe, cwd, dbg, [])
         over = OVER.search(open(dbg, encoding="utf-8", errors="replace").read()) if os.path.exists(dbg) else None
     finally:
         probe.bodies.clear()
@@ -245,11 +246,12 @@ def main():
     ipath = os.path.join(home, "plugins", "installed_plugins.json")
     plugins = json.load(open(ipath)).get("plugins", {}) if os.path.exists(ipath) else {}
 
+    project_cwd = cwd if a.cwd else None
     rows = []
     for name, entry in entries:
-        src = classify(name, home, a.cwd and cwd, plugins, cur, stack)
+        src = classify(name, home, project_cwd, plugins, cur, stack)
         tier = tiers.get(name) or (tiers.get(name.split(":", 1)[1]) if name.startswith("anthropic-skills:") else None)
-        rows.append(dict(name=name, source=src, chars=len(entry), tier=tier, desc=description(name, entry)))
+        rows.append(dict(name=name, source=src, chars=len(entry), tier=tier, desc=description(entry)))
     total = sum(r["chars"] for r in rows) + max(0, len(rows) - 1)
 
     blocks, warns = [], []
@@ -297,7 +299,7 @@ def main():
     for src, s in sorted(by_source.items(), key=lambda kv: -kv[1]["chars"]):
         print(f"   {src:22} {s['entries']:3} entries {s['chars']:7,} chars")
     if blocks or warns:
-        movable = sorted((r for r in rows if r["source"] not in ("compound-engineering",)), key=lambda r: -r["chars"])
+        movable = sorted((r for r in rows if r["source"] != "compound-engineering"), key=lambda r: -r["chars"])
         unmanaged = [r for r in movable if r["source"] == "unmanaged"]
         named = [r for r in movable if r["source"] != "unmanaged"][:5]
         print("   largest entries you can move:")
