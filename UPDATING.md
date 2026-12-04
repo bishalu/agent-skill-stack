@@ -97,6 +97,7 @@ python3 eval/run-eval.py --case review                  # one case while iterati
 python3 eval/run-eval.py --tag collision                # only the deliberate fights
 python3 eval/run-eval.py --corpus eval/heldout.jsonl    # the held-out set
 python3 eval/rescore.py eval/results/x.json             # rescore stored runs, no new sessions
+python3 eval/rescore.py eval/results/x.json --out y.json  # also write it, never over x.json
 ```
 
 The runner exits non-zero if any session fired two lifecycle owners. That is the
@@ -110,7 +111,8 @@ which is how the last five coverage holes were found.
 `rescore.py` matters more than it looks. The stored `fired` list per run is the raw
 observation and scoring is derived, so when a scoring rule turns out to be wrong you fix
 the rule and rescore rather than paying for the sessions again. Two of my early failures
-were bad expectations, not bad routing.
+were bad expectations, not bad routing. The stored file stays as it was recorded: the
+rescore prints, and writes only to an `--out` path that is not the file it read.
 
 ## Writing a good eval case
 
