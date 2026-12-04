@@ -1,6 +1,6 @@
 ---
 name: engineering-router
-description: Decide which engineering skills should run before starting non-trivial engineering work — a feature, a new project, a refactor, a bug, a review, or an audit — when more than one installed skill could plausibly claim it. Picks at most one lifecycle owner, names the supporting skills that augment it, and says when to escalate to a security or diagnosis specialist. Skip for a one-line edit, a direct question, or work already inside a chosen skill.
+description: "Decide which engineering skills run before non-trivial engineering work (a feature, a new project, a refactor, a bug, a review or an audit) when more than one installed skill could claim it. Picks at most one lifecycle owner, its supporting skills, and any security or diagnosis escalation. Skip for a one-line edit, a direct question, or work already inside a chosen skill."
 ---
 
 # Engineering router

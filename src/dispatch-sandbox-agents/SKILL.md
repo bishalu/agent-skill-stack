@@ -1,6 +1,6 @@
 ---
 name: dispatch-sandbox-agents
-description: Dispatch unattended work to agent-sandbox runs. Turn a job or a ticket set into runs, write each run's prompt, choose its size, model and effort, launch under a quota cap, then recover, review and merge the branches that come back. Use when work is being handed to sandboxed agents, or tickets are being worked unattended. A spec's numbered milestones with exit criteria belong to milestone-supervisor, and authoring a skill or an agent-facing document belongs to writing-for-agents.
+description: "Dispatch unattended work to agent-sandbox runs: turn a job or ticket set into runs, write each prompt, pick size, model and effort under a quota cap, then recover, review and merge the branches. Use when work is handed to sandboxed agents or tickets are worked unattended. A spec's numbered milestones belong to milestone-supervisor."
 ---
 
 # Dispatch sandbox agents
