@@ -83,7 +83,8 @@ def test_out_equal_to_the_input_is_refused_and_nothing_is_written(tmp_path):
     stored, corpus = write_fixture(tmp_path)
     before = stored.read_bytes()
     os.symlink(stored, tmp_path / "alias.json")
-    for same in (stored, tmp_path / "." / "run.json", tmp_path / "alias.json"):
+    os.link(stored, tmp_path / "hard.json")
+    for same in (stored, tmp_path / "." / "run.json", tmp_path / "alias.json", tmp_path / "hard.json"):
         p = rescore(stored, corpus, "--out", same)
         assert p.returncode == 2, (same, p.stdout, p.stderr)
         assert "refusing" in p.stderr
