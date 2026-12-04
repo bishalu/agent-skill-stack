@@ -16,7 +16,7 @@
       ],
       "Resource": [
         "arn:aws:bedrock:*::foundation-model/*",
-        "arn:aws:bedrock:us-east-2:887324280633:inference-profile/us.*"
+        "arn:aws:bedrock:us-east-2:123456789012:inference-profile/us.*"
       ]
     },
     {
@@ -34,13 +34,13 @@
       "Sid": "ReadModelWeights",
       "Effect": "Allow",
       "Action": "s3:GetObject",
-      "Resource": "arn:aws:s3:::vibeset-dj-models/*"
+      "Resource": "arn:aws:s3:::example-project-models/*"
     },
     {
       "Sid": "ListModelWeights",
       "Effect": "Allow",
       "Action": "s3:ListBucket",
-      "Resource": "arn:aws:s3:::vibeset-dj-models"
+      "Resource": "arn:aws:s3:::example-project-models"
     },
     {
       "Sid": "ReadOwnLogs",
@@ -52,8 +52,8 @@
         "logs:StartQuery"
       ],
       "Resource": [
-        "arn:aws:logs:us-east-2:887324280633:log-group:/aws/lambda/vibeset-dj-*",
-        "arn:aws:logs:us-east-2:887324280633:log-group:vibeset-dj-*"
+        "arn:aws:logs:us-east-2:123456789012:log-group:/aws/lambda/example-project-*",
+        "arn:aws:logs:us-east-2:123456789012:log-group:example-project-*"
       ]
     },
     {
@@ -78,8 +78,8 @@
         "sqs:GetQueueUrl"
       ],
       "Resource": [
-        "arn:aws:lambda:us-east-2:887324280633:function:vibeset-dj-*",
-        "arn:aws:sqs:us-east-2:887324280633:vibeset-dj-*"
+        "arn:aws:lambda:us-east-2:123456789012:function:example-project-*",
+        "arn:aws:sqs:us-east-2:123456789012:example-project-*"
       ]
     },
     {

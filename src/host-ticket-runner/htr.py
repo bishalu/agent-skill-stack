@@ -19,12 +19,12 @@ Verbs:
 
 Examples:
   htr.py preflight
-  htr.py route --repo vibesetai/vibeset-dj --issue 21
-  htr.py launch --repo vibesetai/vibeset-dj --issue 21 --checkout ~/src/vibeset-dj
-  htr.py launch --repo vibesetai/vibeset-dj --issue 22 --tier heavy --effort xhigh
+  htr.py route --repo example-org/example-project --issue 21
+  htr.py launch --repo example-org/example-project --issue 21 --checkout ~/src/example-project
+  htr.py launch --repo example-org/example-project --issue 22 --tier heavy --effort xhigh
   htr.py status
-  htr.py resume --run vibesetai-vibeset-dj-21-20261024T101500 --send
-  aws iam create-access-key --user-name vibeset-dj-ticket-agent | htr.py aws-keys
+  htr.py resume --run example-org-example-project-21-20261024T101500 --send
+  aws iam create-access-key --user-name example-project-ticket-agent | htr.py aws-keys
 
 State lives under HTR_HOME (default ~/.local/state/host-ticket-runner, or
 %LOCALAPPDATA%\\host-ticket-runner on Windows): runs/<id>/ (run.json, ticket.md, prompt.md,
@@ -469,7 +469,7 @@ def do_aws_keys(args):
     """Reads `aws iam create-access-key` JSON, or two lines (key id, secret), from stdin."""
     if sys.stdin.isatty():
         die("aws-keys reads the key from stdin, never from arguments (they show in the process list)",
-            example="aws iam create-access-key --user-name vibeset-dj-ticket-agent | htr.py aws-keys")
+            example="aws iam create-access-key --user-name example-project-ticket-agent | htr.py aws-keys")
     raw = sys.stdin.read().strip()
     kid = sec = None
     try:
@@ -883,7 +883,7 @@ def spawn(info, extra):
     if mode == "launchd":
         if not IS_MAC:
             die("--detach launchd is macOS only")
-        label = "ai.vibeset.htr.%s" % re.sub(r"[^A-Za-z0-9.-]", "-", info["id"])
+        label = "local.htr.%s" % re.sub(r"[^A-Za-z0-9.-]", "-", info["id"])
         plist = os.path.join(d, "launchd.plist")
         import plistlib
         with open(plist, "wb") as f:
@@ -1126,17 +1126,17 @@ def main(argv=None):
     q.add_argument("--agent", action="store_true", help="also launch a short haiku agent with a run's env and hooks and show what AWS it sees")
 
     q = verb("route", "the tier, model, effort, route and criteria a ticket resolves to",
-             ["htr.py route --repo vibesetai/vibeset-dj --issue 21", "htr.py route --repo o/r --issue 3 --json"])
+             ["htr.py route --repo example-org/example-project --issue 21", "htr.py route --repo o/r --issue 3 --json"])
     common_args(q)
 
-    q = verb("prompt", "print a ticket's brief without launching", ["htr.py prompt --repo vibesetai/vibeset-dj --issue 21"])
+    q = verb("prompt", "print a ticket's brief without launching", ["htr.py prompt --repo example-org/example-project --issue 21"])
     common_args(q)
     q.add_argument("--base")
     q.add_argument("--skip-step", action="append", choices=["tests", "lint"])
 
     q = verb("launch", "launch one ticket's agent, detached", [
-        "htr.py launch --repo vibesetai/vibeset-dj --issue 21",
-        "htr.py launch --repo vibesetai/vibeset-dj --issue 21 --checkout ~/src/vibeset-dj --detach launchd",
+        "htr.py launch --repo example-org/example-project --issue 21",
+        "htr.py launch --repo example-org/example-project --issue 21 --checkout ~/src/example-project --detach launchd",
         "htr.py launch --repo o/r --issue 7 --tier heavy --effort xhigh",
         "htr.py launch --repo o/r --issue 8 --skip-step lint --dry-run"])
     common_args(q)
@@ -1173,7 +1173,7 @@ def main(argv=None):
     q.add_argument("--force", action="store_true")
 
     verb("aws-keys", "install the provisioned AWS key for launched agents (stdin)",
-         ["aws iam create-access-key --user-name vibeset-dj-ticket-agent | htr.py aws-keys"])
+         ["aws iam create-access-key --user-name example-project-ticket-agent | htr.py aws-keys"])
 
     q = sub.add_parser("_supervise")
     q.add_argument("--run", required=True)
