@@ -7,7 +7,7 @@ in the stream is a real routing decision. Mutating tools are disallowed and the 
 is cut short once routing has happened, so a case costs a routing decision, not a
 full workflow.
 """
-import argparse, json, os, subprocess, sys, concurrent.futures as cf, collections, datetime
+import argparse, json, os, subprocess, sys, tempfile, concurrent.futures as cf, collections, datetime
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 FIXTURE = os.path.join(ROOT, "fixture")
@@ -101,6 +101,18 @@ def score(case, fired):
     return res
 
 
+def measure_listing():
+    """Run scripts/check-listing.py from the fixture, as the sessions will run; exit on BLOCK."""
+    with tempfile.TemporaryDirectory() as d:
+        out = os.path.join(d, "listing.json")
+        p = subprocess.run([sys.executable, os.path.join(os.path.dirname(ROOT), "scripts", "check-listing.py"),
+                            "--cwd", FIXTURE, "--json", out])
+        if p.returncode != 0 or not os.path.exists(out):
+            sys.exit("refusing to run the eval: the skill listing check did not pass (see above). "
+                     "A sweep over budget measures usage ranking, not routing.")
+        return json.load(open(out))
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--corpus", default=os.path.join(ROOT, "corpus.jsonl"))
@@ -117,6 +129,11 @@ def main():
         cases = [c for c in cases if a.case in c["id"]]
     if a.tag:
         cases = [c for c in cases if a.tag in c.get("tags", [])]
+
+    # Every session bumps skillUsage in ~/.claude.json, which is the order Claude Code truncates
+    # an over-budget listing in, so a sweep over budget would change the ordering it measures.
+    # Measure the listing the sessions will see first, and refuse to run when it is blocked.
+    listing = measure_listing()
 
     jobs = [(c, i) for c in cases for i in range(a.runs)]
     print(f"{len(cases)} cases x {a.runs} runs = {len(jobs)} sessions\n", flush=True)
@@ -149,7 +166,9 @@ def main():
                model=a.model or "session default", runs=a.runs,
                cases=len(cases), sessions=len(jobs),
                passRate=round(sum(s["passed"] for s in summary) / max(1, len(jobs)), 3),
-               duplicateOwnerRuns=hard_fail, costUsd=round(total_cost, 2), results=summary)
+               duplicateOwnerRuns=hard_fail, costUsd=round(total_cost, 2),
+               listingChars=listing["listingChars"], listingVerdict=listing["verdict"],
+               claudeCodeVersion=listing["claudeCodeVersion"], results=summary)
     out = a.out or os.path.join(ROOT, "results", f"run-{datetime.date.today().isoformat()}.json")
     os.makedirs(os.path.dirname(out), exist_ok=True)
     json.dump(agg, open(out, "w"), indent=2)

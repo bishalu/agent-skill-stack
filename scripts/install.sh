@@ -244,9 +244,26 @@ print(f"   {added} entr{'y' if added == 1 else 'ies'} added to {target}")
 PY
 }
 
+# Last step of every install that changes what the model sees: measure the real listing
+# (scripts/check-listing.py). It runs after the plugins and the overrides, so it sees the
+# Compound Engineering release just installed. LISTING_CHECK=skip is for offline runs and the
+# merge tests, which must never start claude.
+check_listing() {
+  if [ "${LISTING_CHECK:-}" = skip ]; then
+    echo "== skill listing: not measured (LISTING_CHECK=skip)"
+    return 0
+  fi
+  echo "== skill listing"
+  if ! python3 "$R/scripts/check-listing.py"; then
+    echo "   The install itself finished. Fix what BLOCK names, then rerun install.sh --config-only."
+    return 1
+  fi
+}
+
 if [ "$CONFIG_ONLY" = 1 ] || [ "$HOOKS" = 1 ]; then
   if [ "$CONFIG_ONLY" = 1 ]; then merge_config; fi
   if [ "$HOOKS" = 1 ]; then register_gate || exit 1; fi
+  if [ "$CONFIG_ONLY" = 1 ]; then check_listing || exit 1; fi
   exit 0
 fi
 
@@ -334,5 +351,6 @@ a.update(json.load(open('$R/build/marketplace-aws/fingerprints.json')))
 json.dump(a, open('$STATE','w'), indent=2)"
 
 merge_config
+check_listing || exit 1
 echo
 echo "Done. Restart Claude Code to pick up the new plugins."
