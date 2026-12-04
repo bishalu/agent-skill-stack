@@ -342,7 +342,7 @@ def test_a_resumed_run_that_skipped_the_review_is_still_refused(home):
 
 
 def test_a_run_that_used_the_builtin_code_review_is_told_so(home):
-    """S1 of vibeset-audio-embed ran the built-in `code-review` twice and no CE review."""
+    """S1 of an earlier run ran the built-in `code-review` twice and no CE review."""
     write_session(run_dir(home), ["engineering-router", "compound-engineering:ce-work",
                                   "code-review"])
     decision, reason = verdict(hook(f"git merge --ff-only {BRANCH}", home=home))
@@ -836,7 +836,7 @@ def test_an_archived_runs_gzipped_session_record_is_read(home):
 # ---------------------------------------------------------------- runs seeded with the guard
 # A run seeded with ce_lifecycle_guard.py copies every completed ce-code-review record into
 # its agent home. For those runs, naming the review skill is not enough: S5 of
-# vibeset-audio-embed invoked it, ran the reviewers by hand, and left no record.
+# an earlier run invoked it, ran the reviewers by hand, and left no record.
 def guarded_run(home, skills=("compound-engineering:ce-work", "compound-engineering:ce-code-review")):
     d = run_dir(home)
     hooks = d / "agent-home" / "claude" / "hooks"

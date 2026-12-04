@@ -16,6 +16,8 @@ expectations rather than bad routing.
 | `final-corpus.json` | Latest full corpus sweep. 26 cases, 52 sessions, 100%, zero duplicate owners |
 | `final-heldout.json` | Latest held-out sweep. 22 cases, 44 sessions, 96%, zero duplicate owners |
 | `sweep-1.json` | The first sweep, before any description was tuned. Useful as a baseline |
+| `reconsolidation-corpus.json`, `reconsolidation-heldout.json` | One run per case after the 2026-12 listing work (21,569 listing chars). Corpus 39/41, held-out 31/32, zero duplicate owners |
+| `reconsolidation-retest-*.json` | Three targeted re-runs of each case that failed in those sweeps (ROUTING-EVAL.md) |
 
 ## The rest
 

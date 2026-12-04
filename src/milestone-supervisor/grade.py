@@ -4258,8 +4258,8 @@ def cmd_sanitise(args) -> int:
 
 SECRET_PARAMS = frozenset(("token", "secret", "key", "api_key", "apikey", "access_token", "oauth_token",
                            "sig", "signature", "password", "pwd"))
-# A bare "key" names a credential in a query string (?key=...) but not as a JSON field: vibeset's
-# fixtures carry a track's musical key ("Am", "8A") under it, 150 of them on 2026-09-18.
+# A bare "key" names a credential in a query string (?key=...) but not as a JSON field: a music
+# project's fixtures carry a track's musical key ("Am", "8A") under it, 150 of them on 2026-09-18.
 SECRET_KEYS = (SECRET_PARAMS - {"key"}) | {"authorization", "x_api_key"}
 RE_SCAN_URL = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://[^\s\"'<>`)\]]+")
 RE_SCAN_AUTH = re.compile(r"(?i)\bauthorization\s*:\s*(bearer|basic|token|digest|discogs|apikey|api-key)\s+([^\s\"',;]+)")

@@ -51,9 +51,22 @@ changed description next to the upstream text it replaced. If upstream has alrea
 narrowed a description this repo was narrowing, the diff is where you notice, and the
 right move is to delete the override from `curation.json` rather than keep carrying it.
 
-`install.sh` is idempotent. It relinks `~/.claude/skills`, updates all three
-marketplaces, reinstalls plugins whose fingerprint changed, and appends the routing
-block to `~/.claude/CLAUDE.md` only if it is not already there.
+`install.sh` is idempotent. It relinks `~/.claude/skills` (and removes the link of a
+skill curation dropped), updates the marketplaces, reinstalls plugins whose fingerprint
+changed and uninstalls curated plugins that were dropped, writes the routing block in
+`~/.claude/CLAUDE.md`, and merges the managed settings, including the listing tiers.
+A plugin that fails to install is named and skipped, and the rest of the run still
+happens. The run then exits non-zero with a list of the failed plugins, and rerunning
+`install.sh` retries each of them.
+
+Its last step is `scripts/check-listing.py`, which measures the skill listing the model
+will see. A sync can grow it: Compound Engineering adds a skill, an upstream lengthens a
+description, Claude Code ships a new bundled skill or claude.ai syncs a new one. A BLOCK
+names the entry and its lever: shorten a description in `curation.json`, tier a bundled
+or `anthropic-skills` entry in `src/settings-snippet.json` (a new one fails as untiered
+until it has a value), or drop a source. Fix it and rerun `install.sh --config-only`.
+A WARN between 24,000 and 30,000 characters is the signal to trim before the next sync
+crosses the budget.
 
 ## The stale-plugin trap
 
@@ -87,6 +100,7 @@ python3 eval/run-eval.py --case review                  # one case while iterati
 python3 eval/run-eval.py --tag collision                # only the deliberate fights
 python3 eval/run-eval.py --corpus eval/heldout.jsonl    # the held-out set
 python3 eval/rescore.py eval/results/x.json             # rescore stored runs, no new sessions
+python3 eval/rescore.py eval/results/x.json --out y.json  # also write it, never over x.json
 ```
 
 The runner exits non-zero if any session fired two lifecycle owners. That is the
@@ -100,7 +114,8 @@ which is how the last five coverage holes were found.
 `rescore.py` matters more than it looks. The stored `fired` list per run is the raw
 observation and scoring is derived, so when a scoring rule turns out to be wrong you fix
 the rule and rescore rather than paying for the sessions again. Two of my early failures
-were bad expectations, not bad routing.
+were bad expectations, not bad routing. The stored file stays as it was recorded: the
+rescore prints, and writes only to an `--out` path that is not the file it read.
 
 ## Writing a good eval case
 

@@ -31,7 +31,15 @@ invocation. It is never left to race.
 | **Owner** | Runs the phase. One at a time. | Broad trigger, Compound only |
 | **Passive** | Cheap knowledge that advises whoever is running. | Narrow trigger plus an explicit non-ownership clause |
 | **Conditional** | Fires on a narrow trigger, or when the owner hands off. | Trigger names the precondition, negative boundary names the neighbour |
+| **Name-only** | Reached by name: delegation from another skill, a typed `/name`, or a request whose own words are the name. | `skillOverrides: "name-only"` in `src/settings-snippet.json` |
 | **Manual** | Expensive, side-effecting, or deliberately user-controlled. | `disable-model-invocation: true` |
+
+Name-only sits between Conditional and Manual. The skill stays in the listing as a bare
+`- name`, so the model can still call it and a typed `/name` mid-sentence still loads it,
+but it costs a dozen characters instead of a description nobody should match. The
+wayfinder techniques `grilling` and `prototype`, `design-transfer`, `verify-site`, `mc`
+and the `code-review` stub are name-only, along with the bundled and `anthropic-skills`
+entries whose name says what they do (`dataviz`, `pdf`, `xlsx`, `loop` and the rest).
 
 Manual is not a soft preference. A manual skill never appears in the model's skill
 listing, so it cannot be selected at all. You type `/name`. That is what makes "do not
@@ -46,16 +54,81 @@ come with it: the entry points the user types (`wayfinder`, `grill-me`,
 `grill-with-docs`, `to-spec`, `to-tickets`, `implement`, `implement-spec`,
 `setup-matt-pocock-skills`, all manual-only upstream) and the techniques they call by
 name (`grilling`, `domain-modeling`, `prototype`, `research`). The techniques stay
-model-invocable because a manual skill cannot be called by another, so each carries a
-description narrowed to that delegation or an explicit request.
+model-invocable because a manual skill cannot be called by another. `grilling` and
+`prototype` are name-only, since only a delegation reaches them; `domain-modeling` and
+`research` keep a description narrowed to that delegation or an explicit request, because
+the user asks for them in plain words.
 
 The bundle is the entry for starting a whole new endeavor larger than one session, and
 nothing else. The router suggests `/wayfinder` there and lets the user choose it or
 `ce-brainstorm` before either runs; Compound owns everything else. Its spec and tickets
 may feed `dispatch-sandbox-agents`, and every sandbox run still builds with `ce-work` and
-reviews with `ce-code-review`. `/implement` and `/implement-spec` are for the keyboard,
-and their closing call to Pocock's `code-review` cannot reach it, because it is manual
-here, so their branch is reviewed with `ce-code-review`.
+reviews with `ce-code-review`. `/implement` and `/implement-spec` are for the keyboard.
+Each ends by calling the Skill tool with `code-review`, and this stack's `code-review` is a
+stub that forwards to `compound-engineering:ce-code-review`, so that closing review is
+Compound's.
+
+## Claude Code's bundled skills
+
+Claude Code ships skills of its own, and four sit on a Compound phase. A bundled skill
+stays visible to the model only while its lane is clear.
+
+- `code-review` would compete with `ce-code-review` for every review request. This stack
+  installs its own `code-review` skill in `~/.claude/skills`, which takes the name from the
+  bundled one: a stub with no review logic that forwards to
+  `compound-engineering:ce-code-review`, so `/implement`'s closing call reaches Compound's
+  reviewer. It is name-only, so a review request still picks `ce-code-review` directly, and
+  every eval case that forbade `code-review` still does. `scripts/check-listing.py` fails if
+  the stub is hidden from the model or stops forwarding. (Pocock's `code-review`, which held
+  the name before, was dropped in 2026-12.)
+- `simplify` is Claude Code's pass before a commit. It stays, because Compound's
+  simplify phase does not run on every change; `ce-simplify-code` still owns tightening
+  code before review.
+- `security-review` stays Listed (`skillOverrides` reaches it, measured on 2.1.336, and
+  the snippet sets it `"on"` explicitly); the router sends a security review of a change
+  to `ce-code-review` with `differential-review`, and eval cases forbid it there.
+- `init` is name-only. Listed, it took `agent-instructions-file` in 4 of 4 runs, because
+  its description ("a new CLAUDE.md with codebase documentation") matches any request for
+  agent instructions, and a whole new CLAUDE.md breaks repos whose CLAUDE.md only imports
+  AGENTS.md. Name-only enforces the lane the router used to only advise: agent
+  instructions are edited with `writing-for-agents`, and `/init` still works when typed.
+
+## The skill listing budget
+
+Claude Code shows the model one listing of every model-visible skill, and gives it a
+budget: 30,000 characters on this host (`floor(3,000,000 x skillListingBudgetFraction)`,
+measured the same for Opus, Sonnet and Haiku). Over budget it keeps bundled entries whole
+and fills the rest by recent use, with a 7-day half-life, and shows everything else as a
+bare name. A skill nobody used lately loses its trigger. Before this was measured the
+listing ran to 58,389 characters over 121 entries, and two eval-required skills with no
+recorded use went 0/3.
+
+Raising the budget was rejected: it buys routing fidelity with context on every prompt.
+Instead every entry has a tier, and each source has its lever:
+
+| Source | Lever |
+|---|---|
+| Vendored and first-party skills | the description in `curation.json` (or `src/`), at most 400 characters when Listed; `skillOverrides` for name-only |
+| Trail of Bits and AWS forks | the description or `disable-model-invocation` in `curation.json`; `skillOverrides` does not reach plugin skills |
+| Claude Code bundled and `anthropic-skills` | `skillOverrides` in `src/settings-snippet.json`: `"on"`, `"name-only"`, `"off"` |
+| Compound Engineering, `frontend-design` | none: native and unmodified, a fixed cost |
+| Personal and project skills | an opt-in bucket linked into the projects that use it, not installed globally |
+
+`install.sh` owns the `skillOverrides` keys it wrote: it records each value in
+`$CLAUDE_HOME/.agent-skill-stack-managed.json` and changes a key on a later run only while
+its live value still equals that record, so a tier change lands and a value the owner set
+by hand is kept and named.
+
+`scripts/check-listing.py` measures the real listing, not an estimate: it starts `claude -p`
+against a capture endpoint on 127.0.0.1 that answers HTTP 400, so nothing reaches the API,
+and reads the listing out of the request body. It blocks over 30,000 characters, on the
+CLI's own over-budget warning, on an untiered bundled or `anthropic-skills` entry, on a
+Listed description this repo controls over 400 characters, and when `mc` or the
+`code-review` stub is hidden from the model. Between 24,000 and 30,000 it warns and names
+the largest entries; the 6,000 below the budget is headroom for a monorepo's own project
+skills and for Compound Engineering growing between syncs. `install.sh` runs it last, and
+`eval/run-eval.py` runs it before any case, because every eval session bumps the usage
+counts truncation ranks by, so a sweep over budget would change what it measures.
 
 ## Conflict matrix
 
@@ -70,22 +143,22 @@ Who owns each domain, who was competing for it as shipped, and what was done.
 | Architecture | `ce-plan` plus `codebase-design` | Pocock `codebase-design`, `improve-codebase-architecture`; Cursor `how` | `codebase-design` narrowed to boundary questions and delegation. The rest excluded |
 | Domain modeling | the running CE owner | Pocock `domain-modeling` against `ce-plan` and `ce-brainstorm` | Narrowed to wayfinder and `grill-with-docs` delegation and an explicit request to settle terms. A term or ADR met in ordinary work stays with the CE owner; the router no longer attaches `domain-modeling` as a supporting skill |
 | Debugging | `ce-debug` | Pocock `diagnosing-bugs`, a direct collision, both triggered on "debug this" | Rewritten as an escalation trigger: failed prior attempts, or delegation from `ce-debug` |
-| Code review | `ce-code-review` | Pocock `code-review`; ToB `differential-review`, `semgrep`, `second-opinion`; Vercel `react-best-practices` and `web-design-guidelines`; Cursor `review-and-ship`, `thermo-nuclear-review`, `interrogate`. A nine-way collision | Pocock `code-review` demoted to manual. `differential-review` gated on security surfaces. `semgrep` lost "find bugs" and "security audit". The Vercel pair lost their review verbs. Everything else excluded |
+| Code review | `ce-code-review` | Pocock `code-review`; ToB `differential-review`, `semgrep`, `second-opinion`; Vercel `react-best-practices` and `web-design-guidelines`; Cursor `review-and-ship`, `thermo-nuclear-review`, `interrogate`. A nine-way collision | Pocock `code-review` and ToB `semgrep` installed narrowed, then dropped in 2026-12. `differential-review` gated on security surfaces. The Vercel pair lost their review verbs. Everything else excluded |
 | Frontend implementation | `ce-work` plus `react-best-practices` | Vercel `react-best-practices` | Kept as a passive overlay, non-ownership stated, trigger widened after it missed unnamed-framework work |
 | Component API design | `composition-patterns` | Vercel `composition-patterns` against `codebase-design` | Narrowed to the public prop shape of a reusable component |
 | UI and UX review | `web-design-guidelines` | Vercel `web-design-guidelines` against `ce-code-review` and `ce-polish` | Narrowed to explicit request or delegation |
-| Security review | `differential-review` | ToB `differential-review`, `audit-context-building`, `sharp-edges` | Gated on named surfaces. `audit-context-building` demoted to manual. `sharp-edges` reframed as a misuse-resistance question |
-| Static analysis | `semgrep` | ToB `semgrep`, `codeql` | `semgrep` narrowed. `codeql` demoted to manual because it builds databases |
+| Security review | `differential-review` | ToB `differential-review`, `audit-context-building`, `sharp-edges` | Gated on named surfaces. `audit-context-building` (manual) and `sharp-edges` (reframed as a misuse-resistance question) were dropped in 2026-12, with the rest of the research-grade ToB plugins |
+| Static analysis | none installed | ToB `semgrep`, `codeql` | Installed narrowed, `codeql` manual, then the plugin was dropped in 2026-12: about one use each. One `/plugin install` away |
 | Dependency and supply chain | `supply-chain-risk-auditor` | none | Unmodified. The router keeps it out of the feature lifecycle |
 | Git, PR, CI | `ce-commit*`, `ce-babysit-pr`, `ce-resolve-pr-feedback` | ToB `gh-cli`, `git-cleanup`, `github-triage`; Cursor `fix-ci`, `loop-on-ci`, `new-branch-and-pr` | Excluded |
-| Deployment | Vercel MCP server | Vercel `deploy-to-vercel`, `vercel-cli-with-tokens`, `vercel-optimize`; AWS `launch-with-aws` | Deploy skills excluded, the MCP already owns it. `vercel-optimize` demoted to manual. `launch-with-aws` removed in the AWS trim |
+| Deployment | Vercel MCP server | Vercel `deploy-to-vercel`, `vercel-cli-with-tokens`, `vercel-optimize`; AWS `launch-with-aws` | Deploy skills excluded, the MCP already owns it. `vercel-optimize` demoted to manual, then dropped in 2026-12. `launch-with-aws` removed in the AWS trim |
 | Infrastructure as code | `ce-work` plus `terraform-style-guide` | HashiCorp `terraform-style-guide`; AWS `aws-cdk`, `aws-cloudformation` | The style guide lost its review verb. The AWS IaC skills were dropped, this environment uses Terraform |
-| Python tooling | `modern-python` | ToB `modern-python` | Trigger widened to name the moments Python tooling is chosen |
-| Learning and documentation | `ce-compound`, `ce-explain` | Pocock `retro`, `teach`, `handoff`, `writing-*`; Cursor `teach`, `continual-learning`, `recall`, `reflect` | Excluded, all duplicates of a Compound skill |
-| Design rationale | `why` | nothing | New domain. `ce-explain` teaches how something works, `why` reconstructs why it was decided |
+| Python tooling | `ce-work` | ToB `modern-python` | Installed as a passive overlay, then dropped in 2026-12: it overlapped the owner's own Python lint and repo-template rules |
+| Learning and documentation | `ce-compound`, `ce-retro`, `ce-explain` | Pocock `retro`, `teach`, `handoff`, `writing-*`; Cursor `teach`, `continual-learning`, `recall`, `reflect` | Excluded, all duplicates of a Compound skill |
+| Design rationale | `ce-explain` | Cursor `why` | `why` went manual-only upstream and is installed that way, for `/why`. `ce-explain` explains how and why something has its current shape from evidence, so it owns the question when nobody types `/why` |
 | CLI design | `cli-for-agents` | nothing | New domain |
-| Prose editing | `unslop` | nothing | Trigger narrowed from "must always apply" to human-facing prose |
-| Documentation style | `technical-writing` | nothing | Manual by design. Decides the document mode and how its sentences address the reader, where `unslop` removes the tells. This README was written against both |
+| Prose editing | `ce-noslop` | Cursor `unslop` | `unslop` went manual-only upstream and is installed that way, for `/unslop`. `ce-noslop` owns rewriting prose free of AI tells |
+| Documentation style | `technical-writing` | nothing | Manual by design. Decides the document mode and how its sentences address the reader, where `ce-noslop` removes the tells. This README was written against both |
 
 ## Installation strategy
 
@@ -93,7 +166,8 @@ Three mechanisms for skills, chosen per source by what the source needs, and one
 the single hook this repo ships.
 
 **Compound Engineering installs natively, unmodified.** Its skills lean on plugin assets
-under `src/`, and as the default owner its broad triggers are the intended ones.
+under `src/`, and as the default owner its broad triggers are the intended ones. Anthropic's
+`frontend-design` plugin installs the same way, from the official marketplace.
 
 **Pocock, Vercel, Cursor and HashiCorp are vendored.** All four ship self-contained skill
 directories with no plugin-level dependencies, so each selected skill is copied to

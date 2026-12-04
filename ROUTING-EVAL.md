@@ -23,8 +23,8 @@ The runner exits non-zero the moment two lifecycle owners fire in one session.
 
 ## Corpus
 
-39 cases in `eval/corpus.jsonl`, covering clear positives, clear negatives, ambiguous
-prompts, cross-domain prompts, and cases built to force a collision. 29 more in
+41 cases in `eval/corpus.jsonl`, covering clear positives, clear negatives, ambiguous
+prompts, cross-domain prompts, and cases built to force a collision. 32 more in
 `eval/heldout.jsonl` use deliberately different wording for the same routing intents, to
 catch descriptions tuned to the corpus.
 
@@ -37,6 +37,8 @@ skills it forbids, and whether an owner is needed at all.
 |---|---|---|---|
 | Corpus, 2 runs per case | 52 | 52 (100%) | **0** |
 | Held-out, 2 runs per case | 44 | 44 (100%) | **0** |
+| Corpus, 1 run per case, after the 2026-12 listing work | 41 | 39 (95%) | **0** |
+| Held-out, 1 run per case, after the 2026-12 listing work | 32 | 31 (97%) | **0** |
 
 Across every run in this repo, roughly 300 sessions, **no session ever fired two lifecycle
 owners**. That was the hard acceptance criterion, and it is the only number here that was
@@ -123,6 +125,39 @@ runs, and it was right: the prompt never says Python and the fixture holds both 
 naming Python replaced it, which passes 2/2. The other treated `diagnosing-bugs` as a
 lifecycle owner, so the intended escalation scored as a duplicate.
 
+**A listing over budget, which no description fix could reach.** By 2026-12 the installed
+skills, Claude Code's own and the claude.ai-synced set together ran to 58,389 listing
+characters against a 30,000 budget. Over budget, Claude Code keeps descriptions in order
+of recent use, so two eval-required skills with no recorded use, `aws-sdk-python-usage`
+and `refactor-module`, lost their triggers and went 0/3 on `ho-boto3-presign` and
+`ho-tf-modularise`. With the budget raised for one session both fired. The fix was a
+smaller listing, not a bigger budget (ARCHITECTURE.md, "The skill listing budget"), and
+`run-eval.py` now runs `scripts/check-listing.py` before any case and refuses to sweep a
+blocked listing: each session raises the usage counts truncation ranks by, so a sweep over
+budget measures usage history rather than routing. Each results file records the listing
+size and Claude Code version it ran against.
+
+**The sweep after the listing work (2026-12-03).** With the listing at 21,569 characters,
+one run per case on Claude Code 2.1.336: corpus 39/41, held-out 31/32, no duplicate owners.
+The six name-only cases each loaded their skill from a plain request (`dataviz`, `pdf`,
+`xlsx`, `docx`, `pptx`, `loop`), so none goes back to Listed. The three failures:
+
+- `agent-instructions-file` fired Claude Code's bundled `init` beside `writing-for-agents`,
+  and did so again on three targeted re-runs (4/4). The case forbids `init` because the
+  router gives it a lane only when typed, but `init` is Listed, and its description ("a
+  new CLAUDE.md with codebase documentation") matches the prompt. The owner made `init`
+  name-only; the case is unchanged, and three re-runs after that change passed 3/3, each firing
+  `writing-for-agents` alone.
+- `mc-typed-midsentence` loaded `mc` but also `ce-pov`, which the case did not list as an
+  owner. The prompt is a choice between two supplied approaches, which is what `ce-pov`
+  judges, so `ce-pov` joined `owner_any`; three re-runs then passed 3/3. Under the old
+  over-budget listing `ce-pov` had lost its description to truncation; with it restored it
+  claims "should X or Y" questions.
+- `ho-tf-modularise` took `ce-pov` as its owner once. Three targeted re-runs passed 3/3 with
+  `ce-brainstorm`, so it stands as 3/4 and the case is unchanged.
+
+Raw results: `eval/results/reconsolidation-*.json`.
+
 ## Known limitations
 
 **`claude-api` still wins sometimes.** On LLM-related work Claude Code's own reference
@@ -135,9 +170,31 @@ new large endeavor the router suggests it in the reply rather than firing it, an
 harness records only `Skill` calls. The four `wayfinder`-tagged cases score what is
 observable: on a new endeavor no bundle technique and no lifecycle owner fires before
 the user chooses, and a term or ADR in ordinary feature work leaves `domain-modeling`
-out. They were added on 2026-12-03
-and have not been run yet, because a run needs the branch installed into
-`~/.claude`.
+out. They were added on 2026-12-03 and
+first ran in the one-run sweep after the listing work, where all four passed.
+
+**`why` and `unslop` are manual now, and the sweeps are older.** Upstream pstack made
+both manual-only on 2026-09-01, and the build has passed that flag through since the
+2026-09-12 sync. The sweeps that show them firing ran in August, so the `why` row in the
+table above records the stack as it was then. `ho-why-hashed` no longer requires `why`
+and accepts `ce-explain`, and `ho-unslop-draft` now requires `ce-noslop`. Both changed on
+2026-12-03 and passed in the one-run sweep after the listing work.
+
+**Cases changed by the 2026-12 drops.** Eight Trail of Bits plugins and four other skills
+left the stack (MANIFEST.md, "Deliberately excluded"). Four cases existed only to prove a
+dropped skill fired, so they were removed rather than bent to pass: `ai-github-action`
+(`agentic-actions-auditor`; this environment runs no hosted CI), `ho-python-uv-script`
+(`modern-python`), `ho-misuse-api` (`sharp-edges`) and `ho-is-it-exploitable`
+(`fp-check`). Two still test routing without the dropped skill and were retargeted:
+`found-authz-bug-variants` no longer requires `variant-analysis` and now guards that a
+found bug does not start a planning or implementation owner, and `run-semgrep` no longer
+requires `semgrep` and now guards that the review owner does not claim a request to run a
+named tool. Every dropped name was also taken out of the other cases' `allow` and `forbid`
+lists, since a skill that is not installed cannot fire. `code-review` stays forbidden
+where it was: with Pocock's copy dropped, the name now means this repo's stub, which
+forwards to `ce-code-review` and is name-only, so firing it on its own is still a second
+route into review. It fired in none of the 73 sessions of the sweep below. `rescore.py` skips a retired case in an older
+results file instead of failing on it.
 
 **Every case is scored on skill selection, not on outcome.** The harness proves the right
 skills were chosen. Whether the work that follows is any good is a different question and

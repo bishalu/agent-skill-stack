@@ -8,7 +8,7 @@
       "authors": "Kieran Klaassen and Trevin Chow (Every Inc.)",
       "install": "native-plugin",
       "marketplace": "EveryInc/compound-engineering-plugin",
-      "pinnedSha": "73df4650533105760af4d36568a7c2b2f425bd4a",
+      "pinnedSha": "2346bcd68bb2958fc6404e894ecf1f98ceb44e45",
       "pinnedVersion": ""
     },
     "mattpocock": {
@@ -26,7 +26,7 @@
       "license": "MIT",
       "authors": "Vercel Labs",
       "install": "vendored-skill",
-      "pinnedSha": "063bee94c3f4df8453406c830b0a7df0f2860278",
+      "pinnedSha": "5a37a6329fbad3666c3207392a6a7c0110e92efb",
       "pinnedVersion": ""
     },
     "trailofbits": {
@@ -35,7 +35,7 @@
       "license": "CC BY-SA 4.0",
       "authors": "Trail of Bits",
       "install": "forked-local-marketplace",
-      "pinnedSha": "321ccfe628eca0d314b0ee4eaffcdd8a05639aaf",
+      "pinnedSha": "149d7b21f4067765b82e67029730b42d228ef4b4",
       "pinnedVersion": ""
     },
     "cursor": {
@@ -45,7 +45,7 @@
       "authors": "Cursor, and per-plugin authors (pstack: Lauren Tan)",
       "install": "vendored-skill",
       "role": "documentation tooling \u2014 not part of the engineering routing stack",
-      "pinnedSha": "889ec4b68fa5aab0e867dad71ec3fdf386ae48f3",
+      "pinnedSha": "4d765844c6c93c170ea776e338068c78f9d56030",
       "pinnedVersion": ""
     },
     "hashicorp": {
@@ -55,7 +55,7 @@
       "authors": "HashiCorp",
       "install": "vendored-skill",
       "role": "Terraform authoring \u2014 three skills of sixteen; the rest is provider development",
-      "pinnedSha": "c2d65dfe492f74d360d35b859b88932222470bd8",
+      "pinnedSha": "5e30fa5c867ba6777c37e4206babfd08049c396f",
       "pinnedVersion": ""
     },
     "aws": {
@@ -65,7 +65,7 @@
       "authors": "Amazon Web Services",
       "install": "forked-local-marketplace",
       "role": "AWS SDK, Bedrock, IAM, secrets, storage, messaging, observability and cost",
-      "pinnedSha": "68d9e8541c45afd2510662bcea69fe1e433ea9db",
+      "pinnedSha": "bf408b22e31b39c1a293d766d394d545b6976747",
       "pinnedVersion": ""
     },
     "jakubkrehel": {
@@ -74,18 +74,8 @@
       "license": "MIT",
       "authors": "Jakub Krehel",
       "install": "vendored-skill",
-      "role": "design craft \u2014 two skills of eleven; the rest is a review suite this stack already owns",
-      "pinnedSha": "267330e1adfc66a718fb65fa6918c1f06d0a689e",
-      "pinnedVersion": ""
-    },
-    "emilkowalski": {
-      "repo": "emilkowalski/skills",
-      "url": "https://github.com/emilkowalski/skills",
-      "license": "MIT",
-      "authors": "Emil Kowalski",
-      "install": "vendored-skill",
-      "role": "motion audit \u2014 one skill of twelve; the construction-side siblings collide with ce-work",
-      "pinnedSha": "d23d7f88a2e21c9e4b1418c7abe420f5c1052ba7",
+      "role": "design craft \u2014 two skills of sixteen; the rest is a review suite this stack already owns",
+      "pinnedSha": "672ae44ace6aaed65b86cbb1e2fd6fbea0e79578",
       "pinnedVersion": ""
     }
   }

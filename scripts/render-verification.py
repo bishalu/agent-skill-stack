@@ -24,6 +24,13 @@ cls, source = {}, {}
 for r in REP["inventory"]:
     cls[r["name"]] = r["cls"]
     source[r["name"]] = r["vendor"]
+# A skill tiered name-only in the settings snippet is listed as a bare name: the model can
+# still call it, but nothing in the listing tells it when to.
+NAME_ONLY = "NAME-ONLY"
+TIERS = json.load(open(os.path.join(ROOT, "src", "settings-snippet.json"))).get("skillOverrides", {})
+for name in cls:
+    if TIERS.get(name) == "name-only" and cls[name] != "MANUAL":
+        cls[name] = NAME_ONLY
 
 # coverage from the case files
 req = collections.Counter(); forb = collections.Counter(); allow = collections.Counter()
@@ -33,7 +40,7 @@ for c in ALL:
     for s in c.get("allow", []): allow[s] += 1
 
 # observed behaviour from the two latest full sweeps
-fired = collections.Counter(); sessions = 0
+fired = collections.Counter(); sessions = 0; last_fired = {}
 for f in ("final-corpus.json", "final-heldout.json", "coverage-gaps.json"):
     p = os.path.join(ROOT, "eval", "results", f)
     if not os.path.exists(p):
@@ -44,6 +51,7 @@ for f in ("final-corpus.json", "final-heldout.json", "coverage-gaps.json"):
             sessions += 1
             for s in run["fired"]:
                 fired[s] += 1
+                last_fired[s] = max(last_fired.get(s, ""), d.get("ranAt", "")[:10])
 
 def rows(want):
     out = []
@@ -65,7 +73,7 @@ w("This records how the consolidation was checked, not what it concluded. For th
 w("")
 w("## What each invocation class can get wrong")
 w("")
-w("The four classes fail in different directions, so they are tested differently. A "
+w("The five classes fail in different directions, so they are tested differently. A "
   "single pass rate hides all of this, which is why coverage is counted per skill below.")
 w("")
 w("| Class | The failure it is prone to | What a passing test looks like |")
@@ -73,6 +81,7 @@ w("| --- | --- | --- |")
 w("| **Owner** | Two owners run the same phase | Exactly one owner in the fired set, every run |")
 w("| **Passive** | Fires instead of the owner, or not at all, or crowds a neighbour | Fires *alongside* an owner on its domain, silent on trivial work, and does not displace the specialist next to it |")
 w("| **Conditional** | Fires on the neighbour's trigger, or misses its own | Fires on the precondition, silent on the near-miss phrasing |")
+w("| **Name-only** | Picked without being named, or never reached by name | Listed as a bare name; a plain request or a typed `/name` loads it, and nothing else does |")
 w("| **Manual** | Selectable at all | Absent from the model's skill listing |")
 w("")
 w("## How consolidation was verified")
@@ -128,6 +137,7 @@ w("")
 for c, title, note in (
     ("PASSIVE", "Passive", "Wants a require, several forbids, and a neighbour case."),
     ("CONDITIONAL", "Conditional", "Wants a require on its precondition and a forbid on the near miss."),
+    (NAME_ONLY, "Name-only", "Listed as a bare name (`skillOverrides` in `src/settings-snippet.json`): reached by delegation, a typed `/name`, or a request that names it."),
     ("MANUAL", "Manual", "Not model-selectable, so a zero fire count is the correct result."),
 ):
     w(f"### {title}")
@@ -139,9 +149,20 @@ for c, title, note in (
     for name, src, r, f_, a, fi in rows(c):
         w(f"| `{name}` | {src} | {r} | {f_} | {a} | {fi} |")
     w("")
+    # The fire counts come from stored sweeps, which can predate a skill turning manual.
+    # Give the date of the latest sweep that saw each fire, and leave the verdict to the
+    # reader: a fire recorded after the skill went manual means it became selectable.
+    fired_manual = [name for name, *_, fi in rows(c) if c == "MANUAL" and fi]
+    if fired_manual:
+        w("The latest sweep that recorded each nonzero count ran on: "
+          + ", ".join(f"`{n}` {last_fired.get(n) or 'an undated sweep'}" for n in fired_manual)
+          + ". A fire from a sweep run before the skill went manual shows the sweep is older "
+          "than the classification. A fire from a later sweep means the skill became "
+          "model-selectable, which is a failure.")
+        w("")
 
 uncovered = [n for n in sorted(cls)
-             if cls[n] != "MANUAL" and req[n] == 0 and forb[n] == 0 and allow[n] == 0]
+             if cls[n] not in ("MANUAL", NAME_ONLY) and req[n] == 0 and forb[n] == 0 and allow[n] == 0]
 w("## Skills with no eval coverage")
 w("")
 if uncovered:

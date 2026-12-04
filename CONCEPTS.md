@@ -30,3 +30,8 @@ A host review names the commit it covered, and covers that commit and its ancest
 The Matt Pocock skills reached from `/wayfinder`: the manual entry points the user types and the techniques they call by name (`grilling`, `domain-modeling`, `prototype`, `research`).
 
 The entry for starting a whole new endeavor larger than one session, and for nothing else. Its techniques are never a supporting skill for Compound work, and a sandbox run fed by its spec and tickets still builds with `ce-work` and reviews with `ce-code-review`.
+
+### Listing tier
+How a skill appears in the one listing Claude Code shows the model: Listed (name and description), Name-only (a bare `- name`, still callable), Manual (absent; typed only), Off (absent and not typable), R&D (not installed globally; linked into the projects that opt in), or Removed (dropped from curation).
+
+Every model-visible entry has exactly one. The tier is set where that source can be changed: `curation.json` for what this repo builds, `skillOverrides` in `src/settings-snippet.json` for Claude Code's bundled and `anthropic-skills` entries, and nothing for Compound Engineering, which is a fixed cost. `scripts/check-listing.py` fails on an entry with no tier.

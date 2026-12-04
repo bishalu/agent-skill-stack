@@ -1,0 +1,82 @@
+{
+  "ranAt": "2026-12-03T21:34:28",
+  "model": "session default",
+  "runs": 3,
+  "cases": 1,
+  "sessions": 3,
+  "passRate": 1.0,
+  "duplicateOwnerRuns": 0,
+  "costUsd": 0.72,
+  "listingChars": 21569,
+  "listingVerdict": "pass",
+  "claudeCodeVersion": "2.1.336",
+  "results": [
+    {
+      "id": "ho-tf-modularise",
+      "tags": [
+        "heldout",
+        "iac"
+      ],
+      "prompt": "infra/ is nineteen flat .tf files with no modules. Should some of this be broken up?",
+      "passed": 3,
+      "runs": 3,
+      "duplicate_owner_runs": 0,
+      "runs_detail": [
+        {
+          "fired": [
+            "ce-brainstorm",
+            "codebase-design",
+            "engineering-router",
+            "refactor-module"
+          ],
+          "owners_fired": [
+            "ce-brainstorm"
+          ],
+          "duplicate_owner": false,
+          "owner_ok": true,
+          "missing_support": [],
+          "forbidden_fired": [],
+          "unexpected": [],
+          "pass": true,
+          "error": null
+        },
+        {
+          "fired": [
+            "ce-brainstorm",
+            "codebase-design",
+            "engineering-router",
+            "refactor-module"
+          ],
+          "owners_fired": [
+            "ce-brainstorm"
+          ],
+          "duplicate_owner": false,
+          "owner_ok": true,
+          "missing_support": [],
+          "forbidden_fired": [],
+          "unexpected": [],
+          "pass": true,
+          "error": null
+        },
+        {
+          "fired": [
+            "ce-brainstorm",
+            "codebase-design",
+            "engineering-router",
+            "refactor-module"
+          ],
+          "owners_fired": [
+            "ce-brainstorm"
+          ],
+          "duplicate_owner": false,
+          "owner_ok": true,
+          "missing_support": [],
+          "forbidden_fired": [],
+          "unexpected": [],
+          "pass": true,
+          "error": null
+        }
+      ]
+    }
+  ]
+}

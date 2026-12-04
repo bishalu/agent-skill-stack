@@ -1,6 +1,6 @@
 ---
 name: milestone-supervisor
-description: Supervise a spec's numbered milestones being built unattended by sandboxed agents running the Compound Engineering loop. Set a project up for it, launch and watch a milestone, review its report and learnings, do or escalate owner actions, carry corrections backward and forward, merge and ship. Use when a spec has milestones with exit criteria and the owner is away from the keyboard.
+description: "Supervise a spec's numbered milestones built unattended by sandboxed agents running the Compound Engineering loop: set a project up, launch and watch a milestone, review its report, handle owner actions, carry corrections forward, merge and ship. Use when a spec has milestones with exit criteria and the owner is away."
 ---
 
 # Milestone supervisor

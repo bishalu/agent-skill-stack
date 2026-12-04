@@ -1,6 +1,6 @@
 ---
 name: engineering-router
-description: Decide which engineering skills should run before starting non-trivial engineering work — a feature, a new project, a refactor, a bug, a review, or an audit — when more than one installed skill could plausibly claim it. Picks at most one lifecycle owner, names the supporting skills that augment it, and says when to escalate to a security or diagnosis specialist. Skip for a one-line edit, a direct question, or work already inside a chosen skill.
+description: "Decide which engineering skills run before non-trivial engineering work (a feature, a new project, a refactor, a bug, a review or an audit) when more than one installed skill could claim it. Picks at most one lifecycle owner, its supporting skills, and any security or diagnosis escalation. Skip for a one-line edit, a direct question, or work already inside a chosen skill."
 ---
 
 # Engineering router
@@ -28,10 +28,11 @@ Pick **exactly one** owner, or none. Never two.
 | feedback already on a PR resolved | `ce-resolve-pr-feedback` |
 | the change committed, pushed, shipped | `ce-commit` / `ce-commit-push-pr` |
 | the lesson from this work kept | `ce-compound` |
+| a retro on how agents worked in this repo, and its environment fixes | `ce-retro` |
 
 Compound Engineering owns every phase by default. A non-Compound workflow becomes
 the owner only when the request is a genuinely different operation — a dependency
-audit, a static-analysis scan, a deployment — not a differently worded version of
+audit, a deployment — not a differently worded version of
 the same phase.
 
 **Starting a whole new large endeavor** — more than one session can hold, with the
@@ -46,6 +47,13 @@ The bundle is `wayfinder`, `grill-me`, `grill-with-docs`, `to-spec`, `to-tickets
 plus `grilling`, `domain-modeling`, `prototype` and `research`, which those skills
 call by name. Its members run on that delegation or on the user's explicit request,
 never as an owner or supporting skill for other work.
+
+**Claude Code's bundled skills keep their own lanes.** `simplify` is its pass before a
+commit and does not stand in for `ce-simplify-code`. A security review of a change goes to
+`ce-code-review` with `differential-review`, and agent instructions are edited with
+`writing-for-agents`: `security-review` and `init` run only when the user types them.
+`code-review` is this stack's stub that forwards to `ce-code-review` for skills that call
+it by name; a review request goes to `ce-code-review` directly.
 
 **A single request that spans phases still gets one owner at a time.** Finish the
 phase, then re-enter here for the next one.
@@ -72,17 +80,12 @@ Escalate when the evidence is there, not because the topic sounds serious.
   upload, external calls, unsafe or native boundaries, dependency updates, or
   security configuration** → run `differential-review` alongside the review owner.
   A review request with no such surface gets the review owner alone.
-- **A vulnerability or bad pattern has just been found** → `variant-analysis` for
-  its siblings, `fp-check` before reporting a finding as real.
 - **Dependencies, lockfiles, or third-party package risk are the subject** →
   `supply-chain-risk-auditor`, directly. Do not wrap a dependency audit in the
   feature lifecycle.
-- **A CI workflow invokes an AI agent** → `agentic-actions-auditor`.
-- **An API or config surface is being judged for misuse-resistance** → `sharp-edges`.
 
-Expensive and side-effecting workflows are never auto-selected. `codeql`,
-`audit-context-building`, `vercel-optimize`, `code-review` (the two-axis second
-opinion), and `lfg` run only when the user names them.
+Expensive and side-effecting workflows are never auto-selected: `lfg` runs only when
+the user names it.
 
 ## Invariants
 
@@ -99,6 +102,5 @@ opinion), and `lfg` run only when the user names them.
 6. **A sandbox run is always CE.** A run dispatched by `dispatch-sandbox-agents`
    builds with `ce-work` and reviews with `ce-code-review`, including runs that work
    tickets from `/to-spec` and `/to-tickets`. `/implement` and `/implement-spec` are
-   at-the-keyboard skills the user types. Their closing call to `code-review` cannot
-   reach that skill, which is manual here, so their branch is reviewed with
-   `ce-code-review`.
+   at-the-keyboard skills the user types. Their closing call to `code-review` reaches
+   `ce-code-review` through this stack's forwarding stub.

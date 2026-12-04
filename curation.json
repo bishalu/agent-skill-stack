@@ -5,6 +5,12 @@
     "note": "Installed unmodified from the upstream marketplace at user scope. CE is the default lifecycle owner; its own descriptions are already mutually disambiguated, and its skills depend on plugin-level assets under src/. No deviations.",
     "deviations": []
   },
+  "frontend-design": {
+    "install": "native-plugin",
+    "marketplace": "claude-plugins-official",
+    "note": "Anthropic's frontend-design plugin, installed by install.sh from the official marketplace, unmodified. One Listed skill (239 chars) for visual design direction on new or reshaped UI; the most-used skill outside Compound Engineering in the owner's sessions. Not vendored or forked: nothing about its routing needed changing.",
+    "deviations": []
+  },
   "mattpocock": {
     "install": "vendored-skill",
     "cloneDir": "mattpocock_skills",
@@ -14,19 +20,9 @@
         "class": "CONDITIONAL",
         "domain": "debugging (escalation)",
         "frontmatter": {
-          "description": "Deep root-cause diagnosis for a bug that ordinary debugging has already failed to explain. Use when the user asks for the root cause of a hard or recurring bug, says earlier fixes or hypotheses did not hold, or reports an unexplained race, flake, or performance regression that needs a measured bisect. Also use when the active debugging workflow escalates an inconclusive hypothesis loop. Not the first responder for an ordinary failing test, stack trace, or broken behaviour."
+          "description": "Deep root-cause diagnosis for a bug ordinary debugging has failed to explain. Use when the user asks for the root cause of a hard or recurring bug, says earlier fixes did not hold, or reports an unexplained race, flake or performance regression; or when the debugging workflow escalates. Not the first responder for an ordinary failing test."
         },
-        "reason": "Upstream trigger ('Use when the user says \"diagnose\"/\"debug this\", or reports something broken/throwing/failing/slow') is a direct owner-level collision with ce-debug. Rewritten as an escalation trigger: prior-attempt evidence or explicit root-cause request, plus delegation from the active debugger."
-      },
-      "code-review": {
-        "path": "skills/engineering/code-review",
-        "class": "MANUAL",
-        "domain": "code review (second opinion)",
-        "frontmatter": {
-          "description": "Second-opinion review of changes since a fixed point, split across a Standards axis and a Spec axis run as parallel sub-agents. Manual invocation only.",
-          "disable-model-invocation": true
-        },
-        "reason": "Upstream trigger ('when the user wants to review a branch, a PR, work-in-progress changes') is an owner-level collision with ce-code-review. Demoted to MANUAL so a generic review request can never reach two reviewers; still available as /code-review for an explicit second opinion."
+        "reason": "Upstream trigger ('Use when the user says \"diagnose\"/\"debug this\", or reports something broken/throwing/failing/slow') is a direct owner-level collision with ce-debug. Rewritten as an escalation trigger: prior-attempt evidence or explicit root-cause request, plus delegation from the active debugger. Trimmed to at most 400 characters in 2026-12 to fit Claude Code's skill-listing budget: kept the opening clause and trigger verbs, cut example lists and boundary prose."
       },
       "grilling": {
         "path": "skills/productivity/grilling",
@@ -48,27 +44,27 @@
         "class": "CONDITIONAL",
         "domain": "TDD/testing methodology",
         "frontmatter": {
-          "description": "Test-first methodology: drive a change through red-green-refactor, one failing test at a time. Use when the user asks to work test-first, says TDD or red-green-refactor, or wants the change proven by integration tests before the code lands. Also use when the active implementation workflow is told to build the change from tests. A methodology applied inside implementation; it does not own the implementation workflow."
+          "description": "Test-first methodology: red-green-refactor, one failing test at a time. Use when the user asks for test-first or TDD, wants the change proven by integration tests before it lands, or the implementation workflow is told to build from tests. A methodology inside implementation; it does not own it."
         },
-        "reason": "Added the delegation trigger and an explicit non-ownership boundary so tdd augments ce-work rather than competing with it for the implementation phase."
+        "reason": "Added the delegation trigger and an explicit non-ownership boundary so tdd augments ce-work rather than competing with it for the implementation phase. Trimmed to at most 400 characters in 2026-12 to fit Claude Code's skill-listing budget: kept the opening clause and trigger verbs, cut example lists and boundary prose."
       },
       "domain-modeling": {
         "path": "skills/engineering/domain-modeling",
         "class": "CONDITIONAL",
         "domain": "domain modeling (wayfinder bundle technique)",
         "frontmatter": {
-          "description": "Settle what the project's nouns mean and record the decision in GLOSSARY.md or an ADR. Use when wayfinder or grill-with-docs delegates here, or when the user explicitly asks whether two or more terms name the same concept, wants the project's glossary sharpened, or asks for an ADR. A technique for the wayfinder bundle: a term or ADR met while planning, building, debugging or reviewing stays with the running ce-* owner, and module boundaries belong to codebase-design."
+          "description": "Settle what the project's nouns mean and record it in GLOSSARY.md or an ADR. Use when wayfinder or grill-with-docs delegates here, or when the user explicitly asks whether terms name the same concept, wants the glossary sharpened, or asks for an ADR. A term met in ordinary work stays with the running ce-* owner."
         },
-        "reason": "Upstream description is short and its 'discussing codebase terminology' clause is vague enough to catch general planning. Sharpened to the concrete trigger (are these the same concept? / GLOSSARY.md / ADR) and given a negative boundary against codebase-design. Upstream renamed the glossary from CONTEXT.md to GLOSSARY.md (mattpocock/skills d80fa0f), and the override follows it. Second pass (owner decision, 2026-12-03): domain-modeling is a wayfinder bundle technique, no longer a supporting skill the router attaches to CE work. Narrowed to delegation from wayfinder or grill-with-docs plus an explicit request to settle terms or sharpen the glossary; the 'writing or editing a GLOSSARY.md or an ADR' trigger is gone, because it pulled the skill into ordinary work that merely touched a term or an ADR. Left model-invocable on purpose: wayfinder and grill-with-docs call it by name, and disable-model-invocation would withhold it from the listing and break that delegation."
+        "reason": "Upstream description is short and its 'discussing codebase terminology' clause is vague enough to catch general planning. Sharpened to the concrete trigger (are these the same concept? / GLOSSARY.md / ADR) and given a negative boundary against codebase-design. Upstream renamed the glossary from CONTEXT.md to GLOSSARY.md (mattpocock/skills d80fa0f), and the override follows it. Second pass (owner decision, 2026-12-03): domain-modeling is a wayfinder bundle technique, no longer a supporting skill the router attaches to CE work. Narrowed to delegation from wayfinder or grill-with-docs plus an explicit request to settle terms or sharpen the glossary; the 'writing or editing a GLOSSARY.md or an ADR' trigger is gone, because it pulled the skill into ordinary work that merely touched a term or an ADR. Left model-invocable on purpose: wayfinder and grill-with-docs call it by name, and disable-model-invocation would withhold it from the listing and break that delegation. Trimmed to at most 400 characters in 2026-12 to fit Claude Code's skill-listing budget: kept the opening clause and trigger verbs, cut example lists and boundary prose."
       },
       "codebase-design": {
         "path": "skills/engineering/codebase-design",
         "class": "CONDITIONAL",
         "domain": "architecture / module boundaries",
         "frontmatter": {
-          "description": "Deep-module vocabulary for interface design: module depth, seams, information hiding, and where a boundary belongs. Use when the user asks where to split a module, how deep an interface should be, how to make code more testable or navigable, or when the active planning or implementation workflow needs that vocabulary to justify a boundary. Not for naming or domain concepts, and not a substitute for the plan itself."
+          "description": "Deep-module vocabulary for interface design: module depth, seams, information hiding, where a boundary belongs. Use when the user asks where to split a module, how deep an interface should be, or how to make code more testable, or when planning or implementation must justify a boundary. Not for naming or domain terms."
         },
-        "reason": "Added the delegation trigger and negative boundaries against domain-modeling and ce-plan so it augments rather than owns the planning phase."
+        "reason": "Added the delegation trigger and negative boundaries against domain-modeling and ce-plan so it augments rather than owns the planning phase. Trimmed to at most 400 characters in 2026-12 to fit Claude Code's skill-listing budget: kept the opening clause and trigger verbs, cut example lists and boundary prose."
       },
       "setup-matt-pocock-skills": {
         "path": "skills/engineering/setup-matt-pocock-skills",
@@ -82,9 +78,9 @@
         "class": "CONDITIONAL",
         "domain": "agent-facing documentation",
         "frontmatter": {
-          "description": "Write documents an agent consumes: a SKILL.md, an AGENTS.md or CLAUDE.md, a doc reached by a pointer. Covers context pointers and how their wording decides what fires, the split between context load and cognitive load, progressive disclosure, and completion criteria that stop a step ending early. Use when creating or editing a skill, when editing AGENTS.md or CLAUDE.md, or when an agent-facing doc has sprawled. Not for prose written for people."
+          "description": "Write documents an agent consumes: a SKILL.md, AGENTS.md, CLAUDE.md, or a doc reached by a pointer. Covers context pointers, context versus cognitive load, progressive disclosure and completion criteria. Use when creating or editing a skill, AGENTS.md or CLAUDE.md, or when an agent-facing doc has sprawled. Not for prose written for people."
         },
-        "reason": "Upstream description is one line, 'Writing documents for agents. Use when creating or editing skills, or modifying AGENTS.md or CLAUDE.md.' Accurate but thin, and it names no branch beyond the file types, so it competes weakly against unslop and technical-writing on any doc task. Expanded to name what the skill actually decides, and given a negative boundary against human-facing prose. Added after the coverage matrix showed no installed skill owned agent-facing documents, which is most of the work in the four-repo documentation pass."
+        "reason": "Upstream description is one line, 'Writing documents for agents. Use when creating or editing skills, or modifying AGENTS.md or CLAUDE.md.' Accurate but thin, and it names no branch beyond the file types, so it competes weakly against unslop and technical-writing on any doc task. Expanded to name what the skill actually decides, and given a negative boundary against human-facing prose. Added after the coverage matrix showed no installed skill owned agent-facing documents, which is most of the work in the four-repo documentation pass. Trimmed to at most 400 characters in 2026-12 to fit Claude Code's skill-listing budget: kept the opening clause and trigger verbs, cut example lists and boundary prose."
       },
       "wayfinder": {
         "path": "skills/engineering/wayfinder",
@@ -97,9 +93,9 @@
         "class": "CONDITIONAL",
         "domain": "primary-source research (delegated)",
         "frontmatter": {
-          "description": "Investigate one question against primary sources (official docs, source code, specs, first-party APIs) in a background agent, and write the cited findings to a Markdown file in the repo. Use when a wayfinder research ticket delegates here, or when the user explicitly asks for a question researched and the findings written into the repo. Not a planning, debugging, or review workflow, and not for a fact you can look up in one search."
+          "description": "Investigate one question against primary sources in a background agent and write the cited findings to a Markdown file in the repo. Use when a wayfinder research ticket delegates here, or when the user explicitly asks for a question researched and written up. Not for a fact one search answers."
         },
-        "reason": "Upstream trigger ('Use when the user wants a topic researched, docs or API facts gathered, or reading legwork delegated') fires on almost any lookup and would wrap ordinary planning research in a second loop. Narrowed to wayfinder delegation plus an explicit research-into-the-repo request, with non-ownership boundaries. Left model-invocable on purpose: wayfinder resolves research tickets by calling this skill by name, and disable-model-invocation would withhold it from the listing and break that delegation."
+        "reason": "Upstream trigger ('Use when the user wants a topic researched, docs or API facts gathered, or reading legwork delegated') fires on almost any lookup and would wrap ordinary planning research in a second loop. Narrowed to wayfinder delegation plus an explicit research-into-the-repo request, with non-ownership boundaries. Left model-invocable on purpose: wayfinder resolves research tickets by calling this skill by name, and disable-model-invocation would withhold it from the listing and break that delegation. Trimmed to at most 400 characters in 2026-12 to fit Claude Code's skill-listing budget: kept the opening clause and trigger verbs, cut example lists and boundary prose."
       },
       "prototype": {
         "path": "skills/engineering/prototype",
@@ -144,7 +140,8 @@
     "excluded": {
       "resolving-merge-conflicts, wizard, git-guardrails-claude-code, setup-pre-commit, migrate-to-shoehorn, scaffold-exercises, setup-ts-deep-modules": "Useful but outside the four lifecycle domains this stack curates; omitted to protect the context budget. Add with scripts/build.sh if wanted.",
       "triage, improve-codebase-architecture, ask-matt, handoff, teach, retro, writing-*": "Owner-level or near-owner-level competitors to the Compound lifecycle (planning, requirements, implementation, handoff, learning), or duplicates of a Compound skill (ce-prototype, ce-handoff, ce-explain, ce-pov). Excluded rather than demoted, to keep the skill listing small. (writing-for-agents has since been installed: it owns agent-facing documents, a domain nothing else covered. grilling and grill-me have since been installed: grilling narrowed to an explicit grill request with a non-ownership clause, grill-me unmodified because it is already manual-only. ce-brainstorm keeps sole ownership of requirements.) (wayfinder has since been installed at the owner's request, with prototype and research narrowed to wayfinder delegation so they cannot compete with ce-prototype or the planning owner; wayfinder itself is manual-only upstream.) (to-spec, to-tickets and implement have since been installed at the owner's request as wayfinder's handoff chain; all three are manual-only upstream.) (grill-with-docs has since been installed as a manual entry point of the wayfinder bundle, unmodified.)",
-      "pr, chief-of-staff, perfect-docs, software-factory, loop-me, to-questionnaire, wait-what": "New or not yet considered upstream as of 58af1d7. pr is model-invoked and shapes pull request bodies, which ce-commit-push-pr owns; the rest are in-progress or productivity skills outside the domains this stack curates."
+      "pr, chief-of-staff, perfect-docs, software-factory, loop-me, to-questionnaire, wait-what": "New or not yet considered upstream as of 58af1d7. pr is model-invoked and shapes pull request bodies, which ce-commit-push-pr owns; the rest are in-progress or productivity skills outside the domains this stack curates.",
+      "code-review": "Installed manual-only until 2026-12, then dropped. Its two-axis review is a second owner on ce-code-review's phase, it was never typed in the eval or the owner's transcripts, and Claude Code's own bundled `code-review` now holds the name (hidden from the model by this stack's skillOverrides). /implement and /implement-spec end by calling it; their branch is reviewed with ce-code-review instead."
     }
   },
   "vercel": {
@@ -156,52 +153,43 @@
         "class": "PASSIVE",
         "domain": "frontend implementation",
         "frontmatter": {
-          "description": "Vercel Engineering's rules for writing React and Next.js: request waterfalls, bundle size, server rendering, data fetching, and re-render cost. Consult when writing or changing a React component, hook, form, or data fetch, including feature requests that describe the interface without naming the framework. Also use when explaining why React code is slow. Its Next.js App Router, RSC, server-action and next/dynamic rules apply only inside a Next.js project and are skipped elsewhere. An advisory overlay for the workflow already running; it does not own implementation and is not a code-review or PR-review workflow."
+          "description": "Vercel Engineering's rules for writing React and Next.js: request waterfalls, bundle size, server rendering, data fetching, re-render cost. Consult when writing or changing a React component, hook, form or data fetch, including features that describe the interface without naming the framework, and when explaining why React code is slow. Advises the running workflow; not a review."
         },
-        "reason": "Upstream said 'used when writing, reviewing, or refactoring React/Next.js code'. The 'reviewing' verb made it a candidate owner for code review, so it was removed. Two eval rounds then chased a reliability problem. The first narrowing only fired when a prompt named React or Next: 'add a settings page to this Next.js application' fired 3/3, 'build me an export-to-CSV button on the settings page' 0/2. Widening to cover unnamed-framework UI work lifted that to 1/2, still unreliable. The fix was the opening clause: leading with 'performance rules' let the model judge the skill irrelevant to a plain feature build, so it now leads with 'rules for writing React and Next.js' and says consult by default. Third pass, 2026-08-24: 'Consult by default on any React or Next.js work' was demoted to 'Consult when'. No repo in this environment uses Next.js, so the default-consult claim pulled roughly 3,800 lines of App Router, RSC and server-action guidance into context on work where none of its ten CRITICAL rules apply. The Next-only material is now explicitly fenced rather than presented as the priority. React itself is still in use, so the skill stays PASSIVE."
+        "reason": "Upstream said 'used when writing, reviewing, or refactoring React/Next.js code'. The 'reviewing' verb made it a candidate owner for code review, so it was removed. Two eval rounds then chased a reliability problem. The first narrowing only fired when a prompt named React or Next: 'add a settings page to this Next.js application' fired 3/3, 'build me an export-to-CSV button on the settings page' 0/2. Widening to cover unnamed-framework UI work lifted that to 1/2, still unreliable. The fix was the opening clause: leading with 'performance rules' let the model judge the skill irrelevant to a plain feature build, so it now leads with 'rules for writing React and Next.js' and says consult by default. Third pass, 2026-08-24: 'Consult by default on any React or Next.js work' was demoted to 'Consult when'. No repo in this environment uses Next.js, so the default-consult claim pulled roughly 3,800 lines of App Router, RSC and server-action guidance into context on work where none of its ten CRITICAL rules apply. The Next-only material is now explicitly fenced rather than presented as the priority. React itself is still in use, so the skill stays PASSIVE. Trimmed to at most 400 characters in 2026-12 to fit Claude Code's skill-listing budget: kept the opening clause and trigger verbs, cut example lists and boundary prose."
       },
       "composition-patterns": {
         "path": "skills/composition-patterns",
         "class": "CONDITIONAL",
         "domain": "frontend component API design",
         "frontmatter": {
-          "description": "React component API design: compound components, children over render props, explicit variants instead of boolean prop proliferation, context boundaries, and the React 19 ref change. Use when designing or refactoring the public shape of a reusable component — too many boolean props, a component library API, or a prop interface that has stopped scaling. A design overlay for component interfaces, not a general React performance or implementation workflow."
+          "description": "React component API design: compound components, children over render props, explicit variants over boolean props, context boundaries. Use when designing or refactoring the public shape of a reusable component, or a prop interface that has stopped scaling. Not a general React performance or implementation workflow."
         },
-        "reason": "Upstream 'component architecture' clause overlapped both react-best-practices and codebase-design. Narrowed to the public shape of a component's props, with a negative boundary against the performance overlay."
+        "reason": "Upstream 'component architecture' clause overlapped both react-best-practices and codebase-design. Narrowed to the public shape of a component's props, with a negative boundary against the performance overlay. Trimmed to at most 400 characters in 2026-12 to fit Claude Code's skill-listing budget: kept the opening clause and trigger verbs, cut example lists and boundary prose."
       },
       "web-design-guidelines": {
         "path": "skills/web-design-guidelines",
         "class": "CONDITIONAL",
         "domain": "UI/UX & accessibility review",
         "frontmatter": {
-          "description": "Audit UI code against the Web Interface Guidelines — accessibility, focus states, forms, motion, typography, images, touch targets, theming, and i18n. Use when the user explicitly asks for a UI, UX, design, or accessibility review, or when the active review workflow flags an interface surface that needs one. Not the default reviewer for a general code or PR review, and not a React performance pass."
+          "description": "Audit UI code against the Web Interface Guidelines: accessibility, focus, forms, motion, typography, touch targets, theming, i18n. Use when the user explicitly asks for a UI, UX, design or accessibility review, or the review workflow flags an interface surface. Not the default reviewer for a general code or PR review."
         },
-        "reason": "Upstream 'check my site against best practices' is broad enough to catch a generic review request. Replaced with an explicit-request-or-delegation trigger and a negative boundary against general review."
+        "reason": "Upstream 'check my site against best practices' is broad enough to catch a generic review request. Replaced with an explicit-request-or-delegation trigger and a negative boundary against general review. Trimmed to at most 400 characters in 2026-12 to fit Claude Code's skill-listing budget: kept the opening clause and trigger verbs, cut example lists and boundary prose."
       },
       "react-view-transitions": {
         "path": "skills/react-view-transitions",
         "class": "CONDITIONAL",
         "domain": "frontend implementation (narrow)",
         "frontmatter": {
-          "description": "Implement animations with React's View Transition API — <ViewTransition>, addTransitionType, and CSS view-transition pseudo-elements. Use for page or route transition animations, shared-element transitions, enter/exit or list-reorder animation, or directional back/forward navigation animation in React and Next.js, and whenever startViewTransition or ViewTransition is mentioned. React only — it does not apply to Astro's native ClientRouter, transition:name or transition:persist, which are a different API that this skill's class-keyed ::view-transition-old(.class) selectors never match."
+          "description": "Animate with React's View Transition API: the ViewTransition component, addTransitionType, view-transition pseudo-elements. Use for route transitions, shared-element, enter/exit or list-reorder animation in React and Next.js, or when startViewTransition is mentioned. React only: not Astro's ClientRouter or transition:name."
         },
-        "reason": "Trigger unchanged in substance; compressed from 92 to 58 words for the context budget. Second pass, 2026-08-24: kept rather than dropped, but fenced. The stack now serves an Astro repo that ships native view transitions, and there the skill is actively misleading — it proposes <ViewTransition> wrappers and a react@canary install for a feature already working, and its class-keyed pseudo-element recipes silently never match Astro's name-based groups. Removing it outright would have cost the one React repo in this environment a valid skill, so the trigger carries an explicit Astro exclusion instead."
-      },
-      "vercel-optimize": {
-        "path": "skills/vercel-optimize",
-        "class": "MANUAL",
-        "domain": "deployment / cost & performance",
-        "frontmatter": {
-          "description": "Audit a deployed Vercel project for cost and performance: collect account metrics first, investigate only metric-backed candidates, produce ranked recommendations. Manual invocation only.",
-          "disable-model-invocation": true
-        },
-        "reason": "Expensive and side-reaching — it pulls billing and analytics data from the connected Vercel account. Phase 3 puts that in MANUAL. Description trimmed accordingly since it is now slash-only."
+        "reason": "Trigger unchanged in substance; compressed from 92 to 58 words for the context budget. Second pass, 2026-08-24: kept rather than dropped, but fenced. The stack now serves an Astro repo that ships native view transitions, and there the skill is actively misleading — it proposes <ViewTransition> wrappers and a react@canary install for a feature already working, and its class-keyed pseudo-element recipes silently never match Astro's name-based groups. Removing it outright would have cost the one React repo in this environment a valid skill, so the trigger carries an explicit Astro exclusion instead. Trimmed to at most 400 characters in 2026-12 to fit Claude Code's skill-listing budget: kept the opening clause and trigger verbs, cut example lists and boundary prose."
       }
     },
     "excluded": {
       "deploy-to-vercel, vercel-cli-with-tokens": "Deployment is already owned in this environment by the Vercel MCP server (mcp__vercel__deploy_to_vercel and friends), which is authenticated and account-aware. Installing these skills would put two owners on the deployment phase.",
       "react-native-skills": "No React Native or Expo work in this environment.",
-      "writing-guidelines": "Vercel-house-voice prose review; no owner conflict, but nothing in this stack routes to it."
+      "writing-guidelines": "Vercel-house-voice prose review; no owner conflict, but nothing in this stack routes to it.",
+      "vercel-optimize": "Installed manual-only until 2026-12, then dropped: one fire in 221 scored sessions and none typed. A Vercel performance investigation is ce-debug's phase with react-best-practices advising, and the Vercel MCP server already owns the deployment surface."
     }
   },
   "trailofbits": {
@@ -216,35 +204,9 @@
         "skills": {
           "differential-review": {
             "frontmatter": {
-              "description": "Security-focused differential review of a diff, commit range, or pull request: threat-model the change, compute blast radius, and hunt for security regressions the change introduces. Use when the user explicitly asks for a security review of changes, or when the active review workflow finds the diff touches a security-sensitive surface — authentication, authorization, permissions, secrets, cryptography, payments or value transfer, untrusted input, deserialization, file upload, external calls, unsafe or native boundaries, dependency changes, or security configuration. Not for a general request to review a PR with no security signal."
+              "description": "Security review of a diff, commit range or PR: threat-model the change, compute blast radius, hunt for security regressions. Use when the user asks for a security review of changes, or the diff touches authentication, authorization, secrets, crypto, payments, untrusted input, deserialization, uploads, external calls, native code, dependencies or security config."
             },
-            "reason": "Upstream ('Performs security-focused differential review of code changes (PRs, commits, diffs)') had no activation condition and no negative boundary, so a bare 'review this PR' could pull it in alongside ce-code-review. Rewritten with an explicit-request-or-delegation trigger, the enumerated security surfaces, and a negative boundary."
-          }
-        }
-      },
-      "static-analysis": {
-        "class": "CONDITIONAL",
-        "domain": "static analysis",
-        "skills": {
-          "semgrep": {
-            "frontmatter": {
-              "description": "Run a Semgrep static-analysis scan over a codebase and merge the results to SARIF, with an explicit approval gate on the ruleset plan. Use when the user asks to run Semgrep, run a SAST or static-analysis scan, or scan the codebase for known vulnerability patterns. Not a general code review, not a debugging step, and not for reading a scan that already exists."
-            },
-            "reason": "Upstream trigger included 'find bugs' and 'run a security audit', which collide with ce-debug and ce-code-review. Removed both phrases and added negative boundaries.",
-            "class": "CONDITIONAL"
-          },
-          "codeql": {
-            "frontmatter": {
-              "description": "Scan a codebase with CodeQL interprocedural data-flow and taint tracking, building the database first. Manual invocation only.",
-              "disable-model-invocation": true
-            },
-            "reason": "Expensive (builds a CodeQL database, minutes to hours) and its upstream trigger 'find vulnerabilities in this repo' is broad. Phase 3 puts expensive workflows in MANUAL. Semgrep remains the model-invocable static-analysis path.",
-            "class": "MANUAL"
-          },
-          "sarif-parsing": {
-            "frontmatter": {},
-            "reason": "Unmodified — already narrow, with a negative boundary against the scanners.",
-            "class": "CONDITIONAL"
+            "reason": "Upstream ('Performs security-focused differential review of code changes (PRs, commits, diffs)') had no activation condition and no negative boundary, so a bare 'review this PR' could pull it in alongside ce-code-review. Rewritten with an explicit-request-or-delegation trigger, the enumerated security surfaces, and a negative boundary. Trimmed to at most 400 characters in 2026-12 to fit Claude Code's skill-listing budget."
           }
         }
       },
@@ -253,87 +215,12 @@
         "domain": "dependency / supply-chain analysis",
         "skills": {
           "supply-chain-risk-auditor": {
-            "frontmatter": {},
-            "reason": "Unmodified — sole owner of the supply-chain domain, trigger already specific. The router carries the rule that it runs directly rather than wrapped in the Compound feature lifecycle."
-          }
-        }
-      },
-      "variant-analysis": {
-        "class": "CONDITIONAL",
-        "domain": "security review (spread of a known bug)",
-        "skills": {
-          "variant-analysis": {
-            "frontmatter": {},
-            "reason": "Unmodified — upstream already states the precondition (a bug in hand) and the negative boundary (not initial discovery)."
-          }
-        }
-      },
-      "fp-check": {
-        "class": "CONDITIONAL",
-        "domain": "security finding triage",
-        "skills": {
-          "fp-check": {
-            "frontmatter": {},
-            "reason": "Unmodified — upstream already bounds it to verifying a specific suspected finding, explicitly not hunting."
-          }
-        }
-      },
-      "sharp-edges": {
-        "class": "CONDITIONAL",
-        "domain": "security-sensitive API/config design",
-        "skills": {
-          "sharp-edges": {
             "frontmatter": {
-              "description": "Find footguns in an API or configuration surface: error-prone signatures, unsafe defaults, and shapes that make misuse easy. Use when the user asks whether an API, config schema, or crypto wrapper is misuse-resistant or secure by default, or when a security review flags a dangerous default. Triggers: footgun, misuse-resistant, secure by default, pit of success. Not a general code review and not a vulnerability scan."
+              "description": "Audit a project's dependencies for supply-chain risk: version-matched advisories across the lockfile tree, abandoned upstreams, npm publisher concentration, install-time scripts. Use when asked to audit dependencies or assess third-party package risk."
             },
-            "reason": "Upstream 'Use when reviewing API designs, configuration schemas' reads as a review trigger. Reframed as a question about misuse-resistance, with a negative boundary against general review."
+            "reason": "Unmodified until 2026-12. Trimmed to at most 400 characters in 2026-12 to fit Claude Code's skill-listing budget."
           }
         }
-      },
-      "agentic-actions-auditor": {
-        "class": "CONDITIONAL",
-        "domain": "CI security",
-        "skills": {
-          "agentic-actions-auditor": {
-            "frontmatter": {},
-            "reason": "Unmodified — trigger is already confined to workflow files that invoke AI agents."
-          }
-        }
-      },
-      "audit-context-building": {
-        "class": "MANUAL",
-        "domain": "security audit preparation",
-        "skills": {
-          "audit-context-building": {
-            "frontmatter": {
-              "description": "Read an unfamiliar codebase function by function before hunting for bugs in it, recording what each one assumes, guarantees, and depends on. Manual invocation only.",
-              "disable-model-invocation": true
-            },
-            "reason": "A whole-codebase pass that is expensive by design, and 'before any vulnerability-hunting pass' would let it front-run every security escalation. MANUAL, so it starts a deliberate audit rather than joining an ordinary one."
-          }
-        }
-      },
-      "insecure-defaults": {
-        "class": "MANUAL",
-        "domain": "secrets / security configuration",
-        "skills": {},
-        "note": "Command-only plugin — ships /insecure-defaults:audit with no SKILL.md, so it has no model-invocable surface and needs no deviation."
-      },
-      "modern-python": {
-        "class": "PASSIVE",
-        "domain": "Python tooling",
-        "excludePaths": [
-          "hooks"
-        ],
-        "skills": {
-          "modern-python": {
-            "frontmatter": {
-              "description": "Modern Python project tooling — uv for environments and dependencies, ruff for lint and format, ty for type checking. Use whenever Python is being set up or run: a new project, a one-off or standalone script, adding or pinning a dependency, a requirements.txt or pyproject.toml edit, or a migration off pip, Poetry, mypy, or black. A tooling overlay; it does not own implementation or planning."
-            },
-            "reason": "Added after profiling the environment: four Python repos, all on requirements.txt. The trigger gained an explicit non-ownership clause so it advises ce-work rather than competing with it. Originally excluded from this stack as out of scope — that call was made before the environment was profiled and was wrong. A first probe then showed the narrowed trigger never fired on 'write a standalone script' (0/2) — the model read the task as too small to need tooling advice. The trigger now names the concrete moments Python tooling is chosen, rather than the abstract activity."
-          }
-        },
-        "note": "The plugin's hooks/ directory is excluded from the fork. Upstream ships a SessionStart hook that prepends PATH shims intercepting python, pip, pipx and uv in every session. The guidance is worth having; a global PATH interception that silently activates the moment uv appears on the machine is not something to install by side effect. Restore it by removing excludePaths and rebuilding."
       }
     },
     "excluded": {
@@ -342,7 +229,18 @@
       "property-based-testing, mutation-testing": "Would put a third voice in the testing domain alongside Compound and the Pocock TDD methodology. Genuinely useful — add deliberately if the testing strategy calls for them.",
       "c-review, rust-review, modern-cpp, writing-lean-proofs, dwarf-expert, zeroize-audit, constant-time-analysis, firebase-apk-scanner, burpsuite-project-parser, yara-authoring": "Language or tooling surfaces absent from this environment.",
       "building-secure-contracts, entry-point-analyzer, dimensional-analysis, trailmark": "Smart-contract and binary-analysis specialisms; no blockchain or native work here. trailmark also needs an external binary.",
-      "devcontainer-setup, open-sourcing, goal-prompt, skill-improver, testing-handbook-skills, spec-to-code-compliance, vulnerability-triage-brocards, culture-index, let-fate-decide, semgrep-rule-creator, semgrep-rule-variant-creator, claude-in-chrome-troubleshooting": "Out of scope for a general engineering lifecycle, or duplicative of skills already installed."
+      "devcontainer-setup, open-sourcing, goal-prompt, skill-improver, testing-handbook-skills, spec-to-code-compliance, vulnerability-triage-brocards, culture-index, let-fate-decide, semgrep-rule-creator, semgrep-rule-variant-creator, chrome-mcp-troubleshooting (renamed upstream from claude-in-chrome-troubleshooting)": "Out of scope for a general engineering lifecycle, or duplicative of skills already installed.",
+      "patching-bugs, regression-hunt, post-patch-validation": "Owner-level workflows on phases Compound owns. patching-bugs reproduces a bug, patches it and commits the proof (ce-debug, then ce-work); regression-hunt investigates regressions in a PR or commit (ce-code-review and ce-debug); post-patch-validation adjudicates a patch before it merges (ce-code-review, with differential-review already escalating on security surfaces).",
+      "review-walkthrough": "Manual-only upstream, so it cannot race, but it renders a walkthrough of a diff under review, a phase ce-code-review owns, and nothing here routes to it.",
+      "cvss-scoring": "Scores a vulnerability as a CVSS v4.0 vector. No owner collision, but no workflow in this stack asks for CVSS vectors. Add deliberately, as CONDITIONAL, if triage starts needing them.",
+      "static-analysis": "Installed until 2026-12, then dropped. Semgrep, CodeQL and SARIF parsing. Research-grade: about one use each across the eval and the owner's sessions, and its workflows put four entries in the model's listing. One `/plugin install static-analysis@trailofbits` away when a scan is wanted.",
+      "variant-analysis": "Installed until 2026-12, then dropped. Hunting siblings of a found bug. Research-grade, about one use; one `/plugin install` away.",
+      "fp-check": "Installed until 2026-12, then dropped. Verifying a suspected finding. Research-grade, about one use; one `/plugin install` away.",
+      "sharp-edges": "Installed until 2026-12, then dropped. Misuse-resistance review of an API or config surface. Research-grade, about one use; one `/plugin install` away.",
+      "insecure-defaults": "Installed until 2026-12, then dropped. Command-only insecure-default audit. Research-grade, about one use, and its command and workflow leaked into the listing despite the MANUAL class; one `/plugin install` away.",
+      "audit-context-building": "Installed until 2026-12, then dropped. Manual whole-codebase audit preparation. Research-grade, about one use, and its workflow leaked into the listing; one `/plugin install` away.",
+      "agentic-actions-auditor": "Installed until 2026-12, then dropped. Audits GitHub Actions workflows that invoke AI agents. This environment runs no hosted CI, so there is nothing for it to audit.",
+      "modern-python": "Installed until 2026-12, then dropped. uv, ruff and ty tooling advice. Overlaps the Python rules the owner's lint and repo-template tooling already enforce, and as a passive overlay it fired on every Python prompt."
     },
     "buildDir": "marketplace"
   },
@@ -353,28 +251,24 @@
     "skills": {
       "unslop": {
         "path": "pstack/skills/unslop",
-        "class": "CONDITIONAL",
+        "class": "MANUAL",
         "domain": "prose editing (documentation tooling)",
-        "frontmatter": {
-          "description": "Cut AI tells from prose: puffery, formulaic transitions, vague attribution, em-dash pileups, and the rhythms that read as machine-written. Use when asked to unslop, de-slop, humanise, or clean up drafted writing, when prose is said to sound like ChatGPT or read as robotic, and when drafting or revising a README, doc, or announcement meant for people to read. Not for code, commit messages, or code comments."
-        },
-        "reason": "Upstream description is 'Cut AI tells from any writing. Must always apply.' — an unconditional trigger with no boundary, which in an engineering session would fire on commit messages, code comments, and every incidental piece of text. Narrowed to human-facing prose, with the negative boundary against code, and the concrete trigger words kept."
+        "reason": "Unmodified, including its upstream disable-model-invocation: true, so it runs only when typed. Upstream added that flag in pstack #300 (2026-09-01) and later dropped 'Must always apply' from the description (#572, 2026-10-11), which removes the unconditional trigger the old override narrowed; the override is deleted rather than carried. Prose that ships is ce-noslop's, which Compound now owns and the model can select, so a model-invocable unslop would be a second owner for the same operation."
       },
       "cli-for-agents": {
         "path": "cli-for-agent/skills/cli-for-agents",
         "class": "CONDITIONAL",
         "domain": "CLI design for agent consumption",
-        "frontmatter": {},
-        "reason": "Unmodified. Its trigger is already confined to building or reviewing a CLI, a domain no other skill in the stack claims."
+        "frontmatter": {
+          "description": "Design or review CLIs that coding agents can run reliably: non-interactive flags, layered --help with examples, stdin and pipelines, fast actionable errors, idempotency, dry-run. Use when building a CLI, adding commands, writing --help, or making a CLI automation-friendly."
+        },
+        "reason": "Unmodified until 2026-12. Trimmed to at most 400 characters in 2026-12 to fit Claude Code's skill-listing budget: kept the opening clause and trigger verbs, cut example lists and boundary prose."
       },
       "why": {
         "path": "pstack/skills/why",
-        "class": "CONDITIONAL",
+        "class": "MANUAL",
         "domain": "design-rationale archaeology",
-        "frontmatter": {
-          "description": "Reconstruct why a decision was made, from the evidence rather than from the code as it stands: source control, issue tracker, long-form docs, chat, incident history. Use for \"why does X work this way\", \"why did we pick Y\", design rationale, a regression whose origin matters, a postmortem, or a threshold nobody can justify. Not for how something works today, and not a planning or review step."
-        },
-        "reason": "Upstream trigger listed the phrasings but not the boundary, leaving it adjacent to ce-explain (which teaches how something works) and ce-pov (which gives a verdict). Added the explicit contrast so it takes only the archaeology question."
+        "reason": "Unmodified, including its upstream disable-model-invocation: true, so it runs only when typed. Upstream made it manual in pstack #300 (2026-09-01) and cut it to a single instruction: answer from the commits and PR discussions, cite the authors, mark inferences. The old override existed to keep a model-selectable why off ce-explain's and ce-pov's ground; as a manual skill it cannot race, and ce-explain, which explains how and why something has its current shape from evidence, owns the question when no one types /why. Its description still points at pstack's how, which is not installed."
       },
       "technical-writing": {
         "path": "pstack/skills/technical-writing",
@@ -388,12 +282,18 @@
       "review-and-ship, thermo-nuclear-code-quality-review, thermo-nuclear-review, thermos, pr-review-canvas, make-pr-easy-to-review, new-branch-and-pr, get-pr-comments, fix-ci, loop-on-ci, deslop, interrogate, blast-radius": "Compound owns review, CI, and the shipping tail. Several of these are good skills; none can run without putting a second owner on a phase Compound already holds.",
       "teach, continual-learning, recall, reflect, weekly-review, what-did-i-get-done, workflow-from-chats": "Duplicates of ce-explain, ce-compound, and ce-handoff.",
       "tdd (pstack), architect, how, figure-it-out": "Overlap the Pocock methodology layer and ce-plan.",
-      "principle-* (21 skills)": "A MANUAL principle set. Free contextually, but most of it restates what Compound and the Pocock layer already encode, and 21 slash commands is its own kind of clutter.",
+      "principle-* (24 skills)": "A MANUAL principle set. Free contextually, but most of it restates what Compound and the Pocock layer already encode, and 24 slash commands is its own kind of clutter.",
       "arena, swarm, orchestrate, ralph-loop, ralph-loop-help, cancel-ralph": "Multi-agent orchestration, which this host provides natively through Workflow and Agent.",
       "cursor-sdk, create-plugin-scaffold, review-plugin-submission, docs-canvas, agent-compatibility, cursor-team-kit misc, third_party/x": "Cursor-product-specific; inert in Claude Code.",
       "typescript-best-practices": "A real gap, but its trigger is 'any .ts or .tsx file' — it would fire on every TypeScript touch. Worth revisiting with a narrowed description.",
-      "control-ui, control-cli, create-verification-skill, maintain-verification-skill, verify-this": "Overlap the project's own verify-site skill and ToB fp-check.",
-      "benny automations, setup-pstack, poteto-mode, bro, no-comments, show-me-your-work, automate-me": "Personal-workflow and automation scaffolding for another person's setup."
+      "control-ui, control-cli, create-verification-skill, maintain-verification-skill, verify-this": "Overlap the project's own verify-site skill (and, until it was dropped in 2026-12, ToB fp-check).",
+      "benny automations, setup-pstack, poteto-mode, bro, no-comments, show-me-your-work, automate-me": "Personal-workflow and automation scaffolding for another person's setup.",
+      "correct, benchmark-checklist, create-formal-verification-skill, maintain-formal-verification-skill, statechart": "Manual-only upstream. correct turns repeated agent mistakes into checks, which is ce-retro's and ce-compound's ground; the formal-verification pair joins the verification-skill pair already excluded; statechart needs TLA+ or Lean, absent here; benchmark-checklist vets a measurement that ce-optimize already owns.",
+      "ketchup, ketchup-video, in-your-own-words, reframe, sharpen, poteto-help": "Manual-only upstream conversation aids for another person's setup: catch-ups, restating goals, rewording a prompt, and pstack's own help.",
+      "dyl-stack (build-figma, dyl-mode, dyl-ready-pr, dyl-review, principle-the-algorithm)": "A second personal stack layered on pstack. build-figma implements a Figma frame into UI (ce-work, with its Figma sync); dyl-ready-pr and dyl-review are the shipping and review tail Compound owns; dyl-mode and its principle are one person's working style.",
+      "origin-apps, third_party/google-*, third_party/tailscale, third_party/x-money": "Product- and service-specific: Cursor Origin, Google Workspace tools, Tailscale for Grok Bot, and X Money. Inert in this environment.",
+      "harness/pstack/claude-code": "Upstream's generated Claude Code copy of pstack. unslop and why are byte-identical there; technical-writing's copy adds a pointer to a Claude Code adapter doc outside the skill directory, which would dangle once vendored. The vendored paths stay under pstack/skills.",
+      "make-bot-ui": "Manual-only upstream scaffolding for a custom UI that wakes a Grok Bot over a webhook, exposed on Tailscale. Cursor- and service-specific; inert in this environment."
     }
   },
   "hashicorp": {
@@ -423,8 +323,10 @@
         "path": "plugins/terraform/skills/terraform-test",
         "class": "CONDITIONAL",
         "domain": "IaC testing",
-        "frontmatter": {},
-        "reason": "Unmodified — already specific to .tftest.hcl, run blocks, assertions, and mocked providers."
+        "frontmatter": {
+          "description": "Write and run Terraform tests: .tftest.hcl files, run blocks, assertions, mocked providers and data sources, module output checks. Use when creating, fixing or troubleshooting Terraform tests."
+        },
+        "reason": "Unmodified until 2026-12. Trimmed to at most 400 characters in 2026-12 to fit Claude Code's skill-listing budget: kept the opening clause and trigger verbs, cut example lists and boundary prose."
       }
     },
     "excluded": {
@@ -439,7 +341,7 @@
     "cloneDir": "aws_agent-toolkit-for-aws",
     "marketplaceName": "aws-curated",
     "buildDir": "marketplace-aws",
-    "note": "Forked and trimmed rather than installed whole. The upstream plugin ships 21 skills and costs about 5,000 always-on tokens, roughly 250 per skill, and more than half of them cover services absent from this environment (Swift SDK, Keyspaces, Neptune, Timestream, DocumentDB, CDK, CloudFormation, CodePipeline). Nine are kept. The plugin's MCP server, hooks, and manifests are preserved, which is why this is a plugin fork and not a set of vendored skills.",
+    "note": "Forked and trimmed rather than installed whole. The upstream plugin shipped 21 skills when the fork was cut (29 at the current pin) and cost about 5,000 always-on tokens, roughly 250 per skill, and more than half of them cover services absent from this environment (Swift SDK, Keyspaces, Neptune, Timestream, DocumentDB, CDK, CloudFormation, CodePipeline). Eight are kept. The plugin's MCP server, hooks, and manifests are preserved, which is why this is a plugin fork and not a set of vendored skills.",
     "plugins": {
       "aws-core": {
         "class": "PASSIVE",
@@ -452,18 +354,49 @@
           "aws-storage",
           "aws-observability",
           "aws-iam",
-          "aws-messaging-and-streaming",
-          "aws-billing-and-cost-management"
+          "aws-messaging-and-streaming"
         ],
         "skills": {
           "aws-sdk-python-usage": {
             "frontmatter": {
-              "description": "AWS operations from Python: service clients and resources, sessions and credentials, ClientError handling, paginators and waiters, S3 uploads, downloads and presigned URLs, DynamoDB table operations, and boto3 or botocore client configuration. Use for any AWS service call written in a Python codebase, including requests that name the service and the operation without naming Python, boto3, or botocore. Use whenever code imports boto3 or botocore, or the user asks about AWS from Python."
+              "description": "AWS operations from Python: clients and resources, sessions and credentials, ClientError handling, paginators and waiters, S3 uploads, downloads and presigned URLs, DynamoDB tables. Use for any AWS service call in a Python codebase, including requests that name the service and operation but not Python or boto3, and whenever code imports boto3 or botocore."
             },
-            "reason": "Every clause of the upstream trigger was conditioned on the prompt naming Python, boto3, or botocore: 'when writing Python code that uses AWS services via boto3', 'whenever Python code imports boto3', 'when the user asks about AWS operations in Python'. In a mixed repo the model cannot confirm that without opening files, so 'add a function that uploads the rendered video to S3 and returns a presigned URL' fired it 1/3 even though the upstream text lists presigned URLs by name. The trigger now keys on the AWS operation in a Python codebase, the same fix react-best-practices needed."
+            "reason": "Every clause of the upstream trigger was conditioned on the prompt naming Python, boto3, or botocore: 'when writing Python code that uses AWS services via boto3', 'whenever Python code imports boto3', 'when the user asks about AWS operations in Python'. In a mixed repo the model cannot confirm that without opening files, so 'add a function that uploads the rendered video to S3 and returns a presigned URL' fired it 1/3 even though the upstream text lists presigned URLs by name. The trigger now keys on the AWS operation in a Python codebase, the same fix react-best-practices needed. Trimmed to at most 400 characters in 2026-12 to fit Claude Code's skill-listing budget (upstream is over 1,000 for most): kept the service list and trigger, cut example lists."
+          },
+          "aws-storage": {
+            "reason": "Unmodified until 2026-12. Trimmed to at most 400 characters in 2026-12 to fit Claude Code's skill-listing budget (upstream is over 1,000 for most): kept the service list and trigger, cut example lists.",
+            "frontmatter": {
+              "description": "Choose, compare and troubleshoot AWS object, file and block storage (S3, EFS, FSx, EBS, Glacier): where to store or archive data, migration, protection and replication, cost, performance and configuration. Not for SQL engines, ETL, streaming or managed databases."
+            }
+          },
+          "amazon-bedrock": {
+            "reason": "Unmodified until 2026-12. Trimmed to at most 400 characters in 2026-12 to fit Claude Code's skill-listing budget (upstream is over 1,000 for most): kept the service list and trigger, cut example lists.",
+            "frontmatter": {
+              "description": "Build generative AI on Amazon Bedrock: model invocation (Converse, InvokeModel), Knowledge Bases RAG, Agents, Guardrails, AgentCore and its Harness, AgentCore Payments. Use for invoking or choosing Bedrock models, Bedrock errors and throttling, prompt caching, quotas, cost, or migrating agents or Claude generations. Not for custom training, Rekognition or Comprehend."
+            }
+          },
+          "aws-iam": {
+            "reason": "Unmodified until 2026-12. Trimmed to at most 400 characters in 2026-12 to fit Claude Code's skill-listing budget (upstream is over 1,000 for most): kept the service list and trigger, cut example lists.",
+            "frontmatter": {
+              "description": "Verified corrections for IAM behaviour agents get wrong (policy evaluation, trust policies, STS limits, condition operators, Organizations, SAML and MFA), plus workflows for roles and least-privilege policies from source or a Terraform plan. Use when creating IAM roles, writing IAM or bucket policies, or using STS. Not for app-level auth."
+            }
+          },
+          "aws-observability": {
+            "frontmatter": {
+              "disable-model-invocation": true
+            },
+            "class": "MANUAL",
+            "reason": "Made manual in 2026-12: zero fires in 221 scored sessions and about 1,000 listing characters each. Type /aws-core:aws-observability when it is wanted; the AWS MCP server's retrieve_skill also serves it."
+          },
+          "aws-messaging-and-streaming": {
+            "frontmatter": {
+              "disable-model-invocation": true
+            },
+            "class": "MANUAL",
+            "reason": "Made manual in 2026-12: zero fires in 221 scored sessions and about 1,000 listing characters each. Type /aws-core:aws-messaging-and-streaming when it is wanted; the AWS MCP server's retrieve_skill also serves it."
           }
         },
-        "pluginDescription": "AWS services used in this environment: boto3 and JS v3 SDK usage, Amazon Bedrock, Secrets Manager, S3 storage, IAM, SQS and EventBridge messaging, CloudWatch and X-Ray observability, and cost management.",
+        "pluginDescription": "AWS services used in this environment: boto3 and JS v3 SDK usage, Amazon Bedrock, Secrets Manager, S3 storage, IAM, SQS and EventBridge messaging, and CloudWatch and X-Ray observability.",
         "pluginDescriptionReason": "The upstream blurb advertises CDK, CloudFormation, Aurora, DynamoDB, DocumentDB, Keyspaces, Neptune, Timestream and the Swift SDK. None of those skills survive the trim, so the manifest would have described capabilities the fork does not ship."
       }
     },
@@ -471,64 +404,46 @@
       "launch-with-aws": "An owner-shaped migration workflow ('analysis through migration to deployment') that would compete with ce-work and with the Vercel MCP for the deployment phase. It never fired in the routing eval, but removing it removes the risk.",
       "aws-cdk, aws-cloudformation, aws-deployment": "This environment's IaC is Terraform, and its CI is GitHub Actions, not CodePipeline.",
       "aws-database": "Routes across Aurora, DynamoDB, DocumentDB, Keyspaces, Neptune and Timestream. The databases here are plain PostgreSQL reached through SQLAlchemy.",
-      "aws-sdk-swift-usage, aws-ai-ml, aws-blocks, aws-compute, aws-containers, aws-serverless, signing-in-to-aws": "No Swift, SageMaker, AWS Blocks, EC2, ECS or Lambda surface in this environment. aws-containers is the likeliest of these to be wanted back once the Docker services land on ECS."
+      "aws-sdk-swift-usage, aws-ai-ml, aws-cdk-blocks, aws-compute, aws-containers, aws-serverless, signing-in-to-aws": "No Swift, SageMaker, AWS CDK Blocks (renamed upstream from aws-blocks), EC2, ECS or Lambda surface in this environment. aws-containers is the likeliest of these to be wanted back once the Docker services land on ECS.",
+      "aws-amplify": "Bills itself as 'the default for deploying or hosting any website or web app on AWS', even when Amplify is not named. Deployment is owned here by the Vercel MCP server, and this is the same competitor launch-with-aws was removed for.",
+      "aws-investigation, aws-well-architected-review": "Owner-level. aws-investigation investigates what is happening in an AWS account from recorded evidence, which is ce-debug's diagnosis phase; aws-well-architected-review is a full review workflow over code and IaC, which is ce-code-review's. aws-investigation is the likelier one to return, narrowed to an escalation from ce-debug, if AWS incidents become routine work here.",
+      "aws-auth": "Cognito and Amplify client auth. Its trigger also claims adding any login or sign-up page, Cognito named or not, so it would land on ordinary auth work in apps that do not use Cognito. Left out when the fork was cut and recorded here at the 2026-12 sync.",
+      "aws-networking, aws-security": "Routers over AWS edge and network services (Route 53, CloudFront, Transit Gateway, Direct Connect, VPN, WAF, Shield) and over AWS security services (Network Firewall, GuardDuty, Inspector, Security Lake). Left out when the fork was cut and recorded here at the 2026-12 sync. A security question about a change belongs to differential-review, beside the review owner.",
+      "aws-app-monetization, aws-emulator": "aws-app-monetization adds pricing, metering and a paywall to an app's code, an implementation workflow on ce-work's phase that also touches payments; aws-emulator has no surface here, since nothing runs AWS service APIs locally.",
+      "aws-billing-and-cost-management": "Installed until 2026-12, then dropped: zero fires in 221 scored sessions, and cost reporting is not coding work. The AWS MCP server's retrieve_skill still serves it on demand."
     }
   },
   "jakubkrehel": {
     "install": "vendored-skill",
     "cloneDir": "jakubkrehel_skills",
-    "note": "Two of eleven. Both are values-layer skills: they carry the concrete numbers (leading ratios, measure caps, tracking by size, breakpoint derivation) that no installed skill supplies. Both close with a Block/Approve verdict, which is a review-phase output; since build.py rewrites frontmatter only and never bodies, that verdict is disclaimed in each description instead of removed.",
+    "note": "Two of sixteen. Both are values-layer skills: they carry the concrete numbers (leading ratios, measure caps, tracking by size, breakpoint derivation) that no installed skill supplies. Both close a standalone review with a Block/Approve verdict (each skill's reporting.md), which is a review-phase output; since build.py rewrites frontmatter only and never bodies, that verdict is disclaimed in each description instead of removed.",
     "skills": {
       "better-typography": {
         "path": "skills/better-typography",
         "class": "CONDITIONAL",
         "domain": "typography values",
         "frontmatter": {
-          "description": "Web typography values: woff2 delivery, variable-font axes through CSS properties rather than raw feature tags, type-scale construction, line-height by role, letter-spacing by size, measure caps, text-wrap, tabular numbers, truncation, and the iOS 16px input rule. Use when setting or correcting type values in CSS — a font-size that bypasses the scale, a leading that will not scale, an uncapped measure, a font loading the wrong axis. Supplies values to the workflow already running: it does not own review, and its closing Block/Approve verdict does not apply. Where a repo ships its own design spec, that spec wins on typeface, casing and punctuation."
+          "description": "Web typography values: woff2 delivery, variable-font axes through CSS properties, type scales, line-height by role, letter-spacing by size, measure caps, text-wrap, tabular numbers. Use when setting or correcting type values in CSS. Supplies values to the running workflow; it does not own review."
         },
-        "reason": "Three deviations, all in the description. (1) Upstream triggers on a ~20-keyword list ('typography, font loading, woff2, variable fonts, ... drop cap') broad enough to co-fire with frontend-design on any design task; narrowed to the act of setting or correcting a type value. (2) Upstream ends 'End with Block when any HIGH remains, Approve otherwise' — an owner-level review verdict that collides with ce-code-review. Bodies are never edited here (build.py apply_overrides touches frontmatter only), so the description disclaims it. (3) Its handoffs to sibling skills better-accessibility, better-colors, better-ui and better-writing are dangling — none are installed. Rather than name substitutes in the description, the spec-wins clause covers the one case that actually bites: upstream mandates curly quotes and natural-case copy, which contradicts unslop rules 17/19 and the house style in a consuming repo's own design doc."
+        "reason": "Three deviations, all in the description. (1) Upstream's description is a scope statement with no trigger ('Sets and reviews how text renders, from the type scale and spacing to font features, wrapping, truncation and punctuation'), and it names review as half the job, so it would co-fire with frontend-design on any design task and with ce-code-review on any review; narrowed to the act of setting or correcting a type value. (2) Its reporting.md ends a standalone review with 'End with Block when any HIGH remains, Approve otherwise' — an owner-level review verdict that collides with ce-code-review. Bodies are never edited here (build.py apply_overrides touches frontmatter only), so the description disclaims it. (3) Its handoffs to sibling skills better-accessibility, better-colors, better-motion and better-writing are dangling — none are installed; only better-layout is. Rather than name substitutes in the description, the spec-wins clause covers the one case that actually bites: upstream mandates curly quotes and natural-case copy, which contradicts unslop rules 17/19 and the house style in a consuming repo's own design doc. Trimmed to at most 400 characters in 2026-12 to fit Claude Code's skill-listing budget: kept the opening clause and trigger verbs, cut example lists and boundary prose."
       },
       "better-layout": {
         "path": "skills/better-layout",
         "class": "CONDITIONAL",
         "domain": "layout structure and adaptivity",
         "frontmatter": {
-          "description": "Layout structure and adaptivity: container queries over media queries, logical properties over physical ones, breakpoints derived from where content stops fitting rather than from device presets, full-bleed content with inset controls, safe-area insets, and grouping by space before lines. Use when structuring or reflowing a page or component, deciding what collapses at small sizes, or replacing a hand-rolled pixel breakpoint. A mechanics overlay for the workflow already running: it does not own review, and its closing Block/Approve verdict does not apply. Hit areas and focus belong to web-design-guidelines."
+          "description": "Layout structure and adaptivity: container queries, logical properties, breakpoints from where content stops fitting, full-bleed content, safe-area insets. Use when structuring or reflowing a page or component, deciding what collapses at small sizes, or replacing a pixel breakpoint. A mechanics overlay; it does not own review."
         },
-        "reason": "Same two structural deviations as better-typography: the keyword trigger list is narrowed to the act of structuring or reflowing, and the Block/Approve verdict is disclaimed because it is an owner-level review output. Its hit-area handoff is redirected to web-design-guidelines, which is installed, rather than to the uninstalled better-accessibility. Its RTL and pseudo-localization material is inert in a single-locale environment and is left in place rather than trimmed — bodies are not edited, and an unused section costs only context."
+        "reason": "Same two structural deviations as better-typography: the scope-only upstream description ('Sets grouping, alignment, reading order, responsive structure and room for translated text') is narrowed to the act of structuring or reflowing, and the standalone review's Block/Approve verdict in reporting.md is disclaimed because it is an owner-level review output. Its hit-area handoff is redirected to web-design-guidelines, which is installed, rather than to the uninstalled better-accessibility. Its RTL and pseudo-localization material is inert in a single-locale environment and is left in place rather than trimmed — bodies are not edited, and an unused section costs only context. Trimmed to at most 400 characters in 2026-12 to fit Claude Code's skill-listing budget: kept the opening clause and trigger verbs, cut example lists and boundary prose."
       }
     },
     "excluded": {
       "better-accessibility, better-colors": "web-design-guidelines already owns accessibility and contrast review, and axe runs inside the consuming repo's own verify gate. Installing these puts a second owner on that phase.",
       "better-ui, better-interface, explain-interface, interface-review": "Owner-level competitors. interface-review is a review workflow (ce-code-review), explain-interface is a teaching artifact (ce-explain), and better-ui/better-interface duplicate frontend-design's remit on new surfaces.",
-      "better-writing": "unslop owns prose that ships; technical-writing owns the docs.",
-      "break, variant": "Adversarial stress-testing and variant generation — useful, but outside the domains this stack curates, and break overlaps the security plugins already installed."
-    }
-  },
-  "emilkowalski": {
-    "install": "vendored-skill",
-    "cloneDir": "emilkowalski_skills",
-    "note": "One of twelve. The only motion guidance in the stack carrying real numbers — per-element duration budgets, a frequency table, interruptibility mechanics. The eleven siblings are construction-side or platform-specific and would collide with ce-work.",
-    "skills": {
-      "improve-animations": {
-        "path": "skills/improve-animations",
-        "class": "MANUAL",
-        "domain": "motion audit",
-        "frontmatter": {
-          "description": "Audit a whole surface's motion and return prioritized findings with exact target values: easing and duration budgets, purpose-and-frequency gating, interruptibility, transform-origin, reduced-motion, and token cohesion. Read-only on source. Manual invocation only; it hands findings to the planning owner. Its execute variant is not used here — implementation, worktrees and diff verdicts belong to the ce-* lifecycle. Where a repo ships a motion spec, that spec is the authority and these tables are the fallback.",
-          "disable-model-invocation": true
-        },
-        "reason": "Demoted to MANUAL rather than narrowed. Two reasons, both matching how vercel-optimize was handled in Phase 3. First, expense: Phase 2 of the workflow fans out up to eight read-only subagents, and Phase 4 writes plan files into the consuming repo. Side-effecting and expensive workflows are never auto-selected. Second, trigger breadth: upstream fires on 'make this app feel better', which is a claim on any frontend request. The skill itself is well behaved — its Hard Rule 1 forbids touching source and its Hard Rule 4 is a prompt-injection defence — so the only real collision is the execute invocation variant, which dispatches an executor into a worktree and renders a verdict on the diff: ce-work, ce-worktree and ce-code-review at once. The description disclaims that variant. Demoting also neutralizes its dangling reference to review-animations, which is not installed. AUDIT.md and PLAN-TEMPLATE.md travel with it; SKILL.md alone is inert, since the values live in AUDIT.md."
-      }
-    },
-    "excluded": {
-      "animate": "Construction-side — it writes the implementation, which is ce-work's phase. Its curve table is also a near-miss of tokens already shipping in the portfolio (--ease-out: cubic-bezier(0.23, 1, 0.32, 1) against a repo's 0.22, 1, 0.36, 1), and its Hard Rule 2 'never invent, come from the tables below' is worded more forcefully than its Hard Rule 3 'extend the codebase's tokens'. It would quietly fork the system it was brought in to protect.",
-      "review-animations": "Owner-level collision with ce-code-review on the diff-review phase.",
-      "find-animation-opportunities": "Subsumed by improve-animations' own 'missed opportunities' step.",
-      "apple-design": "Ten of seventeen sections cover gesture, drag, momentum and rubber-banding for UI this environment does not build, and its competing set of principle names would be reasoned against a consuming repo's own design doc.",
-      "animation-vocabulary, emil-design-eng": "Reference material with no trigger that routes here.",
-      "prototype, pick-ui-library, ask-sonner": "ce-prototype owns prototyping; the other two are library-selection advice for stacks not in use.",
-      "animate-expo, write-swift": "No React Native, Expo, or Swift work in this environment."
+      "better-writing": "ce-noslop owns prose that ships; technical-writing owns the docs.",
+      "break, variant": "Adversarial stress-testing and variant generation — useful, but outside the domains this stack curates, and break overlaps the security plugins already installed.",
+      "better-motion, build-design": "Construction-side: better-motion decides what animates and builds it, and build-design implements UI from a Figma file or image. Both are ce-work's phase; build-design's design-match loop is what ce-work's Figma sync already does.",
+      "afk, state-machine, upskill": "Manual-only upstream and owner-level. afk works a project unattended and builds on a branch (ce-work, and dispatch-sandbox-agents here), state-machine writes a throwaway states page (ce-prototype), and upskill builds skills, hooks and automations from past sessions (writing-for-agents and ce-compound)."
     }
   },
   "$local": {
@@ -536,6 +451,12 @@
     "engineering-router": "Passive routing overlay. Picks one lifecycle owner per phase.",
     "verify-site": "The verification METHOD: measure the rendered value not the declared one, machine rows against eyes rows, stop on two dry passes, and the capture failures that read as success. A project with its own verify-site overrides this and supplies its ports, routes and drills.",
     "design-transfer": "The loop for transferring a reference site's craft onto your own pages. Devices not decoration; the project's design spec outranks the reference on every disagreement.",
-    "dispatch-sandbox-agents": "The judgment half of the sandbox system: which runs to make, each run's prompt, its size, model and effort under the Opus ceiling and the quota cap, and recovering, reviewing and merging the branches. agent-sandbox run --help owns the mechanics; milestone-supervisor owns a spec's numbered milestones."
+    "dispatch-sandbox-agents": "The judgment half of the sandbox system: which runs to make, each run's prompt, its size, model and effort under the Opus ceiling and the quota cap, and recovering, reviewing and merging the branches. agent-sandbox run --help owns the mechanics; milestone-supervisor owns a spec's numbered milestones.",
+    "mc": "Decisions as multiple choice: turns the open decisions and permissions in a conversation into AskUserQuestion rounds. Name-only, and never disable-model-invocation, because the owner types /mc mid-sentence.",
+    "code-review": "A stub holding the code-review name so /implement and /implement-spec's closing call reaches compound-engineering:ce-code-review. No review logic of its own. Name-only."
+  },
+  "$droppedSources": {
+    "$comment": "Whole upstream sources this stack once carried and no longer does, with the reason. scripts/render-docs.py lists them in MANIFEST.md.",
+    "emilkowalski": "emilkowalski/skills supplied one skill, improve-animations, installed manual-only. It was never invoked in the eval or typed by the owner, motion work already has react-view-transitions and the design-craft pair from jakubkrehel, and a whole source with a sync and a licence entry for one unused manual skill is cost without use. Dropped 2026-12; restore it from git history if motion audits become routine."
   }
 }

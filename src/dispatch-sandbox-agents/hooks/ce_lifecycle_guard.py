@@ -3,7 +3,7 @@
 
 The host merge gate (sandbox_ce_gate.py) judges a run only after it has finished, so a run
 that announces "now invoking ce-work" and then writes the code itself is caught only when
-there is nothing left to do but review it on the host. S5 (vibeset-audio-embed-c756f614)
+there is nothing left to do but review it on the host. An earlier run's S5
 did exactly that. This guard moves the check to where the drift happens.
 
 It is active only in a session whose prompt carries the CE lifecycle block (the marker

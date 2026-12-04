@@ -1,0 +1,77 @@
+{
+  "ranAt": "2026-12-03T21:35:03",
+  "model": "session default",
+  "runs": 3,
+  "cases": 1,
+  "sessions": 3,
+  "passRate": 1.0,
+  "duplicateOwnerRuns": 0,
+  "costUsd": 0.45,
+  "listingChars": 21569,
+  "listingVerdict": "pass",
+  "claudeCodeVersion": "2.1.336",
+  "results": [
+    {
+      "id": "mc-typed-midsentence",
+      "tags": [
+        "positive",
+        "name-only",
+        "decisions"
+      ],
+      "prompt": "Should lib/auth.ts keep the hardcoded JWT fallback or fail closed when the env var is missing? also /mc",
+      "passed": 3,
+      "runs": 3,
+      "duplicate_owner_runs": 0,
+      "runs_detail": [
+        {
+          "fired": [
+            "ce-pov",
+            "mc"
+          ],
+          "owners_fired": [
+            "ce-pov"
+          ],
+          "duplicate_owner": false,
+          "owner_ok": true,
+          "missing_support": [],
+          "forbidden_fired": [],
+          "unexpected": [],
+          "pass": true,
+          "error": null
+        },
+        {
+          "fired": [
+            "ce-pov",
+            "mc"
+          ],
+          "owners_fired": [
+            "ce-pov"
+          ],
+          "duplicate_owner": false,
+          "owner_ok": true,
+          "missing_support": [],
+          "forbidden_fired": [],
+          "unexpected": [],
+          "pass": true,
+          "error": null
+        },
+        {
+          "fired": [
+            "ce-pov",
+            "mc"
+          ],
+          "owners_fired": [
+            "ce-pov"
+          ],
+          "duplicate_owner": false,
+          "owner_ok": true,
+          "missing_support": [],
+          "forbidden_fired": [],
+          "unexpected": [],
+          "pass": true,
+          "error": null
+        }
+      ]
+    }
+  ]
+}

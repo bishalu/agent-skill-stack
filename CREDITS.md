@@ -38,9 +38,10 @@ Engineering's work, and the 40-odd rule files under `rules/` are theirs verbatim
 [trailofbits/skills](https://github.com/trailofbits/skills) by
 [Trail of Bits](https://www.trailofbits.com). **CC BY-SA 4.0.**
 
-Eleven plugins forked into a local marketplace so their routing metadata can be
-narrowed. Five descriptions changed. Every skill body, reference file, agent, hook, and
-script is theirs unmodified.
+Two plugins forked into a local marketplace so their routing metadata can be narrowed:
+`differential-review` and `supply-chain-risk-auditor`. One description changed. Every
+skill body, reference file, agent, hook, and script is theirs unmodified. Eight more
+were carried until 2026-12 and dropped for lack of use; MANIFEST.md lists them.
 
 The ShareAlike term matters. The forked plugins under `build/marketplace/` derive from
 CC BY-SA 4.0 material, so they stay CC BY-SA 4.0, with attribution and a statement of
@@ -52,7 +53,7 @@ build. Redistribute this repo's build output and that licence travels with it.
 [aws/agent-toolkit-for-aws](https://github.com/aws/agent-toolkit-for-aws) by Amazon Web
 Services. Apache 2.0.
 
-The `aws-core` plugin, forked and trimmed from 21 skills to 9. The trim is the only
+The `aws-core` plugin, forked and trimmed from 21 skills to 8. The trim is the only
 change to the skills themselves, which are AWS's work unmodified. The plugin manifest's
 description was rewritten, because the upstream blurb advertises CDK, CloudFormation,
 Neptune, Keyspaces and the Swift SDK, none of which survive the trim.
@@ -74,9 +75,17 @@ in their provenance records. The rest of this repo is unaffected.
 [cursor/plugins](https://github.com/cursor/plugins) by Cursor, with per-plugin authors.
 MIT.
 
-Three skills vendored. `cli-for-agents` is Cursor's, under `cli-for-agent/`. `unslop`
-and `why` come from the `pstack` plugin, copyright 2026 Lauren Tan. `unslop` edited this
+Four skills vendored. `cli-for-agents` is Cursor's, under `cli-for-agent/`. `unslop`,
+`why` and `technical-writing` come from the `pstack` plugin, copyright 2026 Lauren Tan. `unslop` edited this
 README, which is the most direct credit I can give it.
+
+## Jakub Krehel
+
+[jakubkrehel/skills](https://github.com/jakubkrehel/skills) by Jakub Krehel. MIT.
+
+Two of sixteen skills vendored, both with a rewritten `description`: `better-typography`
+and `better-layout`. The type and layout values inside are his and are untouched. The
+other fourteen are not carried.
 
 ## Ideas borrowed for this repo's own skills
 
@@ -148,6 +157,7 @@ repo.
 | Vendored Pocock skills | MIT | Matt Pocock |
 | Vendored Vercel skills | MIT | Vercel Labs |
 | Vendored Cursor skills | MIT | Cursor, Lauren Tan |
+| Vendored Jakub Krehel skills | MIT | Jakub Krehel |
 | Vendored HashiCorp skills | **MPL 2.0** | HashiCorp |
 | Forked Trail of Bits plugins (`build/marketplace/`) | **CC BY-SA 4.0** | Trail of Bits |
 | Forked AWS plugin (`build/marketplace-aws/`) | Apache 2.0 | Amazon Web Services |

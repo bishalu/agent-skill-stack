@@ -4214,7 +4214,7 @@ assert_grep 'secret scan: no hits in 2 files' "$ICHAIN" "the scan read the fixtu
 scenario "U11: a synthetic fixture carrying a fake Discogs token refuses integrate"
 u11_repo
 DTOK="FAKEdiscogsTOKENabcdefghijklmnopqrstuvw"
-u11_fixture irepo-0000000a tests/fixtures/discogs/release.json "{\"interactions\": [{\"request\": {\"method\": \"GET\", \"uri\": \"https://api.discogs.com/database/search?q=daft+punk&token=$DTOK\", \"headers\": {\"User-Agent\": \"vibeset/1\"}}, \"response\": {\"status\": 200}}]}" "a recorded Discogs call"
+u11_fixture irepo-0000000a tests/fixtures/discogs/release.json "{\"interactions\": [{\"request\": {\"method\": \"GET\", \"uri\": \"https://api.discogs.com/database/search?q=daft+punk&token=$DTOK\", \"headers\": {\"User-Agent\": \"example/1\"}}, \"response\": {\"status\": 200}}]}" "a recorded Discogs call"
 sb_report irepo-0000000a 7; RPRE="$(remote_head)"
 run_int irepo-0000000a
 u11_refused "discogs" 'tests/fixtures/discogs/release\.json' '\$\.interactions\[0\]\.request\.uri' "$DTOK"

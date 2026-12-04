@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Tests for the managed config merge in install.sh, its --hooks registration of the CE
-# gate, and bootstrap.sh --dry-run.
+# gate, a full offline install (the listing check last, a failed plugin), and
+# bootstrap.sh --dry-run.
 # Everything runs against a temporary CLAUDE_HOME; the real ~/.claude is never read or
 # written. Exits non-zero at the first failing assertion.
 #
@@ -27,7 +28,25 @@ get() { python3 -c 'import json,sys
 s=json.load(open(sys.argv[1]))
 for k in sys.argv[2].split("."): s=s[k]
 print(s)' "$1" "$2"; }
-merge() { CLAUDE_HOME="$1" "$R/scripts/install.sh" --config-only >"$T/merge.out" 2>&1; }
+# The merge tests must never start claude: install.sh --config-only ends with the listing probe.
+export LISTING_CHECK=skip
+# Most tests install from this worktree, which may be mid-edit; the source guard has its own tests below.
+export INSTALL_FROM_DEV=1
+merge() { CLAUDE_HOME="$1" "${2:-$R}/scripts/install.sh" --config-only >"$T/merge.out" 2>&1; }
+# A copy of just what --config-only reads, so a test can change the snippet without touching src/.
+repo_copy() { mkdir -p "$1/scripts" "$1/src"; cp "$R/scripts/install.sh" "$1/scripts/";
+  cp "$R/src/settings-snippet.json" "$R/src/claude-md-snippet.md" "$1/src/"; }
+snippet_set() { python3 - "$1/src/settings-snippet.json" "$2" "$3" <<'PY'
+import json, sys
+p, key, val = sys.argv[1:]
+s = json.load(open(p))
+if val == "-":
+    s["skillOverrides"].pop(key)
+else:
+    s["skillOverrides"][key] = val
+json.dump(s, open(p, "w"), indent=2)
+PY
+}
 
 MILESTONE_LINE="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["autoMode"]["environment"][0])' "$R/src/settings-snippet.json")"
 
@@ -65,10 +84,70 @@ ok "owner rules and lines kept, snippet entries present once"
 HABS="$(cd "$H" && pwd)"
 [ "$(count "$H/settings.json" permissions.allow "Bash($HABS/skills/milestone-supervisor/run-milestones.sh:*)")" = 1 ] \
   || fail "run-milestones.sh rule not expanded to CLAUDE_HOME"
-[ "$(count "$H/settings.json" permissions.allow 'Write(**/.milestones/STATUS.md)')" = 1 ] || fail "Write STATUS.md rule missing"
+[ "$(count "$H/settings.json" permissions.allow 'Edit(**/.milestones/STATUS.md)')" = 1 ] || fail "Edit STATUS.md rule missing"
+! grep -q '"Write(' "$R/src/settings-snippet.json" || fail "the snippet carries a Write rule; Claude Code matches file writes against Edit rules only"
 ! grep -q '{{' "$H/settings.json" || fail "a placeholder survived the merge"
 ! grep -q '_comment' "$H/settings.json" || fail "the snippet's _comment leaked into settings.json"
 ok "placeholders expanded"
+
+[ "$(get "$H/settings.json" skillOverrides.code-review)" = name-only ] \
+  || fail "the code-review stub is not name-only"
+python3 - "$H/settings.json" "$H/.agent-skill-stack-managed.json" "$R/src/settings-snippet.json" <<'PY' \
+  || fail "the first merge did not set and record every snippet override"
+import json, sys
+live = json.load(open(sys.argv[1]))["skillOverrides"]
+rec = json.load(open(sys.argv[2]))["skillOverrides"]
+want = json.load(open(sys.argv[3]))["skillOverrides"]
+assert all(live.get(k) == v for k, v in want.items()), "live"
+assert rec == want, "record"
+PY
+ok "first merge sets every snippet override and records it"
+
+H2="$T/home-override"; mkdir -p "$H2"
+printf '{"skillOverrides": {"code-review": "on", "doctor": "off"}}\n' > "$H2/settings.json"
+merge "$H2" || { cat "$T/merge.out"; fail "merge over an owner skillOverrides exited non-zero"; }
+[ "$(get "$H2/settings.json" skillOverrides.code-review)" = on ] || fail "the owner's own code-review override was replaced"
+[ "$(get "$H2/settings.json" skillOverrides.doctor)" = off ] || fail "an unrelated owner skillOverrides entry was dropped"
+grep -q 'kept your skillOverrides value code-review: on' "$T/merge.out" || { cat "$T/merge.out"; fail "the kept owner value was not named"; }
+ok "skillOverrides set once, owner values win and are named"
+
+# An earlier release set code-review to user-invocable-only before any record existed. That
+# value was the stack's, so the merge moves it to the stub's name-only tier.
+H13="$T/home-legacy"; mkdir -p "$H13"
+printf '{"skillOverrides": {"code-review": "user-invocable-only"}}\n' > "$H13/settings.json"
+merge "$H13" || { cat "$T/merge.out"; fail "merge over the legacy code-review value exited non-zero"; }
+[ "$(get "$H13/settings.json" skillOverrides.code-review)" = name-only ] \
+  || fail "the previous stack default for code-review was kept instead of replaced"
+ok "the previous stack default for code-review is replaced"
+
+# Tier changes land on the next merge, unless the owner changed the key by hand.
+C="$T/repo-copy"; repo_copy "$C"
+H14="$T/home-tiers"; mkdir -p "$H14"
+merge "$H14" "$C" || { cat "$T/merge.out"; fail "merge from the repo copy exited non-zero"; }
+snippet_set "$C" dataviz off
+merge "$H14" "$C" || { cat "$T/merge.out"; fail "merge after a tier change exited non-zero"; }
+[ "$(get "$H14/settings.json" skillOverrides.dataviz)" = off ] || fail "a changed tier did not land on a key the stack wrote"
+python3 - "$H14/settings.json" <<'PY'
+import json, sys
+p = sys.argv[1]; s = json.load(open(p)); s["skillOverrides"]["dataviz"] = "on"; json.dump(s, open(p, "w"))
+PY
+snippet_set "$C" dataviz name-only
+merge "$H14" "$C" || { cat "$T/merge.out"; fail "merge over an owner-changed tier exited non-zero"; }
+[ "$(get "$H14/settings.json" skillOverrides.dataviz)" = on ] || fail "the owner's hand-set tier was replaced"
+grep -q 'kept your skillOverrides value dataviz: on' "$T/merge.out" || { cat "$T/merge.out"; fail "the kept tier was not named"; }
+ok "a tier change lands on a key the stack wrote, and an owner's hand-set tier is kept"
+
+snippet_set "$C" loop -
+python3 - "$H14/settings.json" <<'PY'
+import json, sys
+p = sys.argv[1]; s = json.load(open(p)); s["skillOverrides"]["schedule"] = "on"; json.dump(s, open(p, "w"))
+PY
+snippet_set "$C" schedule -
+merge "$H14" "$C" || { cat "$T/merge.out"; fail "merge after removing snippet keys exited non-zero"; }
+python3 -c 'import json,sys; o=json.load(open(sys.argv[1]))["skillOverrides"]; assert "loop" not in o, o' "$H14/settings.json" \
+  || fail "a key removed from the snippet stayed although its value was the stack's"
+[ "$(get "$H14/settings.json" skillOverrides.schedule)" = on ] || fail "a removed key the owner had changed was deleted"
+ok "a key removed from the snippet is deleted only while its value is the one the stack wrote"
 
 grep -q 'keep this paragraph' "$H/CLAUDE.md" || fail "CLAUDE.md owner content dropped"
 [ "$(grep -c 'agent-skill-stack:start' "$H/CLAUDE.md")" = 1 ] || fail "CLAUDE.md block not present once"
@@ -263,6 +342,119 @@ set +e; CLAUDE_HOME="$H10" "$R/scripts/install.sh" --bogus >/dev/null 2>&1; rc=$
 [ "$rc" = 2 ] || fail "install.sh --bogus exited $rc, want 2"
 ok "install.sh rejects --dry-run alone and an unknown flag"
 
+# ---------------------------------------------------------------- full install, offline
+# A fake claude records the plugin commands, so the linking and retirement steps run end to
+# end on a copy of the repo without touching a real plugin cache.
+[ -d "$R/build/skills" ] || fail "build/ missing; run scripts/build.py before this test"
+FR="$T/full-repo"; mkdir -p "$FR"; cp -a "$R/scripts" "$R/src" "$R/build" "$R/curation.json" "$FR/"
+FB="$T/fake-bin"; mkdir -p "$FB"
+# FAKE_CLAUDE_FAIL names plugin keys whose `claude plugin install` fails.
+cat > "$FB/claude" <<'SH'
+#!/usr/bin/env bash
+echo "$*" >> "$FAKE_CLAUDE_LOG"
+if [ "${1:-}" = plugin ] && [ "${2:-}" = install ]; then
+  for k in ${FAKE_CLAUDE_FAIL:-}; do
+    if [ "${3:-}" = "$k" ]; then echo "fake: $k failed to install" >&2; exit 1; fi
+  done
+fi
+exit 0
+SH
+chmod +x "$FB/claude"
+# The listing check is replaced by a stub that logs, into the same log as the fake claude,
+# whether the config merge had already run and whether the install source was recorded yet.
+# The real check-listing.py starts claude; the stub never does.
+cat > "$FR/scripts/check-listing.py" <<'PY'
+#!/usr/bin/env python3
+import os, sys
+home = os.environ["CLAUDE_HOME"]
+md = os.path.join(home, "CLAUDE.md")
+merged = os.path.exists(md) and "agent-skill-stack:start" in open(md).read()
+src = os.path.exists(os.path.join(home, ".agent-skill-stack-source"))
+open(os.environ["FAKE_CLAUDE_LOG"], "a").write(f"check-listing merged={int(merged)} source={int(src)}\n")
+sys.exit(int(os.environ.get("FAKE_LISTING_RC", "0")))
+PY
+HF="$T/home-full"; mkdir -p "$HF/skills/mc" "$HF/plugins"
+printf -- '---\nname: mc\n---\nthe owner copy\n' > "$HF/skills/mc/SKILL.md"
+OLD="$T/old-stack"; mkdir -p "$OLD/build/skills/vercel-optimize"; echo '{}' > "$OLD/curation.json"
+ln -s "$OLD/build/skills/vercel-optimize" "$HF/skills/vercel-optimize"
+mkdir -p "$T/owner-skill"; ln -s "$T/owner-skill" "$HF/skills/owner-skill"
+printf '{"plugins": {"fp-check@trailofbits-curated": [{}], "differential-review@trailofbits-curated": [{}], "keep-me@elsewhere": [{}]}}\n' \
+  > "$HF/plugins/installed_plugins.json"
+PATH="$FB:$PATH" FAKE_CLAUDE_LOG="$T/claude.log" CLAUDE_HOME="$HF" "$FR/scripts/install.sh" >"$T/full.out" 2>&1 \
+  || { cat "$T/full.out"; fail "a full install with a fake claude exited non-zero"; }
+[ "$(readlink "$HF/skills/mc")" = "$FR/build/skills/mc" ] || fail "mc is not linked to the build"
+[ -z "$(find "$HF/skills" -mindepth 1 -maxdepth 1 ! -type l)" ] || fail "a real directory is left in skills/: $(find "$HF/skills" -mindepth 1 -maxdepth 1 ! -type l)"
+compgen -G "$HF/skills-archive/mc.pre-stack.*/SKILL.md" >/dev/null || fail "the owner's mc was not moved to skills-archive/"
+ok "linking over a real mc directory archives it outside skills/, so only the link loads"
+
+[ ! -e "$HF/skills/vercel-optimize" ] && [ ! -L "$HF/skills/vercel-optimize" ] || fail "a link to a skill the build dropped survived"
+[ -L "$HF/skills/owner-skill" ] || fail "the owner's own link was removed"
+grep -q 'fp-check@trailofbits-curated uninstalled' "$T/full.out" || { cat "$T/full.out"; fail "a dropped curated plugin was not uninstalled"; }
+! grep -q 'uninstall keep-me@elsewhere' "$T/claude.log" || fail "a plugin from another marketplace was uninstalled"
+ok "a dropped skill's link and a dropped curated plugin are retired; the owner's link and plugins stay"
+
+# ---------------------------------------------------------------- install runs the listing check last
+grep -q 'skill listing: not measured (LISTING_CHECK=skip)' "$T/full.out" || { cat "$T/full.out"; fail "LISTING_CHECK=skip was not reported"; }
+! grep -q '^check-listing' "$T/claude.log" || fail "LISTING_CHECK=skip still ran the listing check"
+ok "LISTING_CHECK=skip skips the listing check and says so"
+
+full() {   # full HOME [install.sh args]: a fresh log, the fake claude, and the listing check on
+  rm -f "$T/claude.log"
+  PATH="$FB:$PATH" FAKE_CLAUDE_LOG="$T/claude.log" LISTING_CHECK= CLAUDE_HOME="$1" "$FR/scripts/install.sh" "${@:2}" >"$T/full.out" 2>&1
+}
+HG="$T/home-guard"; mkdir -p "$HG"
+full "$HG" || { cat "$T/full.out"; fail "a full install with the listing check on exited non-zero"; }
+[ "$(tail -n 1 "$T/claude.log")" = "check-listing merged=1 source=0" ] \
+  || { cat "$T/claude.log"; fail "the listing check did not run last, after the config merge and before the source record"; }
+[ "$(cat "$HG/.agent-skill-stack-source")" = "$FR" ] || fail "a passing listing check did not let the install record its source"
+HG2="$T/home-guard2"; mkdir -p "$HG2"
+full "$HG2" --config-only || { cat "$T/full.out"; fail "--config-only with the listing check on exited non-zero"; }
+[ "$(cat "$T/claude.log")" = "check-listing merged=1 source=0" ] || { cat "$T/claude.log"; fail "--config-only did not end with the listing check"; }
+HG3="$T/home-guard3"; mkdir -p "$HG3"
+set +e; FAKE_LISTING_RC=1 full "$HG3"; rc=$?; set -e
+[ "$rc" = 1 ] || { cat "$T/full.out"; fail "a blocking listing check let the install exit $rc, want 1"; }
+grep -q 'Fix what BLOCK names' "$T/full.out" || { cat "$T/full.out"; fail "a blocking listing check did not say what to do"; }
+[ ! -e "$HG3/.agent-skill-stack-source" ] || fail "the install recorded its source although the listing check blocked"
+ok "install.sh and --config-only run the listing check last, and a blocking check fails the install"
+
+# ---------------------------------------------------------------- a plugin that fails to install
+# One failed plugin must not stop the run: the rest of the plugins, the config merge, the
+# listing check and the source record all still happen, and the run exits 1 at the end naming
+# what failed and how to retry.
+HP="$T/home-plugin-fail"; mkdir -p "$HP"
+set +e
+FAKE_CLAUDE_FAIL="compound-engineering@compound-engineering-plugin differential-review@trailofbits-curated" full "$HP"; rc=$?
+set -e
+[ "$rc" = 1 ] || { cat "$T/full.out"; fail "a failed plugin install exited $rc, want 1"; }
+for k in compound-engineering@compound-engineering-plugin differential-review@trailofbits-curated; do
+  grep -q "^   $k: install FAILED" "$T/full.out" || { cat "$T/full.out"; fail "the failure of $k was not reported where it happened"; }
+  sed -n '/^FAILED: /,$p' "$T/full.out" | grep -q "^   $k\$" || { cat "$T/full.out"; fail "the closing summary does not name $k"; }
+done
+grep -q "^Retry them with: $FR/scripts/install.sh --from-dev " "$T/full.out" || { cat "$T/full.out"; fail "the summary does not give the retry command, with the --from-dev the run used"; }
+! grep -q '^Done\.' "$T/full.out" || fail "a run with a failed plugin still said Done"
+grep -q "^plugin install frontend-design@claude-plugins-official " "$T/claude.log" || { cat "$T/claude.log"; fail "the install stopped before frontend-design"; }
+# After the first fork fails, the remaining changed forks are neither uninstalled nor reinstalled.
+for k in supply-chain-risk-auditor@trailofbits-curated aws-core@aws-curated; do
+  ! grep -q -E "^plugin (un)?install $k( |\$)" "$T/claude.log" || { cat "$T/claude.log"; fail "$k was touched after an earlier fork failed"; }
+  grep -q "^   ${k%@*}: changed, but not reinstalled" "$T/full.out" || { cat "$T/full.out"; fail "$k was not reported as kept"; }
+  sed -n '/^FAILED: /,$p' "$T/full.out" | grep -q "^   $k\$" || { cat "$T/full.out"; fail "the closing summary does not name $k for retry"; }
+done
+[ "$(tail -n 1 "$T/claude.log")" = "check-listing merged=1 source=0" ] || { cat "$T/claude.log"; fail "the listing check did not run after a failed plugin"; }
+[ "$(cat "$HP/.agent-skill-stack-source")" = "$FR" ] || fail "the source was not recorded after a failed plugin"
+python3 - "$FR/.install-state.json" <<'PY' || fail "the install record kept the failed plugin, so the next run would skip it"
+import json, sys
+s = json.load(open(sys.argv[1]))
+assert not {"differential-review", "supply-chain-risk-auditor", "aws-core"} & set(s), s
+PY
+full "$HP" || { cat "$T/full.out"; fail "the retry exited non-zero"; }
+for p in differential-review supply-chain-risk-auditor aws-core; do
+  grep -q "^   $p installed" "$T/full.out" || { cat "$T/full.out"; fail "the retry did not reinstall $p"; }
+done
+python3 -c 'import json,sys; assert "differential-review" in json.load(open(sys.argv[1]))' "$FR/.install-state.json" \
+  || fail "the retry did not record the reinstalled plugin"
+grep -q '^Done\.' "$T/full.out" || fail "the retry did not finish with Done"
+ok "a failed plugin install is reported, later forks are left alone, the run finishes and exits 1 naming them, and the retry installs them"
+
 # ---------------------------------------------------------------- bootstrap.sh --dry-run
 H4="$T/home4"; mkdir -p "$H4"; echo '{"theme":"light"}' > "$H4/settings.json"
 before="$(find "$H4" -type f -exec sha256sum {} + | sort)"
@@ -286,6 +478,24 @@ ok "--phase selects phases"
 set +e; "$R/scripts/bootstrap.sh" --bogus >/dev/null 2>&1; rc=$?; set -e
 [ "$rc" = 2 ] || fail "unknown argument exited $rc, want 2"
 ok "unknown argument exits 2"
+
+# ---------------------------------------------------------------- install source guard
+# install.sh makes its checkout live for every session, so a dirty checkout, or one that is not
+# the recorded install source, is refused without --from-dev.
+src_repo() { repo_copy "$1"; git -C "$1" init -q; git -C "$1" add -A;
+  git -C "$1" -c user.name=t -c user.email=t@example.invalid commit -qm init; }
+HS="$T/home-source"; mkdir -p "$HS"; SA="$T/src-a"; SB="$T/src-b"; src_repo "$SA"; src_repo "$SB"
+gmerge() { INSTALL_FROM_DEV=0 CLAUDE_HOME="$1" "$2/scripts/install.sh" --config-only ${3:-} >"$T/guard.out" 2>&1; }
+gmerge "$HS" "$SA" || { cat "$T/guard.out"; fail "first install from a clean checkout refused"; }
+[ "$(cat "$HS/.agent-skill-stack-source")" = "$SA" ] || fail "first install did not record its source"
+set +e; gmerge "$HS" "$SB"; rc=$?; set -e
+[ "$rc" = 1 ] && grep -q "installs from $SA" "$T/guard.out" || fail "install from a second checkout was not refused"
+echo dirty >> "$SA/src/claude-md-snippet.md"
+set +e; gmerge "$HS" "$SA"; rc=$?; set -e
+[ "$rc" = 1 ] && grep -q "uncommitted changes" "$T/guard.out" || fail "install from a dirty checkout was not refused"
+gmerge "$HS" "$SB" --from-dev || { cat "$T/guard.out"; fail "--from-dev did not allow a deliberate switch"; }
+[ "$(cat "$HS/.agent-skill-stack-source")" = "$SB" ] || fail "--from-dev did not make the checkout the source"
+ok "install refuses a dirty or non-source checkout; --from-dev switches on purpose"
 
 echo
 echo "$PASSED passed"
