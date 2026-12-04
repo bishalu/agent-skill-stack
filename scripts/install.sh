@@ -6,12 +6,114 @@ G="${CLAUDE_HOME:-$HOME/.claude}"
 
 # --config-only rewrites the CLAUDE.md block and the managed settings and nothing else:
 # no relinking, no plugin reinstall, so it is safe while a sandbox mounts the plugin caches.
+# --hooks is its own step, and opt-in, because the CE gate refuses commands: nobody should
+# acquire a hook that can deny their shell as a side effect of relinking skills.
 CONFIG_ONLY=0
-case "${1:-}" in
-  --config-only) CONFIG_ONLY=1 ;;
-  "") ;;
-  *) echo "usage: install.sh [--config-only]"; exit 2 ;;
-esac
+HOOKS=0
+DRY_RUN=0
+usage() { echo "usage: install.sh [--config-only] [--hooks] [--dry-run]"; exit 2; }
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --config-only) CONFIG_ONLY=1 ;;
+    --hooks) HOOKS=1 ;;
+    --dry-run) DRY_RUN=1 ;;
+    *) usage ;;
+  esac
+  shift
+done
+if [ "$DRY_RUN" = 1 ] && [ "$HOOKS" = 0 ]; then echo "--dry-run applies to --hooks"; usage; fi
+if [ "$DRY_RUN" = 1 ] && [ "$CONFIG_ONLY" = 1 ]; then
+  # --config-only writes; there is no dry run of it, and silently writing anyway while the
+  # command line says --dry-run is the worst of the three options.
+  echo "--dry-run cannot be combined with --config-only"; usage
+fi
+
+# The gate reads the skill through the link install.sh already makes, so there is one copy
+# of it and it is the one in this repo.
+GATE="$G/skills/dispatch-sandbox-agents/hooks/sandbox_ce_gate.py"
+
+register_gate() {
+echo "== CE gate hook (PreToolUse, Bash)"
+# A registered hook whose command is missing is worse than no hook: the harness runs it on
+# every Bash call, the interpreter exits non-zero, and settings.json claims a gate that
+# never gates. Link the skills first.
+if [ ! -e "$GATE" ]; then
+  echo "   refusing: $GATE does not exist. Run install.sh first to link the skills, then --hooks."
+  return 1
+fi
+# Merged, never replaced: the entry joins the existing Bash matcher's hooks beside whatever
+# is already there, and a rerun changes nothing. The write is a rename, because a running
+# Claude Code session reads this file.
+python3 - "$G/settings.json" "$GATE" "$DRY_RUN" <<'PY'
+import difflib, json, os, pathlib, shlex, sys, tempfile
+
+target, dry = pathlib.Path(sys.argv[1]), sys.argv[3] == "1"
+# Quoted, because a config directory with a space in it would otherwise register two
+# arguments and run neither.
+command = "python3 " + shlex.quote(sys.argv[2])
+raw = target.read_text() if target.exists() else ""
+try:
+    settings = json.loads(raw) if raw.strip() else {}
+except ValueError:
+    sys.exit(f"   {target}: not valid JSON; leaving the file untouched")
+if not isinstance(settings, dict):
+    sys.exit(f"   {target}: the top level is not an object; leaving the file untouched")
+hooks = settings.setdefault("hooks", {})
+if not isinstance(hooks, dict):
+    sys.exit(f"   {target}: hooks is not an object; leaving the file untouched")
+events = hooks.setdefault("PreToolUse", [])
+if not isinstance(events, list):
+    sys.exit(f"   {target}: hooks.PreToolUse is not a list; leaving the file untouched")
+
+bash = [m for m in events if isinstance(m, dict) and m.get("matcher") == "Bash"]
+for m in bash:
+    own = m.setdefault("hooks", [])
+    if not isinstance(own, list):
+        sys.exit(f"   {target}: a Bash matcher's hooks is not a list; leaving the file untouched")
+    mine = [h for h in own if isinstance(h, dict) and "sandbox_ce_gate.py" in str(h.get("command", ""))]
+    if mine:
+        if all(h.get("command") == command for h in mine):
+            what = "already registered, no change"
+        else:
+            for h in mine:
+                h["command"] = command
+            what = "updated the gate's command"
+        break
+else:
+    entry = {"type": "command", "command": command}
+    if bash:
+        bash[0].setdefault("hooks", []).append(entry)
+        what = "added the gate to the existing Bash matcher"
+    else:
+        events.append({"matcher": "Bash", "hooks": [entry]})
+        what = "added a Bash matcher carrying the gate"
+
+after = json.dumps(settings, indent=2, ensure_ascii=False) + "\n"
+if dry:
+    print(f"   would be: {what}")
+    for line in difflib.unified_diff(raw.splitlines(True), after.splitlines(True),
+                                     fromfile=str(target), tofile=f"{target} (after --hooks)"):
+        sys.stdout.write("   " + line if line.endswith("\n") else "   " + line + "\n")
+    print("   dry run: nothing written")
+    sys.exit(0)
+if after == raw:
+    print(f"   {what}: {target}")
+    sys.exit(0)
+target.parent.mkdir(parents=True, exist_ok=True)
+fd, tmp = tempfile.mkstemp(dir=target.parent, prefix=".settings.", suffix=".json")
+try:
+    with os.fdopen(fd, "w") as f:
+        f.write(after)
+    if target.exists():
+        os.chmod(tmp, target.stat().st_mode & 0o777)
+    os.replace(tmp, target)
+finally:
+    # After the rename tmp is gone; after a failed write it is removed here.
+    if os.path.exists(tmp):
+        os.unlink(tmp)
+print(f"   {what}: {target}")
+PY
+}
 
 merge_config() {
 echo "== global routing invariant"
@@ -100,8 +202,9 @@ print(f"   {added} entr{'y' if added == 1 else 'ies'} added to {target}")
 PY
 }
 
-if [ "$CONFIG_ONLY" = 1 ]; then
-  merge_config
+if [ "$CONFIG_ONLY" = 1 ] || [ "$HOOKS" = 1 ]; then
+  if [ "$CONFIG_ONLY" = 1 ]; then merge_config; fi
+  if [ "$HOOKS" = 1 ]; then register_gate || exit 1; fi
   exit 0
 fi
 

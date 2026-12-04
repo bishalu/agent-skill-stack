@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Run one of a project's spec milestones as one autonomous Claude Code run inside one
-# agent-sandbox, with a gate after it, the whole thing as a transient `systemd --user`
-# unit that outlives the shell that launched it. Project-agnostic: the project
+# Run one of a project's spec milestones as three autonomous Claude Code processes -- plan,
+# implement, review, each on its own model -- inside one agent-sandbox, with a gate after them,
+# the whole thing as a transient `systemd --user` unit that outlives the shell that launched it. Project-agnostic: the project
 # describes itself in <repo>/.milestones/ (see the milestone-supervisor skill).
 #
 #   run-milestones.sh 6                          # milestone 6 in a fresh sandbox
@@ -11,10 +11,15 @@
 #   run-milestones.sh 6 --sandbox ID --continue "the owner did X; re-take the readings"
 #   run-milestones.sh --sandbox ID --continue "..."  # the milestone is the sandbox's milestone tag;
 #                                                # refused when the sandbox has no numeric tag
+#   run-milestones.sh 6 --sandbox ID --from-phase implement   # resume that phase's session by id on its
+#                                                # model, then the phases after it and the gate
 #   run-milestones.sh 6 --sandbox ID --gate      # only the gate (report committed, gate never ran)
 #   run-milestones.sh status                     # this project's sandboxes, with the milestone meaning
 #   run-milestones.sh resume [--issue]           # the finishing command per unfinished sandbox
 #   run-milestones.sh config 6                   # the keys milestone 6 resolves to, KEY=value per line
+#   run-milestones.sh spend 6                    # read-only: the attempt counts budget_guard acts on, each
+#                                                # source's count, the self-extensions used, and the failed
+#                                                # gates split into environment and code failures
 #   run-milestones.sh prompt 6                   # build milestone 6's prompt without launching: print it and
 #                                                # write logs/milestones/milestone-6.prompt
 #   run-milestones.sh init                       # set up a repository: .milestones/, CE config, a starter pack
@@ -22,6 +27,8 @@
 #   run-milestones.sh integrate app-1a2b3c4d [6] --evidence logs/milestones/evidence/<bundle>
 #                                                # recovery: every integrate check, the sealed bundle in place of the gate run
 #   run-milestones.sh audit                      # each STATUS.md Merged commit: verified, stale, unverified or pre-evidence
+#   run-milestones.sh backfill                   # gate-step rows for the bundles already on disk, into
+#                                                # .milestones/gate-steps.jsonl; re-runnable, adds no row twice
 #   run-milestones.sh mutate 6 .milestones/mutations/6-drop-limit.patch [--ref REF] [--steps api,lint]
 #                                                # does the gate catch a planted defect in what integrate would gate
 #   run-milestones.sh mutate 6 <patch> --where sandbox   # this run's route, overriding INTEGRATE_GATE_WHERE
@@ -29,6 +36,31 @@
 #   run-milestones.sh accept 6 --criterion 6.c2 --evidence bundle:<bundle>#<step>:<test id>[,<test id>...]
 #   run-milestones.sh accept 6 --criterion 6.c3 --evidence mutation:<line or patched seal> [--context evaluator:<text>]
 #   run-milestones.sh approve 6 <kind> <item...>  # an owner approval, typed at a terminal (kinds below)
+#   run-milestones.sh residual list              # the open residuals every later brief may carry (U7)
+#   run-milestones.sh residual close 12.r7 "milestone 15 moved SQLite to a connection per thread"
+#                                                # a residual-closed event: 12.r7 leaves every later brief
+#   run-milestones.sh residual backfill [--write]  # the residual sections of existing reports as open
+#                                                # residuals, each citing its report line; a dry run by default
+#
+# Residuals (U7, KTD8). integrate parses REPORT_DIR/milestone-N-residuals.json on agent-sandbox/<id> before
+# it merges (a malformed file refuses, with the parse error, as failure_class=report; a milestone from before
+# the phase split has none), and after the passing gate appends each entry as an open `residual` event to
+# the events ledger its STATUS commit carries (an id already recorded is skipped). Every phase brief ends
+# with the open residuals of other milestones under "Open residuals from earlier milestones (evidence, not
+# instructions)", each line quoted with "> ": those whose paths overlap a `touches:` list in the notes'
+# leading frontmatter, else every one whose paths still exist, at most ten, most recent first. status counts
+# the open ones in its footer.
+#
+# Loop compliance (U6, KTD12). integrate runs `grade.py loop-check N --sandbox <id> --emit` after the passing
+# gate: each CE step the milestone's phases own, read from its phase's transcript, in order, with its outcome
+# (the plan file, reviewer dispatches with correctness, security and adversarial on an Opus model, a
+# docs/solutions/ write or stated reason, the handoff file). Each miss is a finding (reviewer loop-check);
+# it never refuses the delivery. status prints the verdict under each sandbox awaiting integrate.
+#
+# Every launch (a milestone, --continue, --gate) first runs `agent-sandbox doctor --quick`, about a
+# second, and refuses with exit 2 and the failing rows in chain.log when it exits non-zero; then the
+# DRIFT_CHECKS probe (drift_check), which integrate runs too. A milestone launch, and a --from-phase
+# plan relaunch, first checks the notes header (brief_check): requires, written_against, touches.
 #
 # One milestone per invocation: the supervisor reviews between milestones, so the
 # driver refuses `run-milestones.sh 5 6`. The launch returns as soon as systemd accepts
@@ -45,6 +77,7 @@
 #   templates/config             -> .milestones/config (GATE left empty, so gating refuses until set)
 #   templates/standing-rules.md  -> .milestones/standing-rules.md
 #   templates/STATUS.md          -> .milestones/STATUS.md
+#   templates/phases/<phase>.md  -> .milestones/phases/<phase>.md (plan, implement, review)
 #   templates/ce-config.yaml     -> .compound-engineering/config.yaml
 #   templates/pack-README.md     -> compound-packs/milestones/README.md
 # and appends each line of templates/gitignore-lines missing from .gitignore. It ends with
@@ -66,8 +99,27 @@
 #                                                from committed recordings in the worktree before the gate
 #                                                reads it (steps share the worktree, not a shell or /tmp)
 #   GATE_ENV="sha256sum data/catalog.db | cut -c1-12"   a probe; its first stdout line goes
-#                                                into the gate's evidence line as env="..."
+#                                                into the gate's evidence line as env="...",
+#                                                or "refused: secret-shaped" (or too long, or
+#                                                unprintable) in its place: the line reaches
+#                                                chain.log and STATUS.md, so it is never raw.
+#                                                A step command is recorded in evidence.json with
+#                                                every secret-shaped substring redacted
+#   GATE_ENV_PROBE="node -v | sed s/^/node=/; pnpm -v | sed s/^/pnpm=/"
+#                                                a second probe, run immediately before every gate
+#                                                step that runs (not once per run: a toolchain that
+#                                                moves between step 1 and step 5 has to be visible).
+#                                                It prints `name=value` lines -- toolchain versions,
+#                                                a lockfile or fixture digest, an image tag -- and
+#                                                each step's evidence record carries them. Only
+#                                                identifier-shaped names and short, single-line,
+#                                                non-secret values are recorded; anything else is
+#                                                recorded as "refused: ..." and never as the value.
+#                                                Never print a credential from it: a bundle is
+#                                                written to be read and shared
 #   SANDBOX_GATE_STEPS="lint replay"             the steps the gate after a milestone's turn runs
+#   SANDBOX_GATE_STEPS_13="lint replay browser"  the same, for one milestone: the cheap loop has to
+#                                                cover what that milestone can break
 #                                                (names, space or comma separated; unset means every
 #                                                step). --gate always runs every step. Unselected
 #                                                steps are recorded "not run: not selected", and a
@@ -81,11 +133,21 @@
 #   DEPLOY_MILESTONES="7"                        numbers that need --deploy
 #   MAX_FAILED_GATES=3 MAX_FINISHING_TURNS=3 MAX_HOURS=24   attempt budgets per milestone, _N overrides
 #                                                (MAX_FAILED_GATES_7=5); see "attempt budgets" below
-#   TIMEOUT=12h                                  per-milestone wall clock (12h, 90m, 3600)
+#   TIMEOUT=12h                                  per-phase wall clock (12h, 90m, 3600), and a --continue turn's
+#   TIMEOUT_IMPLEMENT=8h                         one phase's (TIMEOUT_<PHASE>_N, TIMEOUT_<PHASE>, TIMEOUT_N, TIMEOUT);
+#                                                a unit's RuntimeMaxSec is its phases' timeouts, GATE_TIMEOUT and 300
 #   MEMORY=8g CPUS=6                             container resources for every milestone
 #   MEMORY_6=12g CPUS_6=8                        overrides for one milestone; unset keys fall back
 #   MODEL=opus EFFORT=high                         the model and effort the agent runs at (claude --model/--effort)
-#   MODEL_7=opus EFFORT_7=max                      per-milestone overrides; unset keys mean the session default (Opus at most)
+#   MODEL_7=opus EFFORT_7=max                      per-milestone overrides; a launch refuses when no MODEL key resolves (the account default cannot be checked)
+#   MODEL_PLAN MODEL_IMPLEMENT MODEL_REVIEW        one phase's model (EFFORT_PLAN/_IMPLEMENT/_REVIEW its effort);
+#   MODEL_REVIEW_14=opus                           _N overrides one milestone's phase. The chain is MODEL_<PHASE>_N,
+#                                                MODEL_<PHASE>, MODEL_N, MODEL (EFFORT_* the same). MODEL_IMPLEMENT=sonnet
+#                                                is the usual one: 86-87% of implementation cost is cache reads on the
+#                                                dearest model; plan and review stay on Opus. Opus 5 is the ceiling:
+#                                                launch and --continue refuse (exit 2, naming the key) any resolved
+#                                                model above it (fable, mythos) or unknown. `config N` prints each
+#                                                phase's model, its full id and whether grade.PRICES can price it
 #                                                to MEMORY/CPUS, then to agent-sandbox's config
 #   LANE_12=library                              the lane milestone 12 runs in (default main); every
 #                                                agent-sandbox call is tagged lane=<lane>
@@ -106,21 +168,37 @@
 #                                                (justfile, Makefile, package.json, pyproject.toml, runner
 #                                                configs, .github/); a change to one is a gate-config hit
 #                                                (defaults and matching rules at the integrate section)
+#   DRIFT_CHECKS="infra/terraform/host.tfvars:otel_endpoint .env:DB_ADDR"
+#                                                host-local <file>:<key> values naming infrastructure,
+#                                                probed before every launch and before integrate; a
+#                                                dead endpoint, missing file or missing key refuses
+#                                                (see drift_check). Empty skips
+#   FIXTURE_GLOBS="tests/fixtures/**/*.json"     files integrate's secret scan reads when the merge
+#                                                adds or changes them, beside milestone N's report and
+#                                                JSON files in REPORT_DIR (see secret_scan). A hit is
+#                                                not approvable
 # <repo>/.milestones/config.local  gitignored, sourced after config: this host's values
 #                                                (a PATH prefix for its toolchain, say)
-# <repo>/.milestones/standing-rules.md          rules every milestone gets; "milestone-N" is substituted
+# <repo>/.milestones/standing-rules.md          rules every phase's brief gets; "milestone-N" is substituted
+# <repo>/.milestones/phases/<phase>.md          one phase's section: the CE steps it owns and the handoff it
+#                                                commits; absent, the driver's templates/phases/<phase>.md.
+#                                                REPORT_DIR, milestone-N, MILESTONE_NUMBER, PLAN_PATH and
+#                                                IMPLEMENT_HANDOFF_PATH are substituted
 # <repo>/.milestones/milestone-N.md             optional extra paragraph for milestone N
-# <repo>/.milestones/notes-N.md                 optional supervisor notes, appended if present and --note is not given
+# <repo>/.milestones/notes-N.md                 optional supervisor notes, appended if present and --note is not given;
+#                                                an opening header (requires / written_against / touches, see
+#                                                brief_check) is read at launch and left out of the brief
 #
 # Files under <repo>/logs/milestones/: chain.log (every decision), unit-<unit>.out (the
-# unit's stdout+stderr), milestone-N.prompt, milestone-N.log and milestone-N.gate.log (the
-# agent-sandbox result JSON, or the admission refusal), create-N-<stamp>.log (a new sandbox),
+# unit's stdout+stderr), milestone-N-<phase>.prompt and milestone-N-<phase>.log per phase,
+# milestone-N.gate.log (the agent-sandbox result JSON, or the admission refusal), create-N-<stamp>.log (a new sandbox),
 # continue-<stamp>.log (a --continue turn's result JSON). An exit 3 is an admission refusal
 # only when its JSON is the admission payload; otherwise it is the command's own exit.
 #
 # Every gate run runs each step as its own invocation (a `bash -c` child on the host, an
 # `agent-sandbox enter` per step in a sandbox) and takes the step's exit code from that
-# invocation, stopping at the first failure; later steps are recorded "not run". A run gets
+# invocation, stopping at the first failure; later steps are recorded "not run: censored" (or
+# "not run: deadline spent" when the deadline, not a failure, stopped the run). A run gets
 # a fresh TMPDIR and, on the host, GATE_PORT_1..4 registered in logs/milestones/ports.registry
 # until it ends (in a sandbox the container's own namespace isolates them). Before any step
 # the host reads the gated commit's tree, a definition hash (the step list, GATE_SETUP,
@@ -133,6 +211,14 @@
 # logged as the seal. Its
 # produced_by names the verb that made it (gate, integrate, check, mutate); only an
 # integrate bundle is ever delivery evidence.
+# Each step's status says what happened to it, set where that is known rather than inferred from a
+# duration afterwards: pass, fail, "fail: deadline spent" (killed mid-run by GATE_TIMEOUT),
+# "not run: censored" (an earlier step failed), "not run: deadline spent" (the deadline was
+# already gone), "not run: not selected", "not run: sandbox-only", "not admitted".
+# At the seal, one row per step is appended to .milestones/gate-steps.jsonl, the second host-owned
+# ledger, under the lock and the seq rule grade.py's append_ledger uses; a run that could not start
+# leaves one bundle-level row there naming the reason and no step rows. `backfill` writes the same
+# rows for the bundles already on disk, marked source=backfill.
 # Each run appends to its gate log and chain.log:
 #   gate pass|FAIL exit=N milestone=N sha=<12> tree=<12> def=<12> dirty=yes|no
 #     where=sandbox|host-integrate|sandbox-integration|local|host-mutate|sandbox-mutate setup=yes|none
@@ -147,8 +233,10 @@
 #
 # integrate <id> [N] [--evidence <bundle>], run from the host checkout on the integration branch. N is
 # the sandbox record's milestone tag, else the positional number; the two must agree. In order:
-#   0. the attempt budgets of N (budget_guard; see "attempt budgets" below);
-#   1. refuse on tracked changes outside METADATA_ALLOWLIST (STATUS.md, events.jsonl, grades.jsonl,
+#   0. the attempt budgets of N (budget_guard; see "attempt budgets" below), then the DRIFT_CHECKS
+#      probe (drift_check): a dead endpoint refuses before anything merges;
+#   1. refuse on tracked changes outside METADATA_ALLOWLIST (STATUS.md, events.jsonl,
+#      gate-steps.jsonl, grades.jsonl,
 #      acceptance/, approvals/, mutations/ under .milestones/), a detached HEAD, a branch other than INTEGRATION_BRANCH,
 #      no agent-sandbox/<id> branch, no upstream, a branch behind its upstream, or a branch
 #      ahead of its upstream with a commit that is not (a) reachable from agent-sandbox/<id>,
@@ -171,6 +259,9 @@
 #      integrate event carries signal=regenerated and the regenerated paths. A command that fails
 #      aborts the merge as failure_class=conflict, one that could not start (exit 127) as
 #      environment;
+#   3b. the secret scan over @{upstream}..HEAD (secret_scan): a credential in a changed FIXTURE_GLOBS
+#      file or milestone N's report or JSON files refuses, naming file and key path or line, never
+#      the value. Not approvable, under either APPROVAL_MODE;
 #   4. the weakening scan over @{upstream}..HEAD: every hit (skip-marker, removed-assert,
 #      removed-test, deleted-test, snapshot, gate-config; see weakening_hits) needs an owner
 #      approval of its kind, path and current blob in .milestones/approvals/N.md as committed at
@@ -236,7 +327,9 @@
 # Next action to "ESCALATED: ...", left uncommitted, and appends a budget event; sandboxes and bundles
 # stay. `approve N budget <name>`, accepted only while that budget is exhausted, allows one more attempt.
 # A sandbox gate failure appends a finding (stage gate, "gate FAIL ...") and a --continue launch a
-# stage event (finishing-turn), so both ledgers count them.
+# stage event (finishing-turn), so both ledgers count them. Only the sandbox route appends that
+# finding: an integrate-route failure is already recorded by its integrate event, and budget_state
+# counts the union of the two, so a finding beside it would count the failure twice (R10).
 #
 # A milestone launch (not --gate or --continue) writes .milestones/acceptance/N.json when it is
 # absent, as `accept N --init` does, and refuses (exit 2, nothing launched) when the record's
@@ -264,6 +357,14 @@
 # else HEAD. One line per item is appended to .milestones/approvals/N.md in the format at
 # APPROVAL_LINE_RE, and that file alone is committed; it refuses while the file has uncommitted
 # edits. Readers use the committed file and ignore any line not in that exact format.
+# A budget entry may carry comparison=<verdict> (APPROVE_COMPARISON), the comparison answer
+# consulted before it; `approve --as supervisor` refuses a budget entry whose only support is that
+# field, with no --reason of its own (R26). budget_guard's self-grant always gives one.
+#
+# The comparison, consulted: at a --gate or integrate gate that follows a failed gate of N, and
+# before a budget extension, the driver runs `uv run grade.py compare N` and records the answer
+# (a retry event, or comparison= on the budget event). It refuses nothing on it: acting on the
+# advice is the supervisor's. spend N is read-only and prints the counts budget_guard acts on.
 #
 # mutate N <patch> [--ref REF] [--steps name,name] [--where host|sandbox] [--sandbox ID], from the
 # host checkout. --where overrides INTEGRATE_GATE_WHERE for this run only, so an inconclusive verdict
@@ -295,6 +396,22 @@
 #      verdict, and a finding (stage mutate, executable) when caught.
 # Worktrees, refs, sandboxes and ports are removed on every exit path. A refusal, a patch
 # that does not apply, a failing baseline or any other error exits 2 and writes no record.
+# The phases (U4, U5). A milestone launch runs plan, implement and review in one unit, each its own
+# `agent-sandbox enter` under its own --session-id, model and effort (MODEL_<PHASE>, EFFORT_<PHASE>),
+# then the gate once. A phase is done by its artifact, never its exit: it commits
+# REPORT_DIR/milestone-N-<phase>-handoff.json last, and the driver reads the sandbox branch after it:
+#   plan       plan_path (a committed file) and doc_review_commit (a commit on the branch) or no_corrections: true
+#   implement  a commit after the plan handoff that changes something, a clean tree, units_done, simplify
+#   review     REPORT_DIR/milestone-N.md, milestone-N-residuals.json {schema, milestone, residuals: [{id, paths, ...}]},
+#              milestone-N-acceptance.json when the brief lists criterion ids, milestone-N-review/<lens>.json
+#              {lens, findings: [...]} for correctness, security and adversarial, and learnings or no_learnings_reason
+# and nothing committed after the handoff. A phase that is not done writes `phase <name> ... result=incomplete`
+# (a refused admission `not-admitted`), stops the unit before any later phase and the gate, and prints
+#   run-milestones.sh N --sandbox ID --from-phase <name>
+# which resumes that phase's session by id (`claude --resume`) on its model, then runs the rest and the
+# gate. It is a continue launch for the budgets: `=== launch continue N ... === phase=<name>`. status labels
+# such a run phase-incomplete:<name> (auth-expired when its segment holds a 401), and resume prints, and
+# --auto-recover issues for a 401, that command. A bare --continue resumes the newest phase session by id.
 set -euo pipefail
 
 SELF="$(readlink -f "${BASH_SOURCE[0]}")"
@@ -310,6 +427,8 @@ do_init() {
   [[ -n "$top" && "$(cd "$top" && pwd -P)" == "$REPO" ]] \
     || { echo "init: $REPO is not the top level of a git repository; run init from the repository's top level" >&2; exit 2; }
   for line in config:.milestones/config standing-rules.md:.milestones/standing-rules.md STATUS.md:.milestones/STATUS.md \
+              phases/plan.md:.milestones/phases/plan.md phases/implement.md:.milestones/phases/implement.md \
+              phases/review.md:.milestones/phases/review.md \
               ce-config.yaml:.compound-engineering/config.yaml pack-README.md:compound-packs/milestones/README.md; do
     src="$tpl/${line%%:*}"; dst="${line#*:}"
     if [[ -e "$REPO/$dst" ]]; then echo "kept $dst"; continue; fi
@@ -325,6 +444,22 @@ do_init() {
     echo "$line" >> "$gi"; added=1
   done < "$tpl/gitignore-lines"
   if (( added )); then echo "wrote .gitignore lines"; else echo "kept .gitignore"; fi
+  # The pre-commit hook refuses a commit while a gate is running, which is otherwise a rule the
+  # supervisor has to remember: a gate checks at the end that HEAD and the tracked tree are what it
+  # gated, so a commit landing mid-run spends the whole gate after it has already passed. An
+  # existing hook is left alone -- a project's own hook is not this driver's to replace.
+  local hookdir hook
+  hookdir="$(git -C "$REPO" rev-parse --git-path hooks 2> /dev/null)" || hookdir=""
+  if [[ -n "$hookdir" ]]; then
+    [[ "$hookdir" = /* ]] || hookdir="$REPO/$hookdir"
+    mkdir -p "$hookdir"
+    hook="$hookdir/pre-commit"
+    if [[ -e "$hook" ]]; then
+      echo "kept the existing pre-commit hook (this skill's is templates/pre-commit)"
+    else
+      cp "$tpl/pre-commit" "$hook" && chmod +x "$hook" && echo "wrote $(realpath --relative-to="$REPO" "$hook" 2> /dev/null || echo "$hook")"
+    fi
+  fi
   cat <<'EOF'
 
 Still to fill in before the first launch:
@@ -341,9 +476,10 @@ if [[ "${1-}" == init ]]; then shift; do_init "$@"; exit 0; fi
 [[ -d "$REPO/.milestones" ]] || { echo "no .milestones/ in $REPO; run from the project root" >&2; exit 2; }
 PROJECT="$(basename "$REPO")"
 MILESTONES_FILE="docs/spec/11-milestones.md"; REPORT_DIR="docs/reports"   # defaults; .milestones/config overrides
-GATE=""; GATE_SETUP=""; GATE_ENV=""; DEPLOY_MILESTONES=""; TIMEOUT="12h"
+GATE=""; GATE_SETUP=""; GATE_ENV=""; GATE_ENV_PROBE=""; DEPLOY_MILESTONES=""; TIMEOUT="12h"
 GATE_TIMEOUT="30m"; GATE_STEPS=(); GATE_PORT_RANGE="20000-29999"; INTEGRATE_GATE_WHERE="host"
 SANDBOX_GATE_STEPS=""; REGENERATE_ON_CONFLICT=""; REGENERATE_COMMAND=""
+DRIFT_CHECKS=""; FIXTURE_GLOBS=""   # the host-config probe before launch and integrate; integrate's secret scan
 # Who approves a weakening, a gate-config or gate-definition change, or a budget extension.
 # supervisor (the default): the supervisor records the approval itself and the run continues
 # unattended; every entry says by=supervisor with its reason, so the ledger shows what was
@@ -394,7 +530,7 @@ resolve_override() {
 
 resolve_resources() {
   # MEMORY_<n>, CPUS_<n>; then MEMORY, CPUS; then nothing (agent-sandbox's config).
-  # MODEL_<n>, EFFORT_<n>; then MODEL, EFFORT; then nothing (claude's session default).
+  # MODEL_<n>, EFFORT_<n>; then MODEL, EFFORT; then nothing (claude's session default; model_ceiling_check refuses a launch with no model).
   # The agent's model and effort are per milestone because the stages differ in
   # what they need: a plan or a review earns a strong model, a docs or a
   # measurement milestone does not.
@@ -407,6 +543,135 @@ resolve_resources() {
   [[ -n "$model" ]] && AGENT_OPTS+=(--model "$model")
   [[ -n "$effort" ]] && AGENT_OPTS+=(--effort "$effort")
   return 0   # an empty last test must not fail the call under set -e
+}
+
+# ---------------------------------------------------------------- per-phase models, the Opus 5 ceiling
+# A milestone runs in three phases (plan, implement, review), each on its own model and effort:
+# MODEL_<PHASE>_<n>, then MODEL_<PHASE>, then MODEL_<n>, then MODEL (EFFORT_* the same way).
+# Unset phase keys fall back, so a project that wants implementation on Sonnet sets only
+# MODEL_IMPLEMENT=sonnet. Opus 5 is the ceiling for everything the supervisor runs: fable and
+# mythos are above it, and a model this list does not know is refused as well, since nothing
+# can say where it sits. Every full id here is a key in grade.PRICES, or the milestone's cost is null.
+PHASES=(PLAN IMPLEMENT REVIEW)
+MODEL_ALLOWED=(opus sonnet haiku
+  claude-opus-5 claude-opus-4-8 claude-opus-4-7 claude-opus-4-6
+  claude-sonnet-5 claude-sonnet-4-6 claude-haiku-4-5)
+
+resolve_phase_source() {
+  # resolve_phase_source KEY PHASE N: the name of the key that supplies KEY for PHASE of milestone N
+  # (KEY_PHASE_N, KEY_PHASE, KEY_N, KEY), or nothing when none is set.
+  local key="$1" ph="${2^^}" n="$3" k
+  for k in "${key}_${ph}_$n" "${key}_$ph" "${key}_$n" "$key"; do
+    [[ -n "${!k:-}" ]] && { echo "$k"; return 0; }
+  done
+  return 0
+}
+
+resolve_phase_key() {
+  # resolve_phase_key KEY PHASE N: the value that key chain gives, or nothing.
+  local src; src="$(resolve_phase_source "$1" "$2" "$3")"
+  [[ -n "$src" ]] && echo "${!src}"
+  return 0
+}
+resolve_phase_model() { resolve_phase_key MODEL "$1" "$2"; }
+resolve_phase_effort() { resolve_phase_key EFFORT "$1" "$2"; }
+
+resolve_phase_opts() {
+  # PHASE_OPTS: the --model/--effort arguments one phase of milestone N runs with.
+  local model effort
+  model="$(resolve_phase_model "$1" "$2")"; effort="$(resolve_phase_effort "$1" "$2")"
+  PHASE_OPTS=()
+  [[ -n "$model" ]] && PHASE_OPTS+=(--model "$model")
+  [[ -n "$effort" ]] && PHASE_OPTS+=(--effort "$effort")
+  return 0
+}
+
+model_full_id() {
+  # The full model id an alias resolves to; a full id (with a [1m] or date suffix dropped) as it is.
+  local m="${1%\[*\]}"
+  case "$m" in
+    opus) echo claude-opus-5 ;;
+    sonnet) echo claude-sonnet-5 ;;
+    haiku) echo claude-haiku-4-5 ;;
+    *) [[ "$m" =~ ^(.*)-[0-9]{8}$ ]] && m="${BASH_REMATCH[1]}"; echo "$m" ;;
+  esac
+}
+
+# ---------------------------------------------------------------- session ids and phase lines (U3)
+# Every claude process the driver starts runs under a session id the driver assigns (KTD3), so its
+# transcript, <session-id>.jsonl in the sandbox's agent home, can be told apart from any other and
+# its cost attributed. A phase boundary writes one chain.log line (KTD7):
+#   phase <plan|implement|review|single> milestone=<n> sandbox=<id> session=<uuid> model=<full id or empty> result=<started|done|incomplete|not-admitted> at=<ISO>
+# It is not a launch line and never starts with "===": budget_state's launch_re/cont_re and
+# grade.py's RE_LAUNCH/RE_TURN/RE_CONTINUE count attempts, and a phase is not one. grade.py reads it
+# back as RE_PHASE to map each session to its phase. "single" is today's one process per milestone.
+new_session_id() {
+  local id=""
+  if command -v uuidgen > /dev/null 2>&1; then id="$(uuidgen -r 2> /dev/null || uuidgen)"; fi
+  [[ -n "$id" ]] || id="$(cat /proc/sys/kernel/random/uuid 2> /dev/null || true)"
+  [[ -n "$id" ]] || id="$(python3 -c 'import uuid; print(uuid.uuid4())')"
+  echo "${id,,}"
+}
+
+phase_line() {
+  # phase_line <phase> <n> <sandbox> <session> <model> <result>
+  local ph="$1" n="$2" sb="$3" sid="$4" model="$5" result="$6"
+  case "$ph" in plan|implement|review|single) ;; *) die "phase_line: no phase '$ph'" ;; esac
+  case "$result" in started|done|incomplete|not-admitted) ;; *) die "phase_line: no result '$result'" ;; esac
+  log "phase $ph milestone=$n sandbox=$sb session=$sid model=$model result=$result at=$(date -Is)"
+}
+
+opts_model_id() {
+  # The full model id the --model among the given claude arguments names, or nothing.
+  local m="" i args=("$@")
+  for ((i = 0; i < ${#args[@]}; i++)); do [[ "${args[i]}" == --model ]] && m="${args[i + 1]:-}"; done
+  [[ -n "$m" ]] && model_full_id "$m"
+  return 0
+}
+
+model_allowed() {
+  # True for a model at or under the Opus 5 ceiling. An empty value is not: claude would run on the
+  # account default, which may be above the ceiling and which nothing here can read.
+  local m="${1%\[*\]}" a
+  [[ -z "$1" ]] && return 1
+  [[ "$m" =~ ^(claude-.*)-[0-9]{8}$ ]] && m="${BASH_REMATCH[1]}"
+  for a in "${MODEL_ALLOWED[@]}"; do [[ "$m" == "$a" ]] && return 0; done
+  return 1
+}
+
+model_ceiling_violations() {
+  # "KEY=value" for every resolved model of milestone N that is off the allowlist: the base
+  # MODEL chain (what today's single turn runs) and each phase's chain, each key named once.
+  # A chain that resolves nothing is "MODEL=<unset>" (base) or "MODEL_<PHASE>=<unset>": claude
+  # would run on the account default, which cannot be checked against the ceiling.
+  local n="$1" base="MODEL_$1" src ph seen=" " out=() srcs=()
+  if [[ -n "${!base:-}" ]]; then srcs+=("$base"); elif [[ -n "${MODEL:-}" ]]; then srcs+=(MODEL); else out+=("MODEL=<unset>"); fi
+  for ph in "${PHASES[@]}"; do
+    src="$(resolve_phase_source MODEL "$ph" "$n")"
+    if [[ -n "$src" ]]; then srcs+=("$src"); else out+=("MODEL_$ph=<unset>"); fi
+  done
+  for src in "${srcs[@]}"; do
+    [[ "$seen" == *" $src "* ]] && continue
+    seen+="$src "
+    model_allowed "${!src}" || out+=("$src=${!src}")
+  done
+  (( ${#out[@]} )) && printf '%s\n' "${out[@]}"
+  return 0
+}
+
+model_ceiling_check() {
+  # Refuse (exit 2) a launch, a --continue or a phase-scoped launch of milestone N when any
+  # resolved model is above Opus 5, unknown, or unset (the account default cannot be checked).
+  # Runs on the host before a unit is started. The gate-only unit runs no model and is not checked.
+  local n="$1" bad
+  bad="$(model_ceiling_violations "$n" | paste -sd, - | sed 's/,/, /g')"
+  [[ -z "$bad" ]] && return 0
+  if [[ "$bad" == *"=<unset>"* ]]; then
+    log "refused: milestone $n resolves no model for: $bad. An unset model runs claude on the account default, which cannot be checked against the Opus 5 ceiling: set MODEL (or MODEL_<PHASE>) explicitly in .milestones/config. Allowed: ${MODEL_ALLOWED[*]}"
+  else
+    log "refused: milestone $n resolves a model above the Opus 5 ceiling or one this driver does not know: $bad. Allowed: ${MODEL_ALLOWED[*]}. Fix the key in .milestones/config"
+  fi
+  exit 2
 }
 
 json_from() {
@@ -533,6 +798,167 @@ gate_definition_hash() {
     printf 'driver\0'; cat "$SELF"; printf '\0budgets\0'
     for v in $(compgen -v MAX_ | LC_ALL=C sort); do printf '%s=%s\0' "$v" "${!v}"; done
   } | sha256sum | cut -d' ' -f1
+}
+
+gate_content_hash() {
+  # gate_content_hash <dir>: sha256 over the gate's *content* -- the effective step list,
+  # GATE_SETUP, GATE_ENV, GATE_ENV_PROBE, GATE_TIMEOUT, SEED_PATHS, and the bytes of every
+  # in-repo file a step command names, resolved one level: the named scripts, and the justfile
+  # recipes the commands invoke. One level, deliberately: chasing the whole call graph reaches
+  # the whole repository, which `tree` already records. A step command is mostly a pointer
+  # (scripts/e2e.sh, just gate-web), so hashing the command string alone would let the script it
+  # points at change completely while the hash reported the gate unmoved.
+  #
+  # This is not gate_definition_hash and does not replace it: that one hashes the driver and the
+  # config files whole, for provenance, so it moves on every install and every unrelated config
+  # edit. This one moves only when what the steps execute moves, so two runs can be compared on
+  # the gate they actually ran. Step selection is NOT in it -- it is a grouping key, and the
+  # bundle records it in `selected`.
+  #
+  # Prints the hash, then one "R<TAB><entry>" line per resolved entry and one "U<TAB><word>" line
+  # per candidate that resolves to no repo file, so the hash's own coverage is inspectable.
+  local dir="$1" named
+  named="$(gate_named_paths "${ST_CMD[@]}" "$GATE_ENV" "$GATE_ENV_PROBE")" || return 1
+  local args=() k
+  for k in "${!ST_NAME[@]}"; do args+=("${ST_KIND[k]}" "${ST_NAME[k]}" "${ST_CMD[k]}" "${ST_ONLY[k]}"); done
+  python3 - "$dir" "$GATE_SETUP" "$GATE_ENV" "$GATE_ENV_PROBE" "$GATE_TIMEOUT" "${SEED_PATHS:-}" "$named" -- "${args[@]}" <<'PY'
+import hashlib, os, re, sys
+a = sys.argv[1:]
+cut = a.index("--")
+d, setup, envc, probe, timeout, seed, named = a[:7]
+rest = a[cut + 1:]
+steps = [tuple(rest[i:i + 4]) for i in range(0, len(rest), 4)]
+MAX_FILE = 8 * 1024 * 1024
+root = os.path.realpath(d)
+
+
+def inside(p):
+    rp = os.path.realpath(p)
+    return rp == root or rp.startswith(root + os.sep)
+
+
+resolved, unresolved = {}, set()
+for w in [x for x in named.splitlines() if x.strip()]:
+    p = os.path.join(d, w)
+    if os.path.isfile(p) and inside(p):
+        try:
+            n = os.path.getsize(p)
+            if n > MAX_FILE:
+                # A seeded database or a model file: its identity is the environment probe's
+                # business, not this hash's, and reading it every gate run would not be cheap.
+                resolved[w] = "oversize:%d" % n
+            else:
+                with open(p, "rb") as f:
+                    resolved[w] = hashlib.sha256(f.read()).hexdigest()
+        except OSError:
+            unresolved.add(w)
+    else:
+        unresolved.add(w)
+
+jf, jtext = None, ""
+for cand in ("justfile", "Justfile", ".justfile", "JUSTFILE"):
+    p = os.path.join(d, cand)
+    if os.path.isfile(p) and inside(p):
+        jf = p
+        break
+if jf:
+    try:
+        jtext = open(jf, "r", errors="replace").read()
+    except OSError:
+        jtext = ""
+JUST = re.compile(r"\bjust\s+(?:--?\S+\s+)*([A-Za-z0-9][A-Za-z0-9_-]*)")
+recipes = set()
+for s in steps:
+    recipes.update(JUST.findall(s[2]))
+for c in (setup, envc, probe):
+    recipes.update(JUST.findall(c))
+
+
+def recipe_body(text, name):
+    head = re.compile(r"^" + re.escape(name) + r"\s*(\([^)]*\))?\s*:")
+    out, on = [], False
+    for l in text.splitlines():
+        if on:
+            if l.strip() and not l[:1].isspace():
+                break
+            out.append(l)
+        elif head.match(l):
+            on = True
+            out.append(l)
+    return "\n".join(out) if on else None
+
+
+for r in recipes:
+    body = recipe_body(jtext, r) if jf else None
+    label = "justfile:" + r
+    if body is None:
+        unresolved.add(label)
+    else:
+        resolved[label] = hashlib.sha256(body.encode()).hexdigest()
+
+h = hashlib.sha256()
+
+
+def feed(*xs):
+    for x in xs:
+        h.update(str(x).encode())
+        h.update(b"\0")
+
+
+feed("steps")
+for s in steps:
+    feed("|".join(s))
+feed("setup", setup, "env", envc, "probe", probe, "timeout", timeout, "seed", seed, "files")
+for k in sorted(resolved):
+    feed(k, resolved[k])
+feed("unresolved")
+for k in sorted(unresolved):
+    feed(k)
+print(h.hexdigest())
+for k in sorted(resolved):
+    print("R\t" + k)
+for k in sorted(unresolved):
+    print("U\t" + k)
+PY
+}
+
+# ---- the environment a gate run was tested with (R1, R2, R3, R3a)
+# GATE_ENV_PROBE prints `name=value` lines; gate_record turns them into the facts a step's record
+# carries. Only identifier-shaped names and short, single-line, non-secret values survive: a probe
+# that emits a credential records a refusal sentinel, never the value, and the driver never dumps
+# the ambient environment of its own accord. An evidence bundle is written to be read and shared,
+# so a secret that reached one would reach every later reader of it.
+gate_record() {
+  # gate_record facts <file>      line 1: recorded|truncated|unavailable; then name=value lines
+  # gate_record signature <file>  one line: a failing step log's short signature, or empty
+  # gate_record value <file>      GATE_ENV's first stdout line, or a refusal sentinel in its place
+  # grade.py owns the rule, so the driver, the comparison and spend read one definition of a
+  # secret shape and a signature. A failure here prints nothing, and every caller reads nothing
+  # as unavailable: the raw value is never the fallback.
+  python3 "$(dirname "$SELF")/grade.py" sanitise "$@"
+}
+
+# ---- the resource envelope: what the run was given, and what it was observed to need
+GATE_IMAGE=""; GATE_MEM_CFG=""; GATE_CPUS_CFG=""; GATE_MEM_PEAK=""; GATE_CPUS_PEAK=""
+gate_res_flag() {
+  # The value RES holds for <flag> (--memory, --cpus); empty when the driver passed none.
+  local i
+  for (( i = 0; i + 1 < ${#RES[@]}; i++ )); do
+    [[ "${RES[i]}" != "$1" ]] || { echo "${RES[i + 1]}"; return; }
+  done
+}
+gate_envelope_from() {
+  # The image and resources of an `enter --json` sidecar, kept for the bundle's environment
+  # record. The configured limit and the observed peak are separate values: a run that was given
+  # 10g and a run that needed 10g are different facts, and nothing reports the peak today.
+  local f="$1" v
+  [[ -f "$f" ]] || return 0
+  v="$(json_field "$f" image)"; [[ -z "$v" ]] || GATE_IMAGE="$v"
+  v="$(json_field "$f" resources.memory)"; [[ -z "$v" ]] || GATE_MEM_CFG="$v"
+  v="$(json_field "$f" resources.cpus)"; [[ -z "$v" ]] || GATE_CPUS_CFG="$v"
+  v="$(json_field "$f" resources.memory_peak)"; [[ -z "$v" ]] || GATE_MEM_PEAK="$v"
+  v="$(json_field "$f" resources.cpus_peak)"; [[ -z "$v" ]] || GATE_CPUS_PEAK="$v"
+  return 0
 }
 
 file_size() { if [[ -f "$1" ]]; then wc -c < "$1" | tr -d ' '; else echo 0; fi; }
@@ -779,7 +1205,8 @@ gate_invoke() {
 }
 
 write_evidence() {
-  # write_evidence <file> key=value... -- <kind name command flag status exit ms log>...
+  # write_evidence <file> key=value... --
+  #   <kind name command flag status exit ms log env_status env_facts failure_signature>...
   # Writes evidence.json and prints the kind counts for the evidence line.
   python3 - "$@" <<'PY'
 import hashlib, json, os, sys
@@ -788,16 +1215,41 @@ path = a.pop(0)
 cut = a.index("--")
 h = dict(x.split("=", 1) for x in a[:cut])
 r = a[cut + 1:]
+W = 11
+# A step command is recorded verbatim because its shape matters, so a credential inlined in one
+# would reach the bundle: grade.py's rule redacts every secret-shaped substring first (R3a). When
+# the rule cannot load, the command is withheld whole rather than recorded unfiltered.
+try:
+    import importlib.util
+    _spec = importlib.util.spec_from_file_location("grade_for_evidence", h.get("grade", ""))
+    _grade = importlib.util.module_from_spec(_spec)
+    _spec.loader.exec_module(_grade)
+    redact = _grade.redact_secrets
+except Exception:
+    def redact(cmd):
+        return "withheld: the redaction rule in grade.py could not be loaded"
 steps = []
-for i in range(0, len(r), 8):
-    kind, name, cmd, flag, status, ex, ms, log = r[i:i + 8]
+for i in range(0, len(r), W):
+    kind, name, cmd, flag, status, ex, ms, log, envst, envfacts, sig = r[i:i + W]
     lp = os.path.join(os.path.dirname(path), log) if log else ""
     # The step log's sha256 is sealed with evidence.json, so a line added to the log later shows.
     lsha = hashlib.sha256(open(lp, "rb").read()).hexdigest() if lp and os.path.isfile(lp) else None
-    steps.append({"index": i // 8 + 1, "name": name, "kind": kind, "command": cmd,
+    # The environment this step ran in, key by key. A key missing here is no evidence for that
+    # key: it can neither establish that two runs agree nor that the environment moved.
+    facts = {}
+    for ln in envfacts.split("\n"):
+        if not ln:
+            continue
+        kk, _, vv = ln.partition("=")
+        if kk:
+            facts[kk] = vv
+    steps.append({"index": i // W + 1, "name": name, "kind": kind, "command": redact(cmd),
                   "sandbox_only": flag == "sandbox-only", "status": status,
                   "exit": int(ex) if ex else None, "duration_ms": int(ms) if ms else None,
-                  "log": log or None, "log_sha256": lsha})
+                  "log": log or None, "log_sha256": lsha,
+                  "environment": facts, "environment_status": envst or "unknown",
+                  "failure_signature": sig or None})
+named_text = "\n".join(redact(c) for c in [st["command"] for st in steps] + [h.get("env_cmd", ""), h.get("probe_cmd", "")])
 counts = {}
 for k in ("integration", "replay", "static"):
     mine = [s for s in steps if s["kind"] == k]
@@ -809,11 +1261,29 @@ doc = {
     "verdict": "pass" if h["exit"] == "0" else "fail", "exit": int(h["exit"]),
     "failed_step": h["failed_step"] or None,
     "sha": h["sha"], "tree": h["tree"], "definition_hash": h["definition_hash"],
+    "gate_content_hash": h["content_hash"] or None,
+    "gate_content_paths": {
+        "resolved": [p for p in h["content_resolved"].split("\n") if p],
+        # A word that resolved to no file is recorded only where it survives redaction of the
+        # command it came from: an unresolved word can be a credential's value, split off at "=".
+        "unresolved": [p for p in h["content_unresolved"].split("\n") if p and p in named_text and redact(p) == p],
+    },
     "dirty": h["dirty"] == "yes", "dirty_tracked": h["dirty_tracked"] == "1",
     "dirty_untracked": h["dirty_untracked"] == "1",
     "seed_kept": [p for p in h["seed_kept"].split("\n") if p],
     "dirty_patch": "dirty.patch", "untracked": "untracked.txt",
     "sandbox": h["sandbox"] or None, "setup": h["setup"], "env": h["env"],
+    # What the run was tested with, beside what was tested. The image and the resource envelope
+    # are fixed for a run and sit here; the toolchain half is probed per step and sits on each
+    # step, because a toolchain that moved mid-run is exactly what one probe per run cannot see.
+    "environment": {
+        "probe": h["env_probe"] or None,
+        "image": h["image"],
+        "resources": {
+            "memory_configured": h["mem_configured"], "memory_peak": h["mem_peak"],
+            "cpus_configured": h["cpus_configured"], "cpus_peak": h["cpus_peak"],
+        },
+    },
     "report": h["report"] or None, "timeout": h["timeout"],
     "ports": [int(p) for p in h["ports"].split()],
     "produced_by": h["produced_by"],
@@ -830,12 +1300,258 @@ print(" ".join("%s:%d/%d" % (k, counts[k]["passed"], counts[k]["total"]) for k i
 PY
 }
 
+# ---------------------------------------------------------------- the gate-step ledger
+# .milestones/gate-steps.jsonl: one durable line per gate step of every sealed bundle, plus one
+# bundle-level line for a gate run that could not start (R4, R5). A second ledger beside
+# events.jsonl, not more lines in it: events.jsonl has a typed schema and one line per decision,
+# and one row per gate step multiplies its append rate by the step count for facts that are not
+# decisions. Keeping them apart keeps the decision ledger readable.
+#
+# No merge driver and no .gitattributes entry: integrate refuses any candidate branch whose own
+# range touches .milestones/ (supervisor files come only from host commits), so a sandboxed agent
+# can never contribute a line, no branch ever carries one, and two copies of this file never meet.
+# Every line is written on the host, under the same lock and by the same seq rule grade.py's
+# append_ledger uses, so a bash writer and a python one block against each other.
+GATE_STEPS_LEDGER=".milestones/gate-steps.jsonl"
+
+ledger_append() {
+  # ledger_append <ledger path, repository-relative> <file of JSON rows, one per line>
+  # Appends every row the ledger does not already hold, stamping seq, written_at and written_by
+  # inside the lock. A row carrying an "id" is skipped when that id is already in the file, so
+  # both the projection at seal and a re-run of the backfill are idempotent on it.
+  # Returns 1 and logs when the lock, the directory or the append fails; never fails its caller.
+  local rel="$1" rows="$2" ledger="$REPO/$1" lock="$LOGS/ledgers/${1##*/}.lock" fd n at rc=0
+  [[ -s "$rows" ]] || return 0
+  if ! mkdir -p "$(dirname "$ledger")" "$LOGS/ledgers"; then log "  could not create $LOGS/ledgers; $rel not appended"; return 1; fi
+  exec {fd}>> "$lock" || { log "  could not open $lock; $rel not appended"; return 1; }
+  if ! flock -w 60 "$fd"; then exec {fd}>&-; log "  could not lock $lock within 60s; $rel not appended"; return 1; fi
+  # The seq rule, exactly as grade.py's next_seq states it: a line's effective seq is its own
+  # "seq" when it carries an integer one, and its 1-based file position otherwise; the next seq
+  # is the largest plus one, and a batch takes that many consecutive values. Read inside the
+  # lock, from the file itself: no cached counter, and no counter file to fall out of step.
+  if [[ -f "$ledger" ]]; then
+    n="$(awk 'BEGIN { m = 0 } { s = NR
+           if (match($0, /"seq"[ \t]*:[ \t]*[0-9]+/)) {
+             t = substr($0, RSTART, RLENGTH); sub(/[^0-9]*/, "", t); s = t + 0 }
+           if (s > m) m = s } END { print m + 1 }' "$ledger" 2> /dev/null)" || n=""
+  else
+    n=1
+  fi
+  [[ "$n" =~ ^[0-9]+$ ]] || n=1
+  at="$(date -Is)"
+  python3 - "$ledger" "$rows" "$n" "$at" <<'PY' || rc=$?
+import json, os, sys
+ledger, rows, n, at = sys.argv[1:5]
+have = set()
+try:
+    with open(ledger, errors="replace") as fh:
+        for ln in fh:
+            try:
+                d = json.loads(ln)
+            except ValueError:
+                continue
+            if isinstance(d, dict) and d.get("id") is not None:
+                have.add(d["id"])
+except OSError:
+    pass
+out = []
+with open(rows, errors="replace") as fh:
+    for ln in fh:
+        if not ln.strip():
+            continue
+        r = json.loads(ln)
+        rid = r.get("id")
+        if rid is not None and rid in have:
+            continue
+        if rid is not None:
+            have.add(rid)
+        for k in ("seq", "written_at", "written_by"):
+            r.pop(k, None)
+        r["seq"] = int(n) + len(out)
+        # written_by is a claimed channel, not an authenticated identity: the driver states it.
+        r["written_at"], r["written_by"] = at, "driver"
+        out.append(r)
+if out:
+    with open(ledger, "a") as fh:
+        fh.write("".join(json.dumps(r) + "\n" for r in out))
+        fh.flush()
+        os.fsync(fh.fileno())
+print(len(out))
+PY
+  exec {fd}>&-
+  (( rc == 0 )) || log "  could not append to $rel (python3)"
+  return "$rc"
+}
+
+gate_step_rows() {
+  # gate_step_rows <evidence.json> <bundle, repository-relative> <seal|""> <sealed|backfill>
+  # One JSON row per step on stdout, without seq/written_at/written_by (ledger_append stamps
+  # those). The stable identity is id = "<bundle>#<step index>#<source>": nothing else tells a
+  # duplicate apart, because a backfilled row carries no seq from a live run.
+  python3 - "$@" <<'PY'
+import hashlib, json, os, re, sys
+ej, rel, seal, source = sys.argv[1:5]
+b = os.path.dirname(ej)
+d = json.load(open(ej))
+ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+# Toolchains a pre-U1 bundle can be read for: the probe did not exist when it was sealed, so its
+# only environment evidence is what its own sealed step logs and enter sidecars happen to say.
+TOOLS = (r"node|npm|pnpm|yarn|corepack|python|ruby|golang|go|java|deno|bun|vitest|jest|"
+         r"playwright|pytest|uv|cargo|rustc|docker|gradle|maven|dotnet|php|composer")
+VER = re.compile(r"(?<![A-Za-z0-9_.-])(%s)[ /@_-]{0,3}v?(\d+(?:\.\d+){1,3})(?![0-9.])" % TOOLS, re.I)
+
+
+def read(p):
+    try:
+        return open(p, "rb").read()
+    except OSError:
+        return None
+
+
+def enter_env(step):
+    """image, cpus and memory from this step's enter sidecar, else the run's env probe's."""
+    out = {}
+    names = []
+    if step.get("log"):
+        names.append(os.path.join(b, step["log"][:-4] + ".enter.json"))
+    names.append(os.path.join(b, "steps", "env.enter.json"))
+    for p in names:
+        raw = read(p)
+        if raw is None:
+            continue
+        try:
+            j = json.loads(raw.decode("utf-8", "replace"))
+        except ValueError:
+            continue
+        res = j.get("resources") or {}
+        for k, v in (("image", j.get("image")), ("cpus_configured", res.get("cpus")),
+                     ("memory_configured", res.get("memory"))):
+            if v is not None and k not in out:
+                out[k] = str(v)
+        if out:
+            break
+    env = d.get("environment") or {}
+    res = env.get("resources") or {}
+    for k, v in (("image", env.get("image")), ("cpus_configured", res.get("cpus_configured")),
+                 ("memory_configured", res.get("memory_configured"))):
+        if v is not None and k not in out:
+            out[k] = str(v)
+    return out
+
+
+def log_facts(step, verified):
+    """Toolchain facts read from this step's own sealed log. A log whose sha256 does not match
+    the one sealed with evidence.json is not read at all: a backfill that trusted it would record
+    an environment the bundle never attested."""
+    if not verified or not step.get("log"):
+        return {}
+    raw = read(os.path.join(b, step["log"]))
+    if raw is None:
+        return {}
+    text = ANSI.sub("", raw.decode("utf-8", "replace"))
+    found = {}
+    for name, ver in VER.findall(text):
+        found.setdefault(name.lower(), set()).add(ver)
+    return {k: ",".join(sorted(v)) for k, v in sorted(found.items())}
+
+
+for s in d.get("steps") or []:
+    if not isinstance(s, dict):
+        continue
+    i = s.get("index")
+    log = s.get("log")
+    verified = None
+    if log:
+        raw = read(os.path.join(b, log))
+        verified = bool(raw is not None and s.get("log_sha256")
+                        and hashlib.sha256(raw).hexdigest() == s.get("log_sha256"))
+    facts, status = s.get("environment") or {}, s.get("environment_status")
+    if source == "backfill" and not facts and status in (None, "", "unknown"):
+        # Sealed before U1: no probe ran, so the digest is derived from what the bundle itself
+        # holds, and stamped log-derived so it is never read as a probe's answer.
+        env = enter_env(s)
+        facts = log_facts(s, verified)
+        env.update({"source": "log-derived", "status": "recorded" if facts else "unavailable",
+                    "facts": facts})
+    else:
+        # What the run itself recorded. "none" when no probe was configured, so a view can tell
+        # "this run had no probe" from "the probe answered"; neither is ever log-derived.
+        env = enter_env(s)
+        env.update({"source": "probe" if (facts or status not in (None, "", "unknown")) else "none",
+                    "status": status or "unknown", "facts": facts})
+    row = {
+        "schema": 1, "kind": "gate-step",
+        "id": "%s#%s#%s" % (rel, i, source), "source": source,
+        # The run this step belonged to.
+        "bundle": rel, "seal": seal or None, "milestone": str(d.get("milestone")),
+        "where": d.get("where"), "produced_by": d.get("produced_by"),
+        "sha": d.get("sha"), "tree": d.get("tree"),
+        "definition_hash": d.get("definition_hash"), "gate_content_hash": d.get("gate_content_hash"),
+        "run_verdict": d.get("verdict"), "run_exit": d.get("exit"),
+        "run_started_at": d.get("started_at"), "run_finished_at": d.get("finished_at"),
+        "at": d.get("finished_at") or d.get("started_at"),
+        # The step.
+        "step_index": i, "step": s.get("name"), "step_kind": s.get("kind"),
+        "sandbox_only": bool(s.get("sandbox_only")),
+        "status": s.get("status"), "exit": s.get("exit"), "duration_ms": s.get("duration_ms"),
+        "log": log, "log_sha256": s.get("log_sha256"), "log_verified": verified,
+        "failure_signature": s.get("failure_signature"),
+        "environment": env,
+    }
+    print(json.dumps(row))
+PY
+}
+
+gate_steps_project() {
+  # gate_steps_project <bundle dir> <seal>: append this sealed bundle's step rows to the ledger.
+  local b="$1" seal="$2" rel="${1#"$REPO"/}" tmp rc=0
+  tmp="$(mktemp "${TMPDIR:-/tmp}/gate-steps.XXXXXX")" || { log "  could not write the gate-step rows of $rel"; return 1; }
+  if gate_step_rows "$b/evidence.json" "$rel" "$seal" sealed > "$tmp" 2> /dev/null; then
+    ledger_append "$GATE_STEPS_LEDGER" "$tmp" > /dev/null || rc=$?
+  else
+    rc=1; log "  could not read $rel/evidence.json for the gate-step rows"
+  fi
+  rm -f "$tmp"
+  return "$rc"
+}
+
+GATE_NOSTART_N=0
+gate_steps_nostart() {
+  # gate_steps_nostart <milestone> <where> <sha> <reason>: the one bundle-level line a gate run
+  # that never started leaves (R5). No step rows: no step ran, and a zero-step run and a run
+  # whose steps are all absent are different facts.
+  # The id carries the writing process and an attempt counter as well as the moment: a bundle-level
+  # row is written once per attempt and never re-derived, so it needs to be unique, not stable, and
+  # two attempts that fail to start inside one second must not silently become one row.
+  local tmp rc=0
+  GATE_NOSTART_N=$(( GATE_NOSTART_N + 1 ))
+  tmp="$(mktemp "${TMPDIR:-/tmp}/gate-nostart.XXXXXX")" || return 1
+  python3 - "$1" "$2" "$3" "$4" "$(date -Is)" "$$.$GATE_NOSTART_N" > "$tmp" <<'PY' || rc=$?
+import json, sys
+n, where, sha, reason, at, nonce = sys.argv[1:7]
+print(json.dumps({"schema": 1, "kind": "gate-nostart", "source": "sealed",
+                  "id": "nostart:%s:%s:%s:%s" % (n, where or "-", at, nonce),
+                  "milestone": n, "where": where or None, "bundle": None, "seal": None,
+                  "sha": sha or None, "reason": reason, "at": at}))
+PY
+  (( rc )) || ledger_append "$GATE_STEPS_LEDGER" "$tmp" > /dev/null || rc=$?
+  rm -f "$tmp"
+  return "$rc"
+}
+
 # ---- one gate run
 GATE_RC=0; GATE_BUNDLE=""; GATE_FAILED_STEP=""; GATE_COUNTS=""; GATE_TREE=""; GATE_DEF=""; GATE_ADMISSION=0
+# The content hash of the gate the last run ran, and that hash's own coverage (one path per line).
+GATE_CONTENT=""; GATE_CONTENT_RESOLVED=""; GATE_CONTENT_UNRESOLVED=""
 # GATE_NOSTART: why the last gate run wrote no bundle (empty when it wrote one). Every such
 # path also logs that reason to chain.log.
 GATE_NOSTART=""
-gate_nostart() { GATE_NOSTART="$1"; log "milestone $2: gate could not start: $1; no gate step ran"; }
+# Where and what the run that could not start was for, so its bundle-level record can name them.
+GATE_WHERE=""; GATE_SHA=""
+gate_nostart() {
+  GATE_NOSTART="$1"; log "milestone $2: gate could not start: $1; no gate step ran"
+  gate_steps_nostart "$2" "$GATE_WHERE" "$GATE_SHA" "$1" || true
+}
 # Set by a caller for its next gate_run: GATE_SELECT holds step names (space separated; empty
 # runs every step, and setup always runs), the rest are recorded "not run: not selected".
 # GATE_KEEP_GOING=1 runs the later steps after a failure (mutate's patched run needs to
@@ -852,6 +1568,7 @@ gate_run() {
   # Sets GATE_BUNDLE, GATE_FAILED_STEP,
   # GATE_COUNTS, GATE_TREE, GATE_DEF and GATE_ADMISSION (a step enter not admitted).
   local where="$1" n="$2" dir="$3" sha="$4" sb="${5:-}" route=host target="$3" produced_by
+  GATE_WHERE="$where"; GATE_SHA="$sha"
   case "$where" in sandbox|sandbox-integration|sandbox-mutate) route=sandbox; target="$sb" ;; esac
   case "$where" in
     sandbox) produced_by=gate ;;
@@ -865,6 +1582,12 @@ gate_run() {
   GATE_TREE="$(git -C "$dir" rev-parse --verify -q "$sha^{tree}" 2> /dev/null)" \
     || { gate_nostart "cannot read the tree of ${sha:0:12} in $dir" "$n"; return 1; }
   GATE_DEF="$(gate_definition_hash)"
+  local ch_out
+  ch_out="$(gate_content_hash "$dir" 2> /dev/null || true)"
+  GATE_CONTENT="$(awk 'NR == 1 { print }' <<< "$ch_out")"
+  GATE_CONTENT_RESOLVED="$(awk -F'\t' '$1 == "R" { print $2 }' <<< "$ch_out")"
+  GATE_CONTENT_UNRESOLVED="$(awk -F'\t' '$1 == "U" { print $2 }' <<< "$ch_out")"
+  GATE_IMAGE=""; GATE_MEM_CFG=""; GATE_CPUS_CFG=""; GATE_MEM_PEAK=""; GATE_CPUS_PEAK=""
   local stamp b i=1
   stamp="$(date +%Y%m%dT%H%M%S)"; mkdir -p "$LOGS/evidence"
   b="$LOGS/evidence/$n-$where-$stamp"
@@ -880,16 +1603,23 @@ gate_run() {
   fi
   GATE_BUNDLE="$b"
 
-  local started seed_kept="" seed_read=0 dirty=no env="-" probed=0 total deadline rem k rc t0 report="" halt=0
-  local s_status=() s_exit=() s_ms=() s_log=()
+  local started seed_kept="" seed_read=0 dirty=no env="-" probed=0 total deadline rem k rc t0 report="" halt=0 pf
+  local s_status=() s_exit=() s_ms=() s_log=() s_envst=() s_env=() s_sig=()
+  # Why the run stopped, so a censored step can say whether the deadline or an ordinary failure
+  # took it. Set where the condition is known: no later reader can tell a step the deadline killed
+  # from one that never started from a duration alone (R6).
+  local deadline_halt=0 unstarted
   started="$(date -Is)"
   gate_dirty "$dir" "$b" "$sha" || log "  could not read the dirt of $dir; the bundle counts as dirty"
   [[ -z "$GATE_ENV" ]] || env="unavailable"
   total="$(to_seconds "$GATE_TIMEOUT")"; deadline=$(( SECONDS + total ))
   for k in "${!ST_NAME[@]}"; do
-    s_log[k]=""; s_exit[k]=""; s_ms[k]=""
+    # unknown, not "same as last time": a step that never ran has no environment evidence, and a
+    # pair whose only difference is an unknown must answer at the no-data layer.
+    s_log[k]=""; s_exit[k]=""; s_ms[k]=""; s_envst[k]=unknown; s_env[k]=""; s_sig[k]=""
     if (( GATE_RC )) && [[ "$GATE_KEEP_GOING" != 1 || "$halt" == 1 ]]; then
-      s_status[k]="not run"; continue
+      if (( deadline_halt )); then s_status[k]="not run: deadline spent"; else s_status[k]="not run: censored"; fi
+      continue
     fi
     if [[ -n "$GATE_SELECT" && "${ST_NAME[k]}" != setup && " $GATE_SELECT " != *" ${ST_NAME[k]} "* ]]; then
       s_status[k]="not run: not selected"; continue
@@ -899,27 +1629,68 @@ gate_run() {
       probed=1; rem=$(( deadline - SECONDS ))
       if (( rem > 0 )); then
         ADMISSION_REFUSED=0
-        gate_invoke "$route" "$target" "$(printf '{\n%s\n} 2>/dev/null | head -n 1' "$GATE_ENV")" "$b/steps/env.log" "$rem" || true
-        (( ADMISSION_REFUSED )) || env="$(head -n 1 "$b/steps/env.log" 2> /dev/null || true)"
+        # The probe's raw stdout stays out of every record: evidence.json, chain.log, the gate log
+        # and STATUS.md (committed) all carry this value, so only its sanitised form reaches them,
+        # and steps/env.log holds that same form (R3a).
+        gate_invoke "$route" "$target" "$(printf '{\n%s\n} 2>/dev/null | head -n 1' "$GATE_ENV")" "$GATE_TMP/env.raw" "$rem" || true
+        if (( ! ADMISSION_REFUSED )); then
+          env="$(gate_record value "$GATE_TMP/env.raw" 2> /dev/null || true)"; env="${env:-unavailable}"
+        fi
+        printf '%s\n' "$env" > "$b/steps/env.log"
+        rm -f "$GATE_TMP/env.raw" "$GATE_TMP/env.raw.enter.json"
         if [[ "$route" == sandbox && "$seed_read" == 0 ]]; then seed_read=1; seed_kept="$(seed_kept_of "$SB_RUNDIR/run.json")"; fi
       fi
     fi
     if [[ "$route" == host && "${ST_ONLY[k]}" == sandbox-only ]]; then s_status[k]="not run: sandbox-only"; continue; fi
     s_log[k]="steps/$(( k + 1 ))-${ST_NAME[k]}.log"
-    rem=$(( deadline - SECONDS )); rc=0; t0="${EPOCHREALTIME//[.,]/}"
+    # The GATE_ENV_PROBE probe: on every step that runs, immediately before its command. Not once
+    # per run -- steps 1 to 3 of the 2026-09-17 bundle used pnpm 12.4.1 and only step 5 fetched
+    # 12.4.2, so one probe per run would have recorded the same value on both sides of the pair.
+    if [[ -n "$GATE_ENV_PROBE" ]]; then
+      rem=$(( deadline - SECONDS ))
+      if (( rem > 0 )); then
+        ADMISSION_REFUSED=0
+        # The probe's raw output stays out of the bundle: only the sanitised facts belong in a
+        # record written to be read and shared (R3a).
+        gate_invoke "$route" "$target" "$(printf '{\n%s\n} 2>/dev/null | head -n 200' "$GATE_ENV_PROBE")" \
+          "$GATE_TMP/probe.log" "$rem" || true
+        gate_envelope_from "$GATE_TMP/probe.enter.json"
+        if (( ADMISSION_REFUSED )); then
+          s_envst[k]=unavailable
+        else
+          pf="$(gate_record facts "$GATE_TMP/probe.log" 2> /dev/null || true)"
+          s_envst[k]="$(awk 'NR == 1 { print }' <<< "$pf")"; s_envst[k]="${s_envst[k]:-unavailable}"
+          s_env[k]="$(awk 'NR > 1 { print }' <<< "$pf")"
+        fi
+        rm -f "$GATE_TMP/probe.log" "$GATE_TMP/probe.enter.json"
+      else
+        s_envst[k]=unavailable
+      fi
+    fi
+    rem=$(( deadline - SECONDS )); rc=0; t0="${EPOCHREALTIME//[.,]/}"; unstarted=0
     if (( rem <= 0 )); then
-      rc=124; echo "not started: GATE_TIMEOUT $GATE_TIMEOUT was spent" > "$b/${s_log[k]}"
+      rc=124; unstarted=1; echo "not started: GATE_TIMEOUT $GATE_TIMEOUT was spent" > "$b/${s_log[k]}"
     elif [[ "$route" == host ]]; then
       gate_invoke host "$dir" "$(host_step_script "${ST_CMD[k]}")" "$b/${s_log[k]}" "$rem" || rc=$?
     else
       gate_invoke sandbox "$sb" "$(sandbox_step_script "${ST_CMD[k]}")" "$b/${s_log[k]}" "$rem" || rc=$?
+      gate_envelope_from "$b/${s_log[k]%.log}.enter.json"
       if [[ "$seed_read" == 0 ]]; then seed_read=1; seed_kept="$(seed_kept_of "$SB_RUNDIR/run.json")"; fi
     fi
     s_ms[k]=$(( (${EPOCHREALTIME//[.,]/} - t0) / 1000 )); s_exit[k]="$rc"
     if (( rc == 0 )); then s_status[k]=pass; continue; fi
-    s_status[k]=fail
+    # The deadline's two facts, set here where the difference is still known (R6): a step the
+    # deadline killed mid-run failed, a step that never started because the deadline was already
+    # gone did not run. Afterwards nothing tells them apart -- both end at rc 124, and the second
+    # one's duration is the same near-zero a fast failure has.
+    if (( unstarted )); then s_status[k]="not run: deadline spent"
+    elif (( rc == 124 )); then s_status[k]="fail: deadline spent"
+    else s_status[k]=fail; fi
+    # A short, single-line signature of the failure, so a moving upstream can be named from the
+    # record rather than inferred by re-reading the log (R3).
+    s_sig[k]="$(gate_record signature "$b/${s_log[k]}" 2> /dev/null || true)"
     if [[ "$route" == sandbox ]] && (( rc == 3 && ADMISSION_REFUSED )); then s_status[k]="not admitted"; GATE_ADMISSION=1; halt=1; fi
-    (( rc != 124 )) || halt=1
+    (( rc != 124 )) || { halt=1; deadline_halt=1; }
     if (( ! GATE_RC )); then GATE_RC="$rc"; GATE_FAILED_STEP="${ST_NAME[k]}"; fi
   done
   if [[ "$where" == sandbox ]]; then
@@ -931,14 +1702,29 @@ gate_run() {
 
   local args=() setup=none result=FAIL rel="${b#"$REPO"/}" seal line
   for k in "${!ST_NAME[@]}"; do
-    args+=("${ST_KIND[k]}" "${ST_NAME[k]}" "${ST_CMD[k]}" "${ST_ONLY[k]}" "${s_status[k]}" "${s_exit[k]}" "${s_ms[k]}" "${s_log[k]}")
+    args+=("${ST_KIND[k]}" "${ST_NAME[k]}" "${ST_CMD[k]}" "${ST_ONLY[k]}" "${s_status[k]}" "${s_exit[k]}" "${s_ms[k]}" "${s_log[k]}" \
+           "${s_envst[k]}" "${s_env[k]}" "${s_sig[k]}")
   done
   [[ -z "$GATE_SETUP" ]] || setup=yes
+  # The envelope: what the driver gave this run, and what it was observed to need. On the host
+  # route there is no container, so `none` -- a fact of its own, never `unknown`.
+  local img mem_cfg cpus_cfg mem_peak cpus_peak
+  mem_cfg="$(gate_res_flag --memory)"; cpus_cfg="$(gate_res_flag --cpus)"
+  [[ -n "$mem_cfg" ]] || mem_cfg="$GATE_MEM_CFG"
+  [[ -n "$cpus_cfg" ]] || cpus_cfg="$GATE_CPUS_CFG"
+  img="$GATE_IMAGE"; mem_peak="$GATE_MEM_PEAK"; cpus_peak="$GATE_CPUS_PEAK"
+  if [[ "$route" == host ]]; then img="${img:-none}"; mem_cfg="${mem_cfg:-none}"; cpus_cfg="${cpus_cfg:-none}"; fi
+  img="${img:-unknown}"; mem_cfg="${mem_cfg:-unknown}"; cpus_cfg="${cpus_cfg:-unknown}"
+  mem_peak="${mem_peak:-unknown}"; cpus_peak="${cpus_peak:-unknown}"
   if ! GATE_COUNTS="$(write_evidence "$b/evidence.json" milestone="$n" where="$where" exit="$GATE_RC" \
       failed_step="$GATE_FAILED_STEP" sha="$sha" tree="$GATE_TREE" definition_hash="$GATE_DEF" dirty="$dirty" \
       dirty_tracked="$DIRTY_TRACKED" dirty_untracked="$DIRTY_UNTRACKED" seed_kept="$seed_kept" sandbox="$sb" \
       setup="$setup" env="$env" report="$report" timeout="$GATE_TIMEOUT" ports="${PORTS[*]}" driver="$SELF" \
       produced_by="$produced_by" selected="${GATE_SELECT// /,}" keep_going="$GATE_KEEP_GOING" \
+      content_hash="$GATE_CONTENT" content_resolved="$GATE_CONTENT_RESOLVED" \
+      content_unresolved="$GATE_CONTENT_UNRESOLVED" \
+      env_probe="${GATE_ENV_PROBE:+configured}" image="$img" mem_configured="$mem_cfg" mem_peak="$mem_peak" \
+      cpus_configured="$cpus_cfg" cpus_peak="$cpus_peak" grade="$(dirname "$SELF")/grade.py" env_cmd="$GATE_ENV" probe_cmd="$GATE_ENV_PROBE" \
       started_at="$started" finished_at="$(date -Is)" -- "${args[@]}")" || [[ ! -s "$b/evidence.json" ]]; then
     log "milestone $n: could not write $b/evidence.json (python3); the gate counts as failed"
     (( GATE_RC )) || GATE_RC=1
@@ -952,6 +1738,9 @@ gate_run() {
   echo "$line" >> "$LOGS/milestone-$n.gate.log"
   log "$line"
   log "seal $seal $rel"
+  # One durable row per step, after the seal so each row carries it (R4). Written here, not
+  # derived later: a bundle can be deleted, and the ledger is what survives it.
+  gate_steps_project "$b" "$seal" || true
   release_ports
   rm -rf "$GATE_TMP" 2> /dev/null || true
   GATE_TMP=""
@@ -976,6 +1765,20 @@ bundle_sealed() {
   [[ -n "$want" && -f "$REPO/$rel/evidence.json" ]] || return 1
   have="$(sha256sum "$REPO/$rel/evidence.json" | cut -d' ' -f1)"
   [[ "$have" == "$want" ]]
+}
+
+milestone_merged() {
+  # Milestone <n>'s STATUS.md Merged cell, or nothing when the row, the file or the cell is
+  # absent. The same cell lane_blocker reads, so "delivered" has one definition.
+  local f="$REPO/.milestones/STATUS.md"
+  [[ -f "$f" ]] || return 0
+  awk -F'|' -v n="$1" '
+    function t(s) { gsub(/^[ \t]+|[ \t]+$/, "", s); return s }
+    /^[ \t]*\|/ {
+      if (t($2) != n) next
+      g = t($5); if (g != "" && g != "-") print g
+      exit
+    }' "$f"
 }
 
 lane_blocker() {
@@ -1014,12 +1817,14 @@ sandbox_call() {
 # ---------------------------------------------------------------- arguments
 MUTATE_PATCH=""; MUTATE_REF=""; MUTATE_STEPS=""; MUTATE_WHERE=""; MUTATE_EXIT=2
 ACCEPT_INIT=0; ACCEPT_FORCE=0; ACCEPT_CRITERION=""; ACCEPT_EVIDENCE=""; ACCEPT_CONTEXT=""
-APPROVE_KIND=""; APPROVE_ITEMS=(); APPROVE_AS=""; APPROVE_REASON="${APPROVE_REASON:-}"
-VERB=""; INTEGRATE_ID=""; SANDBOX=""; DEPLOY=0; NOTE=""; CONTINUE=""; INSIDE=""; UNIT=""; GATE_ONLY=0; ISSUE=0
-MILESTONES=(); RES=(); TAGS=(); AGENT_OPTS=()
+APPROVE_KIND=""; APPROVE_ITEMS=(); APPROVE_AS=""; APPROVE_REASON="${APPROVE_REASON:-}"; APPROVE_COMPARISON="${APPROVE_COMPARISON:-}"
+VERB=""; INTEGRATE_ID=""; SANDBOX=""; DEPLOY=0; NOTE=""; CONTINUE=""; INSIDE=""; UNIT=""; GATE_ONLY=0; ISSUE=0; AUTO_RECOVER=0
+FROM_PHASE=""
+MILESTONES=(); RES=(); TAGS=(); AGENT_OPTS=(); RESIDUAL_ARGS=()
 while (($#)); do
   case "$1" in
-    status|resume|config|prompt|audit) VERB="$1"; shift ;;
+    status|resume|config|prompt|audit|backfill|spend) VERB="$1"; shift ;;
+    residual) VERB=residual; shift; RESIDUAL_ARGS=("$@"); set -- ;;   # its own arguments: an id and a reason
     init) die "init takes no other arguments: run-milestones.sh init" ;;
     integrate) VERB=integrate; shift; INTEGRATE_ID="${1-}"; if (($#)); then shift; fi ;;   # the next argument is the id
     accept) VERB=accept; shift
@@ -1045,12 +1850,16 @@ while (($#)); do
     --deploy) DEPLOY=1; shift ;;
     --note) NOTE="$2"; shift 2 ;;
     --continue) CONTINUE="$2"; shift 2 ;;
+    --from-phase) (($# >= 2)) || die "--from-phase needs a phase: plan, implement or review"
+            FROM_PHASE="$2"; shift 2 ;;
     --gate) GATE_ONLY=1; shift ;;
     --issue) ISSUE=1; shift ;;
+    --auto-recover) AUTO_RECOVER=1; shift ;;
     --inside) INSIDE="$2"; shift 2 ;;          # the unit's body: milestone turn, then the gate
     --unit) UNIT="$2"; shift 2 ;;              # (inside) the systemd unit this body runs under
     --memory|--cpus) RES+=("$1" "$2"); shift 2 ;;   # (inside) resolved by the launcher
     --model|--effort) AGENT_OPTS+=("$1" "$2"); shift 2 ;;   # (inside) the agent's model and effort
+    --phase-model) shift 2 ;;   # (inside) the resumed phase's model, shown on the unit's argv only
     --tag) TAGS+=(--tag "$2"); shift 2 ;;      # (inside) unit=<unit> milestone=<n> lane=<lane>
     [0-9]*) [[ "$1" =~ ^[0-9]+$ ]] || die "unknown argument: $1"; MILESTONES+=("$1"); shift ;;
     *) die "unknown argument: $1" ;;
@@ -1083,17 +1892,662 @@ milestone_prompt() {
   fi
   [[ -f "$REPO/.milestones/milestone-$n.md" ]] && { cat "$REPO/.milestones/milestone-$n.md"; echo; }
   local note="$NOTE"; [[ -z "$note" && -f "$REPO/.milestones/notes-$n.md" ]] && note="$REPO/.milestones/notes-$n.md"
-  [[ -n "$note" ]] && { echo "Notes from the supervisor:"; echo; cat "$note"; echo; }
-  echo "When the exit criteria are met, or you have measured why one is not, stop."
+  # The header (requires / written_against / touches) is the driver's, read at launch by brief_check;
+  # the agent gets the notes without it.
+  [[ -n "$note" ]] && { echo "Notes from the supervisor:"; echo; notes_body "$note"; echo; }
+  # Open residuals from earlier milestones (U7, KTD8): quoted evidence under a fixed heading, never
+  # instructions. With a `touches:` list in the notes' frontmatter, those whose paths overlap it; without
+  # one, every open residual whose paths still exist, at most ten, most recent first.
+  local rb; rb="$(python3 "$(dirname "$SELF")/grade.py" residuals brief "$n" --project "$REPO" ${note:+--notes "$note"} 2> /dev/null || true)"
+  [[ -n "$rb" ]] && { printf '%s\n' "$rb"; echo; }
+  return 0
+}
+
+# ---------------------------------------------------------------- the brief's header (U8, KTD9)
+# A notes file may open with a header naming what the brief was written against:
+#   ---
+#   requires: 14 15 16          milestones whose STATUS.md Merged cell must be filled
+#   written_against: <sha>      the integration-branch commit the notes were written against
+#   touches: infra/terraform/ src/app/tracing.py    paths the notes make claims about
+#   ---
+# A milestone launch, and a --from-phase plan relaunch (which re-plans from the brief), refuses
+# (exit 2) while a required milestone is unmerged, or while the integration branch has changed a
+# touches path since written_against, printing that diffstat. The fix is to re-read the notes and
+# re-date them; no flag overrides it. A notes file without a header launches with a warning in
+# chain.log. templates/notes-header.md is the example.
+notes_path() {
+  # The notes file milestone <n>'s brief carries: --note, else .milestones/notes-<n>.md, else nothing.
+  if [[ -n "$NOTE" ]]; then echo "$NOTE"
+  elif [[ -f "$REPO/.milestones/notes-$1.md" ]]; then echo "$REPO/.milestones/notes-$1.md"; fi
+}
+
+notes_header() {
+  # notes_header <file>: the header's lines, between an opening --- on line 1 and the next ---.
+  # Returns 1 when the file has no header, 2 when a header opens and never closes.
+  local line first=1 body=""
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    line="${line%$'\r'}"
+    if (( first )); then [[ "$line" == --- ]] || return 1; first=0; continue; fi
+    if [[ "$line" == --- ]]; then printf '%s' "$body"; return 0; fi
+    body+="$line"$'\n'
+  done < "$1"
+  (( first )) && return 1
+  return 2
+}
+
+notes_body() {
+  # notes_body <file>: the notes without their header; the whole file when there is no closed one.
+  if notes_header "$1" > /dev/null; then
+    awk 'n < 2 { if ($0 == "---" || $0 == "---\r") n++; next } { print }' "$1"
+  else
+    cat "$1"
+  fi
+}
+
+brief_check() {
+  # brief_check <n>: refuses (chain.log, exit 2) a brief that is stale against its header.
+  local n="$1" f rel hdr rc=0 line k v requires="" wa="" touches="" m against stat unmerged=() tp=()
+  f="$(notes_path "$n")"
+  [[ -n "$f" && -f "$f" ]] || return 0
+  rel="${f#"$REPO"/}"
+  hdr="$(notes_header "$f")" || rc=$?
+  if (( rc == 1 )); then
+    log "warning: $rel has no header (requires, written_against, touches): milestone $n launches without the stale-brief check (see templates/notes-header.md)"
+    return 0
+  fi
+  if (( rc )); then log "refused: $rel opens a header with --- on its first line and never closes it; nothing launched"; exit 2; fi
+  while IFS= read -r line; do
+    [[ "$line" =~ ^[[:space:]]*([A-Za-z_]+)[[:space:]]*:[[:space:]]*(.*)$ ]] || continue
+    k="${BASH_REMATCH[1]}"; v="${BASH_REMATCH[2]}"
+    case "$k" in
+      requires) requires="${v//,/ }" ;;
+      written_against) read -r wa _ <<< "$v" ;;
+      touches) touches="$v" ;;
+    esac
+  done <<< "$hdr"
+  for m in $requires; do
+    [[ "$m" =~ ^[0-9]+$ ]] || { log "refused: $rel requires '$m', which is not a milestone number; nothing launched"; exit 2; }
+    [[ -n "$(milestone_merged "$m")" ]] || unmerged+=("$m")
+  done
+  if (( ${#unmerged[@]} )); then
+    log "refused: milestone $n's brief $rel requires milestones not merged (STATUS.md Merged cell empty): ${unmerged[*]}"
+    log "  integrate them first; if the brief no longer depends on them, re-read and re-date the notes. Nothing launched"
+    exit 2
+  fi
+  if [[ -n "$wa" ]] && ! git -C "$REPO" rev-parse --verify -q "$wa^{commit}" > /dev/null; then
+    log "refused: $rel: written_against $wa is not a commit in $REPO; re-read the notes and set written_against to the commit they were written against. Nothing launched"
+    exit 2
+  fi
+  [[ -n "$touches" ]] || return 0
+  [[ -n "$wa" ]] || { log "refused: $rel names touches but no written_against, so there is nothing to compare them with; nothing launched"; exit 2; }
+  read -r -a tp <<< "$touches"
+  against="${INTEGRATION_BRANCH:-HEAD}"
+  stat="$(git -C "$REPO" diff --stat "$wa" "$against" -- "${tp[@]}")" \
+    || { log "refused: $rel: git diff --stat $wa $against failed; nothing launched"; exit 2; }
+  [[ -n "$stat" ]] || return 0
+  log "refused: milestone $n's brief $rel makes claims about paths the integration branch changed since written_against ${wa:0:12}:"
+  while IFS= read -r line; do log "    $line"; done <<< "$stat"
+  log "  re-read $rel against these changes, correct it, then re-date it: written_against: $(git -C "$REPO" rev-parse --short=12 "$against"). No flag overrides this. Nothing launched"
+  exit 2
+}
+
+# ---------------------------------------------------------------- host-config drift (U9, KTD10)
+# DRIFT_CHECKS="infra/terraform/host.tfvars:otel_endpoint .env:DATABASE_ADDR" names host-local values
+# that point at infrastructure. Before every launch (beside doctor --quick) and before integrate, each
+# value is read from its file (HCL/tfvars `key = "value"` or dotenv `KEY=value`) and probed: an
+# http(s) URL answers when any HTTP response comes back within 5 seconds (a 4xx or 5xx included), a
+# host:port when a TCP connect succeeds. One retry; then the run refuses (exit 2), naming the file,
+# the key and the value. A missing file or key, or a value that is neither, refuses too. DRIFT_PROBE
+# names a command run as `<command> http|tcp <target>` in place of the built-in probe (tests use it).
+DRIFT_WHY=""
+drift_value() {
+  # drift_value <file> <key>: the key's last assignment in <file>, quotes and a trailing comment
+  # removed. Returns 1 when no line assigns it.
+  local line v found=1
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    line="${line%$'\r'}"
+    [[ "$line" =~ ^[[:space:]]*(export[[:space:]]+)?([A-Za-z_][A-Za-z0-9_.-]*)[[:space:]]*=[[:space:]]*(.*)$ ]] || continue
+    [[ "${BASH_REMATCH[2]}" == "$2" ]] || continue
+    v="${BASH_REMATCH[3]}"
+    if [[ "$v" =~ ^\"([^\"]*)\" ]]; then v="${BASH_REMATCH[1]}"
+    elif [[ "$v" =~ ^\'([^\']*)\' ]]; then v="${BASH_REMATCH[1]}"
+    else v="${v%%[[:space:]]#*}"; v="${v%"${v##*[![:space:]]}"}"; fi
+    found=0
+  done < "$1"
+  (( found == 0 )) && printf '%s\n' "$v"
+  return "$found"
+}
+
+drift_probe() {
+  # drift_probe http|tcp <target>: 0 when something answers within 5 seconds.
+  if [[ -n "${DRIFT_PROBE:-}" ]]; then "$DRIFT_PROBE" "$1" "$2"; return; fi
+  python3 - "$1" "$2" <<'PY' > /dev/null 2>&1
+import socket, ssl, sys, urllib.error, urllib.request
+kind, target = sys.argv[1], sys.argv[2]
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *a, **k):
+        return None   # a redirect is an answer; following it would probe somewhere else
+
+
+try:
+    if kind == "http":
+        ctx = ssl.create_default_context()
+        ctx.check_hostname, ctx.verify_mode = False, ssl.CERT_NONE   # liveness, not trust
+        try:
+            urllib.request.build_opener(NoRedirect, urllib.request.HTTPSHandler(context=ctx)).open(target, timeout=5).close()
+        except urllib.error.HTTPError:
+            pass   # any HTTP status is something answering
+    else:
+        host, port = target.rsplit(":", 1)
+        socket.create_connection((host.strip("[]"), int(port)), timeout=5).close()
+except Exception:
+    sys.exit(1)
+PY
+}
+
+DRIFT_SECRET_PARAMS="token secret key api_key apikey access_token oauth_token sig signature password pwd"
+drift_redact_params() {
+  # drift_redact_params <k=v&k=v...>: each credential-named parameter's value (DRIFT_SECRET_PARAMS,
+  # any case) replaced with REDACTED; every other pair as it is.
+  local q="$1" part name out="" first=1
+  local IFS='&'
+  for part in $q; do
+    name="${part%%=*}"
+    [[ "$part" == *=* && " $DRIFT_SECRET_PARAMS " == *" ${name,,} "* ]] && part="$name=REDACTED"
+    if (( first )); then out="$part"; first=0; else out+="&$part"; fi
+  done
+  printf '%s' "$out"
+}
+
+drift_shown() {
+  # drift_shown <value>: the value as a refusal or chain.log may show it: URL userinfo and the value
+  # of every credential-named query or fragment parameter redacted.
+  local v="$1" frag="" q=""
+  local -
+  set -f
+  [[ "$v" =~ ^([A-Za-z][A-Za-z0-9+.-]*://)[^/@]*@(.*)$ ]] && v="${BASH_REMATCH[1]}[redacted]@${BASH_REMATCH[2]}"
+  if [[ "$v" == *#* ]]; then frag="${v#*#}"; v="${v%%#*}"; fi
+  if [[ "$v" == *\?* ]]; then q="${v#*\?}"; v="${v%%\?*}?$(drift_redact_params "$q")"; fi
+  [[ -n "$frag" ]] && v+="#$(drift_redact_params "$frag")"
+  printf '%s' "$v"
+}
+
+drift_check() {
+  # Every DRIFT_CHECKS pair probed. Returns 1 with DRIFT_WHY set at the first that fails.
+  local pair file key v shown kind try ok count=0
+  DRIFT_WHY=""
+  [[ -n "${DRIFT_CHECKS//[[:space:]]/}" ]] || return 0
+  local -
+  set -f
+  for pair in $DRIFT_CHECKS; do
+    file="${pair%:*}"; key="${pair##*:}"
+    [[ "$pair" == *:* && -n "$file" && -n "$key" ]] || { DRIFT_WHY="DRIFT_CHECKS entry '$pair' is not <file>:<key>"; return 1; }
+    [[ -f "$REPO/$file" ]] || { DRIFT_WHY="DRIFT_CHECKS names $file, which does not exist in $REPO (key $key)"; return 1; }
+    v="$(drift_value "$REPO/$file" "$key")" || { DRIFT_WHY="DRIFT_CHECKS: $file has no key $key"; return 1; }
+    shown="$(drift_shown "$v")"
+    if [[ "$v" =~ ^https?:// ]]; then kind=http
+    elif [[ "$v" =~ ^([A-Za-z0-9.-]+|\[[0-9A-Fa-f:.]+\]):[0-9]{1,5}$ ]]; then kind=tcp
+    else DRIFT_WHY="DRIFT_CHECKS: $file: $key = \"$shown\" is neither an http(s) URL nor host:port, so there is nothing to probe"; return 1; fi
+    ok=0
+    for try in 1 2; do
+      if drift_probe "$kind" "$v"; then ok=1; break; fi
+      (( try == 2 )) || sleep "${DRIFT_RETRY_SLEEP:-2}"
+    done
+    (( ok )) || { DRIFT_WHY="DRIFT_CHECKS: $file: $key = $shown does not answer ($kind, 5s timeout, tried twice): this host's config names dead infrastructure; fix $file or bring the endpoint back"; return 1; }
+    count=$((count + 1))
+  done
+  log "drift check: $count configured endpoint(s) answer"
+}
+
+# ---------------------------------------------------------------- the secret scan (U11, KTD11)
+# integrate reads every file the merge adds or changes that matches FIXTURE_GLOBS, or is milestone N's
+# report (REPORT_DIR/milestone-N.md) or one of its JSON files (REPORT_DIR/milestone-N.json,
+# milestone-N-*.json: handoffs, residuals, acceptance, review lenses), with `grade.py secret-scan` at
+# the merge: a credential-named URL query parameter or JSON key with a value that is not empty or
+# REDACTED, or an Authorization / Bearer header. A hit refuses like the weakening scan, naming the
+# file and the key path or line and never the value, and no approval of any kind, under either
+# APPROVAL_MODE, lets it through: the fix is to redact it on the sandbox branch.
+SECRET_PATHS=(); SECRET_HITS=""; SECRET_ERROR=""
+fixture_path() {
+  # fixture_path <path>: it matches FIXTURE_GLOBS, where a/**/b also matches a/b.
+  [[ -n "${FIXTURE_GLOBS:-}" ]] || return 1
+  path_matches "$1" "$FIXTURE_GLOBS" || path_matches "$1" "${FIXTURE_GLOBS//\/\*\*\//\/}"
+}
+
+secret_scan() {
+  # secret_scan <base> <head> <n>: SECRET_PATHS the files scanned, SECRET_HITS grade.py's hit lines
+  # (path TAB where TAB rule TAB masked). Returns 1 with SECRET_ERROR set when the scan could not run.
+  local base="$1" head="$2" n="$3" names errf p rc=0 entries=()
+  SECRET_PATHS=(); SECRET_HITS=""; SECRET_ERROR=""
+  names="$(mktemp "${TMPDIR:-/tmp}/secret-names.XXXXXX")" || { SECRET_ERROR="could not create a temporary file"; return 1; }
+  git -c core.quotePath=false diff --no-renames --name-only -z --diff-filter=d "$base" "$head" > "$names" || rc=$?
+  (( rc == 0 )) && { mapfile -d '' -t entries < "$names" || rc=$?; }
+  rm -f "$names"
+  (( rc == 0 )) || { SECRET_ERROR="could not list the files ${base:0:12}..$head changes"; return 1; }
+  for p in "${entries[@]}"; do
+    if fixture_path "$p" || [[ "$p" == "$REPORT_DIR/milestone-$n.md" || "$p" == "$REPORT_DIR/milestone-$n.json" \
+         || "$p" == "$REPORT_DIR/milestone-$n-"*.json ]]; then SECRET_PATHS+=("$p"); fi
+  done
+  (( ${#SECRET_PATHS[@]} )) || return 0
+  errf="$(mktemp "${TMPDIR:-/tmp}/secret-err.XXXXXX")" || { SECRET_ERROR="could not create a temporary file"; return 1; }
+  SECRET_HITS="$(python3 "$(dirname "$SELF")/grade.py" secret-scan --project "$REPO" --rev "$head" -- "${SECRET_PATHS[@]}" 2> "$errf")" || rc=$?
+  # Exit 1 is "hits printed". An exit 1 with no hit line (path TAB where TAB rule TAB masked) is a
+  # crash, not a clean scan: it refuses like any other failed scan rather than logging "no hits".
+  if (( rc > 1 )) || { (( rc == 1 )) && ! grep -Eq $'^[^\t]+\t[^\t]+\t[^\t]+\t' <<< "$SECRET_HITS"; }; then
+    local nohit=""; (( rc == 1 )) && nohit=" with no hit line"
+    SECRET_ERROR="grade.py secret-scan exited $rc$nohit: $(tr '\n' ' ' < "$errf" | cut -c1-300)"; SECRET_HITS=""
+  fi
+  rm -f "$errf"
+  [[ -z "$SECRET_ERROR" ]]
+}
+
+# ---------------------------------------------------------------- phases (U4, U5)
+# A milestone runs as three processes, plan, implement and review, each its own `agent-sandbox enter`
+# under one unit, each on its own model (resolve_phase_opts) and session id. A phase is done by its
+# committed artifact, never its exit code (KTD4): it ends by committing
+# REPORT_DIR/milestone-N-<phase>-handoff.json, and nothing after it. The driver reads the sandbox
+# branch after each phase; a phase that is not done stops the unit before the next phase and the gate.
+PHASE_NAMES=(plan implement review)
+PHASE_ORDINAL=(first second third)
+# The CE steps each phase owns. A brief names only its own phase's steps (KTD5). grade.py's
+# PHASE_CE_STEPS is the loop-check's copy and leaves out ce-commit on purpose: committing is
+# checked by the phase handoff, not by a Skill call. Change the two together.
+PHASE_STEPS_plan="ce-plan ce-doc-review"
+PHASE_STEPS_implement="ce-work ce-simplify-code"
+PHASE_STEPS_review="ce-code-review ce-compound ce-commit ce-handoff"
+STRONG_LENSES="correctness security adversarial"
+
+phase_valid() { case "$1" in plan|implement|review) return 0 ;; *) return 1 ;; esac; }
+
+phase_timeout() {
+  # TIMEOUT_<PHASE>_N, TIMEOUT_<PHASE>, TIMEOUT_N, then TIMEOUT: each phase gets the whole per-turn
+  # timeout unless a key says otherwise, so no phase has less time than the single turn had.
+  local v; v="$(resolve_phase_key TIMEOUT "$1" "$2")"
+  echo "${v:-$TIMEOUT}"
+}
+
+phase_runtime_seconds() {
+  # phase_runtime_seconds <n> <from>: the seconds the phases from <from> to review may take.
+  local n="$1" from="$2" ph on=0 sum=0
+  for ph in "${PHASE_NAMES[@]}"; do
+    [[ "$ph" == "$from" ]] && on=1
+    (( on )) && sum=$(( sum + $(to_seconds "$(phase_timeout "$ph" "$n")") ))
+  done
+  echo "$sum"
+}
+
+phase_handoff_path() { echo "$REPORT_DIR/milestone-$1-$2-handoff.json"; }
+
+phase_template() {
+  # The project's .milestones/phases/<phase>.md, else this driver's own template.
+  local f="$REPO/.milestones/phases/$1.md"
+  [[ -f "$f" ]] || f="$(dirname "$SELF")/templates/phases/$1.md"
+  echo "$f"
+}
+
+sed_repl() { printf '%s' "$1" | sed 's/[\\#&]/\\&/g'; }   # a value safe on the right of s#..#..#
+
+acceptance_declaration_block() {
+  # The acceptance declaration the review phase owns, when milestone <n> has criterion ids.
+  local n="$1"
+  [[ -n "$(acceptance_criterion_lines "$n")" ]] || return 0
+  cat <<EOF
+Name, for each exit criterion id, the gate step and the tests that prove it, in
+$REPORT_DIR/milestone-$n-acceptance.json:
+
+  {"schema": 1, "milestone": $n, "criteria": [
+    {"id": "$n.c1", "step": "<a gate step name>", "tests": ["<test id>", "..."]}
+  ]}
+
+A test id is whatever that step's own output calls the test, because the driver
+checks the id appears in the step's sealed log: pytest names a test
+tests/test_x.py::test_y, Playwright names it file.spec.ts:LINE:COL. Name the gate
+step the test actually runs in; \`$SELF config $n\` lists the steps.
+
+Write it for every id you meet, and leave out any you did not. Only the gate can
+prove a criterion, so this is a claim the driver checks rather than one it takes:
+it binds each entry against the sealed evidence, and a step that failed or a test
+id absent from its log is refused and the criterion stays unmet. Declaring it is
+what lets the milestone deliver in one integrate instead of two. Commit it before
+the review handoff: the driver checks it is there.
+
+EOF
+}
+
+phase_brief() {
+  # phase_brief <n> <phase> [plan path]: the whole brief one phase's process gets -- milestone_prompt
+  # (spec section, standing rules, notes), then that phase's section with its steps and handoff,
+  # the acceptance declaration for review, and the stop condition last.
+  local n="$1" ph="$2" plan="${3:-}" i ord="" tpl
+  for i in "${!PHASE_NAMES[@]}"; do [[ "${PHASE_NAMES[i]}" == "$ph" ]] && ord="${PHASE_ORDINAL[i]}"; done
+  [[ -n "$plan" ]] || plan="<the plan_path in $(phase_handoff_path "$n" plan)>"
+  tpl="$(phase_template "$ph")"
+  milestone_prompt "$n"
+  echo "This process runs the $ph phase of milestone $n, the $ord of three (plan, implement, review). Each phase runs as its own process on its own model; the driver starts the next only when this one's handoff is committed, and runs the gate after review."
+  echo
+  sed "s#REPORT_DIR#$(sed_repl "$REPORT_DIR")#g; s/milestone-N/milestone-$n/g; s/MILESTONE_NUMBER/$n/g; s#IMPLEMENT_HANDOFF_PATH#$(sed_repl "$(phase_handoff_path "$n" implement)")#g; s#PLAN_PATH#$(sed_repl "$plan")#g" "$tpl"
+  echo
+  [[ "$ph" == review ]] && acceptance_declaration_block "$n"
+  echo "Stop when $(phase_handoff_path "$n" "$ph") is committed as this phase's last commit, with nothing after it: the driver reads that file, not your exit, to decide whether the next phase starts."
+}
+
+phase_foreign_steps() {
+  # The CE steps another phase owns that a brief (on stdin) names, one per line.
+  local ph="$1" other var s text IFS=$' \t\n'
+  text="$(cat)"
+  for other in "${PHASE_NAMES[@]}"; do
+    [[ "$other" == "$ph" ]] && continue
+    var="PHASE_STEPS_$other"
+    for s in ${!var}; do
+      grep -Eq "(^|[^A-Za-z0-9-])$s([^A-Za-z0-9-]|\$)" <<< "$text" && echo "$s ($other)"
+    done
+  done
+  return 0
+}
+
+phase_plan_path() {
+  # The plan_path the committed plan handoff in worktree <ws> names, when it is a plain path.
+  local ws="$1" n="$2" p
+  p="$(git -C "$ws" show "HEAD:$(phase_handoff_path "$n" plan)" 2> /dev/null | python3 -c '
+import json, sys
+try:
+    v = json.load(sys.stdin).get("plan_path")
+    if isinstance(v, str): print(v)
+except Exception: pass' 2> /dev/null || true)"
+  [[ "$p" =~ ^[A-Za-z0-9._/-]+$ && "$p" != *..* ]] && echo "$p"
+  return 0
+}
+
+PHASE_WHY=""; PHASE_HC=""
+phase_check() {
+  # phase_check <n> <phase> <since> <strict>: 0 when <phase>'s artifacts are committed on the sandbox
+  # branch, read on the host from the worktree. <since>: the handoff commit must not be an ancestor
+  # of it (a handoff an earlier run left is not this run's). <strict> 1: nothing committed after the
+  # handoff, and for implement a clean tree; 0 when checking a predecessor before a later phase.
+  # Sets PHASE_WHY (the reason, or the handoff path) and PHASE_HC (the handoff commit).
+  local n="$1" ph="$2" since="${3:-}" strict="${4:-1}" ws out need_acc=0
+  ws="$(sandbox_workspace "$SANDBOX")"
+  [[ -n "$(acceptance_criterion_lines "$n")" ]] && need_acc=1
+  # The tree is clean by the gate's own measure: SEED_PATHS never count as dirt (gate_dirty).
+  local seeds="" p IFS=$' \t\n'
+  local -
+  set -f
+  for p in ${SEED_PATHS:-}; do [[ "$p" == /* || "/$p/" == */../* ]] || seeds+="${p%/} "; done
+  set +f
+  out="$(python3 - "$ws" "$REPORT_DIR" "$n" "$ph" "$since" "$strict" "$need_acc" "$STRONG_LENSES" "$seeds" <<'PY' 2>&1
+import json, subprocess, sys
+ws, rd, n, ph, since, strict, need_acc, lenses, seeds = sys.argv[1:]
+def git(*a):
+    try:
+        r = subprocess.run(["git", "-C", ws, *a], capture_output=True, text=True)
+    except OSError as e:
+        return 1, str(e)
+    return r.returncode, r.stdout.strip()
+def out(ok, why, hc=""):
+    print("%s\t%s\t%s" % ("ok" if ok else "no", hc, why.replace("\t", " ").replace("\n", " ")))
+    sys.exit(0)
+def last_commit(p):
+    rc, s = git("log", "-1", "--format=%H", "HEAD", "--", p)
+    return s if rc == 0 else ""
+def blob(p):
+    rc, s = git("show", "HEAD:" + p)
+    return s if rc == 0 else None
+def load(p, what):
+    s = blob(p)
+    if s is None:
+        out(False, "%s %s is not committed" % (what, p))
+    try:
+        return json.loads(s)
+    except ValueError as e:
+        out(False, "%s %s is not JSON (%s)" % (what, p, e))
+def committed_file(p):
+    return isinstance(p, str) and p.strip() != "" and git("cat-file", "-e", "HEAD:" + p)[0] == 0
+if git("rev-parse", "-q", "--verify", "HEAD")[0]:
+    out(False, "the sandbox worktree %s has no commit to read" % ws)
+hp = "%s/milestone-%s-%s-handoff.json" % (rd, n, ph)
+hc = last_commit(hp)
+if not hc:
+    out(False, "no committed handoff %s" % hp)
+if since and git("merge-base", "--is-ancestor", hc, since)[0] == 0:
+    out(False, "%s was last committed at %s, before this run of the phase: it did not commit its handoff" % (hp, hc[:12]))
+if strict == "1":
+    after = [x for x in git("rev-list", "%s..HEAD" % hc)[1].split() if x]
+    if after:
+        out(False, "%d commit(s) after the handoff %s (newest %s): the handoff is the phase's last commit" % (len(after), hp, after[0][:12]))
+h = load(hp, "the handoff")
+if not isinstance(h, dict) or str(h.get("milestone")) != n:
+    out(False, "the handoff %s is not a JSON object naming milestone %s" % (hp, n))
+if ph == "plan":
+    pp = h.get("plan_path")
+    if not committed_file(pp):
+        out(False, "the plan handoff's plan_path %r is not a committed file" % (pp,))
+    drc = h.get("doc_review_commit")
+    if drc:
+        drc = str(drc)
+        if git("rev-parse", "-q", "--verify", drc + "^{commit}")[0]:
+            out(False, "the plan handoff's doc_review_commit %s is not a commit" % drc)
+        if git("merge-base", "--is-ancestor", drc, "HEAD")[0]:
+            out(False, "the plan handoff's doc_review_commit %s is not on this branch" % drc)
+    elif h.get("no_corrections") is not True:
+        out(False, "the plan handoff names neither doc_review_commit nor no_corrections: true")
+elif ph == "implement":
+    php = "%s/milestone-%s-plan-handoff.json" % (rd, n)
+    phc = last_commit(php)
+    if not phc:
+        out(False, "no committed plan handoff %s" % php)
+    changed = [c for c in git("diff", "--name-only", phc, hc)[1].splitlines() if c and c != hp]
+    if not changed:
+        out(False, "no commit after the plan handoff changes anything but the implement handoff")
+    if strict == "1":
+        dirty = git("status", "--porcelain", "--", ".", *[":(top,exclude)" + x for x in seeds.split()])[1].splitlines()
+        if dirty:
+            out(False, "the tree is not clean (%d path(s), first: %s)" % (len(dirty), dirty[0].strip()))
+    ud = h.get("units_done")
+    if not isinstance(ud, list) or not ud or not all(isinstance(u, str) and u.strip() for u in ud):
+        out(False, "the implement handoff names no units_done")
+    sm = h.get("simplify")
+    if not isinstance(sm, str) or not sm.strip():
+        out(False, "the implement handoff states no simplify outcome")
+elif ph == "review":
+    rp = "%s/milestone-%s.md" % (rd, n)
+    s = blob(rp)
+    if not s or not s.strip():
+        out(False, "the report %s is not committed, or is empty" % rp)
+    resp = "%s/milestone-%s-residuals.json" % (rd, n)
+    r = load(resp, "the residuals file")
+    if not isinstance(r, dict) or str(r.get("milestone")) != n or not isinstance(r.get("residuals"), list):
+        out(False, "%s is not {\"schema\": 1, \"milestone\": %s, \"residuals\": [...]}" % (resp, n))
+    for i, e in enumerate(r["residuals"], 1):
+        if not isinstance(e, dict) or not isinstance(e.get("id"), str) or not e["id"].strip() \
+                or not isinstance(e.get("paths"), list):
+            out(False, "residual %d of %s has no id or no paths list" % (i, resp))
+    if need_acc == "1":
+        ap = "%s/milestone-%s-acceptance.json" % (rd, n)
+        a = load(ap, "the acceptance declaration")
+        if not isinstance(a, dict) or str(a.get("milestone")) != n or not isinstance(a.get("criteria"), list):
+            out(False, "%s is not {\"schema\": 1, \"milestone\": %s, \"criteria\": [...]}" % (ap, n))
+    for lens in lenses.split():
+        lp = "%s/milestone-%s-review/%s.json" % (rd, n, lens)
+        v = load(lp, "the %s reviewer's result" % lens)
+        if not isinstance(v, dict) or v.get("lens") != lens or not isinstance(v.get("findings"), list):
+            out(False, "%s is not {\"lens\": \"%s\", \"findings\": [...]}" % (lp, lens))
+    le, nr = h.get("learnings"), h.get("no_learnings_reason")
+    if isinstance(le, list) and le:
+        for p in le:
+            if not committed_file(p):
+                out(False, "the review handoff's learning %r is not a committed file" % (p,))
+    elif not (isinstance(nr, str) and nr.strip()):
+        out(False, "the review handoff names no learnings and no no_learnings_reason")
+out(True, hp, hc)
+PY
+)" || true
+  PHASE_HC=""; PHASE_WHY="$out"
+  if [[ "$out" == ok$'\t'* ]]; then
+    out="${out#ok$'\t'}"; PHASE_HC="${out%%$'\t'*}"; PHASE_WHY="${out#*$'\t'}"; return 0
+  fi
+  [[ "$out" == no$'\t'* ]] && { out="${out#no$'\t'}"; PHASE_WHY="${out#*$'\t'}"; }
+  [[ -n "$PHASE_WHY" ]] || PHASE_WHY="the artifact check printed nothing"
+  return 1
+}
+
+phase_sessions() {
+  # phase_sessions <sandbox>: one line per session a phase line names for <sandbox>, oldest last
+  # appearance first: "<phase> <session> <model> <result> <ran> <milestone>". <result> is the
+  # session's last result; <ran> is 1 when its process got past admission (a done or incomplete
+  # line, or a started line no not-admitted line answered: a unit killed mid-phase).
+  [[ -f "$CHAIN" ]] || return 0
+  awk -v sb="$1" '
+    $1 == "phase" {
+      split("", v); for (i = 3; i <= NF; i++) { split($i, kv, "="); v[kv[1]] = substr($i, length(kv[1]) + 2) }
+      if (v["sandbox"] != sb || v["session"] == "") next
+      s = v["session"]; ln++
+      name[s] = $2; last[s] = ln; res[s] = v["result"]; ms[s] = v["milestone"]
+      if (v["model"] != "") model[s] = v["model"]
+      if (v["result"] == "started") pend[s] = 1
+      else if (v["result"] == "not-admitted") pend[s] = 0
+      else { ran[s] = 1; pend[s] = 0 }
+    }
+    END {
+      for (s in last) printf "%d %s %s %s %s %d %s\n", last[s], name[s], s, (model[s] == "" ? "-" : model[s]), res[s], (ran[s] || pend[s]) ? 1 : 0, ms[s]
+    }' "$CHAIN" | sort -n | cut -d' ' -f2-
+}
+
+PL_NAME=""; PL_SID=""; PL_MODEL=""; PL_RESULT=""; PL_N=""
+phase_last() {
+  # The newest phase line for sandbox <id>: PL_NAME, PL_SID, PL_MODEL, PL_RESULT, PL_N (empty when none).
+  local l; PL_NAME=""; PL_SID=""; PL_MODEL=""; PL_RESULT=""; PL_N=""
+  l="$(phase_sessions "$1" | tail -n 1)"
+  [[ -n "$l" ]] || return 0
+  IFS=' ' read -r PL_NAME PL_SID PL_MODEL PL_RESULT _ PL_N <<< "$l"   # status and resume run under IFS=tab
+  [[ "$PL_MODEL" == - ]] && PL_MODEL=""
+  return 0
+}
+
+PS_SID=""; PS_NAME=""
+phase_session_to_resume() {
+  # phase_session_to_resume <sandbox> [phase]: PS_SID, the newest session of <phase> (any phase when
+  # omitted) whose process ran, so `claude --resume` finds its transcript; PS_NAME its phase.
+  local l; PS_SID=""; PS_NAME=""
+  l="$(phase_sessions "$1" | awk -v ph="${2:-}" '(ph == "" || $1 == ph) && $5 == 1' | tail -n 1)"
+  [[ -n "$l" ]] || return 0
+  PS_NAME="${l%% *}"; l="${l#* }"; PS_SID="${l%% *}"
+  return 0
+}
+
+phase_opts() {
+  # PHASE_OPTS for <phase> of milestone <n>, with a --model or --effort the unit was given filling
+  # what the phase keys leave unset.
+  local i has_m=0 has_e=0
+  resolve_phase_opts "$1" "$2"
+  for ((i = 0; i < ${#PHASE_OPTS[@]}; i++)); do
+    [[ "${PHASE_OPTS[i]}" == --model ]] && has_m=1
+    [[ "${PHASE_OPTS[i]}" == --effort ]] && has_e=1
+  done
+  for ((i = 0; i < ${#AGENT_OPTS[@]}; i += 2)); do
+    case "${AGENT_OPTS[i]}" in
+      --model) (( has_m )) || PHASE_OPTS+=(--model "${AGENT_OPTS[i + 1]}") ;;
+      --effort) (( has_e )) || PHASE_OPTS+=(--effort "${AGENT_OPTS[i + 1]}") ;;
+    esac
+  done
+  return 0
+}
+
+phase_from_command() { printf '%s %s --sandbox %s --from-phase %s' "$SELF" "$1" "$SANDBOX" "$2"; }
+
+run_phase() {
+  # run_phase <n> <phase> [resume]: one phase as its own enter. Fresh: a new session id and the
+  # phase's brief. resume: `claude --resume` on the phase's newest session that ran, with a short
+  # prompt, keeping its context; fresh when it has none. Returns 0 done, 1 incomplete, 3 not admitted.
+  local n="$1" ph="$2" resume="${3:-}" ws before since="" sid model_id rc=0 plan="" prompt t fp
+  local claude_id=()
+  ws="$(sandbox_workspace "$SANDBOX")"
+  before="$(git -C "$ws" rev-parse -q --verify HEAD 2> /dev/null || true)"
+  phase_opts "$ph" "$n"
+  model_id="$(opts_model_id "${PHASE_OPTS[@]}")"
+  t="$(phase_timeout "$ph" "$n")"
+  [[ "$ph" != plan ]] && plan="$(phase_plan_path "$ws" "$n")"
+  PS_SID=""
+  [[ -n "$resume" ]] && phase_session_to_resume "$SANDBOX" "$ph"
+  if [[ -n "$PS_SID" ]]; then
+    sid="$PS_SID"; claude_id=(--resume "$sid")
+    # A resumed phase's handoff has to be newer than its predecessor's, not than HEAD now: the
+    # session may have committed work before it died.
+    case "$ph" in
+      implement) phase_check "$n" plan "" 0 && since="$PHASE_HC" ;;
+      review) phase_check "$n" implement "" 0 && since="$PHASE_HC" ;;
+    esac
+    prompt="Your $ph phase of milestone $n ended before the driver found its handoff committed. Continue that phase from where it stopped: read git status and git log first, finish the steps this phase owns, commit every change, and commit $(phase_handoff_path "$n" "$ph") last, with nothing after it. Do only this phase's steps: the phases after it run as their own processes."
+    fp="$LOGS/milestone-$n-$ph.resume.prompt"
+    printf '%s\n' "$prompt" > "$fp"
+    log "milestone $n: resuming the $ph phase's session $sid by id"
+  else
+    sid="$(new_session_id)"; claude_id=(--session-id "$sid"); since="$before"
+    fp="$LOGS/milestone-$n-$ph.prompt"
+    phase_brief "$n" "$ph" "$plan" > "$fp"
+    prompt="$(cat "$fp")"
+    local foreign; foreign="$(phase_foreign_steps "$ph" < "$fp" | paste -sd, - | sed 's/,/, /g')"
+    [[ -z "$foreign" ]] || log "milestone $n: warning: the $ph brief names $foreign, owned by another phase (from the notes or the standing rules); $fp"
+  fi
+  phase_line "$ph" "$n" "$SANDBOX" "$sid" "$model_id" started
+  sandbox_call "$LOGS/milestone-$n-$ph.log" enter "$SANDBOX" --timeout "$t" "${RES[@]}" "${TAGS[@]}" --json -- \
+    claude --dangerously-skip-permissions --output-format text "${claude_id[@]}" "${PHASE_OPTS[@]}" -p "$prompt" || rc=$?
+  if (( rc == 3 && ADMISSION_REFUSED )); then
+    phase_line "$ph" "$n" "$SANDBOX" "$sid" "$model_id" not-admitted
+    log "milestone $n: not admitted; unit stops at the $ph phase, before any later phase and the gate. When admission allows:"
+    log "  $(phase_from_command "$n" "$ph")"
+    return 3
+  fi
+  (( rc )) && log "milestone $n: claude exited $rc in the $ph phase; its handoff, not the exit, decides"
+  if phase_check "$n" "$ph" "$since" 1; then
+    phase_line "$ph" "$n" "$SANDBOX" "$sid" "$model_id" done
+    log "milestone $n: $ph phase done: $PHASE_WHY at ${PHASE_HC:0:12}"
+    return 0
+  fi
+  phase_line "$ph" "$n" "$SANDBOX" "$sid" "$model_id" incomplete
+  log "milestone $n: the $ph phase is incomplete: $PHASE_WHY. Unit stops: no later phase and no gate. Resume it:"
+  log "  $(phase_from_command "$n" "$ph")"
+  return 1
+}
+
+run_chain() {
+  # run_chain <n> <from> [resume] <post-turn gate selection>: the phases from <from> in order, each
+  # started only when the one before it is done, then the gate once. <resume> resumes <from>'s own
+  # session; the phases after it always start fresh.
+  local n="$1" from="$2" resume="$3" select="$4" ph prev="" on=0 rc=0
+  for ph in "${PHASE_NAMES[@]}"; do
+    if (( ! on )); then
+      if [[ "$ph" != "$from" ]]; then prev="$ph"; continue; fi
+      on=1
+      if [[ -n "$prev" ]] && ! phase_check "$n" "$prev" "" 0; then
+        log "milestone $n: the $ph phase cannot start: the $prev phase is not done ($PHASE_WHY). Unit stops. Resume that phase:"
+        log "  $(phase_from_command "$n" "$prev")"
+        return 1
+      fi
+      run_phase "$n" "$ph" "$resume" || return $?
+    else
+      run_phase "$n" "$ph" || return $?
+    fi
+  done
+  run_gate "$n" "$select" || return $?
+  log "milestone $n done: $(date -Is). Branch agent-sandbox/$SANDBOX holds the work."
 }
 
 # ---------------------------------------------------------------- the unit's body
 sandbox_gate_selection() {
-  # SANDBOX_GATE_STEPS (names, space or comma separated) as a selection for the post-turn gate;
-  # empty means every step. Unknown names die here, before a turn is spent on them. `--gate` never
-  # reads this: one full gate per milestone stays available on demand (R36).
+  # SANDBOX_GATE_STEPS_<n>, then SANDBOX_GATE_STEPS (names, space or comma separated) as a
+  # selection for the post-turn gate; empty means every step. Unknown names die here, before a
+  # turn is spent on them. `--gate` never reads this: one full gate per milestone stays available
+  # on demand (R36).
+  #
+  # Per milestone because the cheap loop has to cover what that milestone can break. A web
+  # milestone whose post-turn gate runs only the engine and component suites gets no browser
+  # feedback at all, so a browser failure is first seen at the integration gate -- the most
+  # expensive place to find one, and the one that blocks every milestone queued behind its lane.
   local raw names=() s found k
-  raw="${SANDBOX_GATE_STEPS//,/ }"
+  raw="$(resolve_override SANDBOX_GATE_STEPS "$1")"
+  raw="${raw//,/ }"
   [[ -n "${raw// /}" ]] || { echo ""; return 0; }
   read -r -a names <<< "$raw"
   for s in "${names[@]}"; do
@@ -1102,6 +2556,29 @@ sandbox_gate_selection() {
     (( found )) || die "SANDBOX_GATE_STEPS names no gate step '$s' (the steps: ${ST_NAME[*]})"
   done
   echo "${names[*]}"
+}
+
+# R10. The one route that records a gate failure as a finding. budget_state counts failed_gates as a
+# UNION of two events:
+#     integrate result=fail with a failed_step   OR   finding stage=gate titled "gate FAIL ..."
+# so a route that already writes an integrate event must not also write the finding: the same failure
+# would be counted twice. On milestone 11 that would have made its four failures read as eight against
+# a limit of three and escalated it after its second real failure. The sandbox post-turn gate writes no
+# integrate event, so there the finding is the only record of the failure and must be written.
+#
+# This is a guard, not a filter to relax: adding GATE_FINDING_ROUTE members, or calling this from
+# do_integrate's gate, is what doubles the count. Read budget_state (grep for fg_ev) before changing it.
+GATE_FINDING_ROUTE=sandbox
+emit_gate_failure_finding() {
+  # emit_gate_failure_finding <n> <route> <step> <bundle-relative-path> <detail>
+  local n="$1" route="$2" step="$3" bundle="$4" detail="$5"
+  if [[ "$route" != "$GATE_FINDING_ROUTE" ]]; then
+    log "  no gate FAIL finding on the $route route: its integrate event already records this failure (R10)"
+    return 0
+  fi
+  [[ -n "$bundle" ]] || return 0
+  emit_event finding "$n" "$(json_obj stage=gate raised_stage=gate confirmation=executable step="$step" bundle="$bundle" \
+    title="gate FAIL milestone $n at ${step:-gate} ($bundle)" detail="$detail")"
 }
 
 run_gate() {
@@ -1122,10 +2599,8 @@ run_gate() {
   if (( GATE_ADMISSION )); then log "milestone $n: gate not admitted; unit stops"; return 3; fi
   if (( rc == 0 )); then log "milestone $n: gate passed $(date -Is)"; return 0; fi
   log "milestone $n: gate FAILED (exit $rc${GATE_FAILED_STEP:+, at $GATE_FAILED_STEP}), see ${GATE_BUNDLE:-$LOGS} and the sandbox transcript; unit stops"
-  if [[ -n "$GATE_BUNDLE" ]]; then
-    emit_event finding "$n" "$(json_obj stage=gate confirmation=executable step="$GATE_FAILED_STEP" bundle="${GATE_BUNDLE#"$REPO"/}" \
-      title="gate FAIL milestone $n at ${GATE_FAILED_STEP:-gate} (${GATE_BUNDLE#"$REPO"/})" detail="sandbox gate exit $rc; counted by the failed_gates budget")"
-  fi
+  emit_gate_failure_finding "$n" sandbox "$GATE_FAILED_STEP" "${GATE_BUNDLE#"$REPO"/}" \
+    "sandbox gate exit $rc; counted by the failed_gates budget"
   return 1
 }
 
@@ -1137,19 +2612,49 @@ inside_body() {
   local post_turn=""
   if [[ -z "$CONTINUE" ]]; then
     require_gate
-    post_turn="$(sandbox_gate_selection)" || exit 2
+    post_turn="$(sandbox_gate_selection "$n")" || exit 2
   fi
 
   if [[ -n "$CONTINUE" ]]; then
-    # A follow-up turn in the sandbox's last conversation: owner actions done, a
-    # correction from another milestone, a reading to re-take. No gate; the
-    # supervisor reads the transcript and decides.
+    # A follow-up turn in the sandbox's last conversation: owner actions done, a correction from
+    # another milestone, a reading to re-take, a fix after a failed gate. No gate; the supervisor
+    # reads the transcript and decides. It resumes the newest phase session that ran by its id, on
+    # that phase's model, never `-c`: after a phase split the newest session is not necessarily the
+    # one meant (KTD3). After a chain that is the review session, which is what a finishing turn
+    # after a failed gate needs. A sandbox with no phase line (a run from before them) keeps -c.
     [[ -n "$SANDBOX" ]] || die "--continue needs --sandbox ID"
     local stamp; stamp="$(date +%Y%m%dT%H%M%S)"
     log "=== continue in $SANDBOX (unit $UNIT): $(date -Is) ==="
-    sandbox_call "$LOGS/continue-$stamp.log" enter "$SANDBOX" --timeout "$TIMEOUT" "${RES[@]}" "${TAGS[@]}" --json -- \
-      claude --dangerously-skip-permissions --output-format text "${AGENT_OPTS[@]}" -c -p "$CONTINUE" || rc=$?
-    (( rc == 3 && ADMISSION_REFUSED )) && { log "continue: not admitted; unit stops"; return 3; }
+    phase_session_to_resume "$SANDBOX"
+    if [[ -z "$PS_SID" ]]; then
+      sandbox_call "$LOGS/continue-$stamp.log" enter "$SANDBOX" --timeout "$TIMEOUT" "${RES[@]}" "${TAGS[@]}" --json -- \
+        claude --dangerously-skip-permissions --output-format text "${AGENT_OPTS[@]}" -c -p "$CONTINUE" || rc=$?
+      (( rc == 3 && ADMISSION_REFUSED )) && { log "continue: not admitted; unit stops"; return 3; }
+    else
+      local ph="$PS_NAME" sid="$PS_SID" model_id
+      if [[ "$ph" == single ]]; then PHASE_OPTS=("${AGENT_OPTS[@]}"); else phase_opts "$ph" "$n"; fi
+      model_id="$(opts_model_id "${PHASE_OPTS[@]}")"
+      log "continue: resuming the $ph session $sid by id"
+      phase_line "$ph" "$n" "$SANDBOX" "$sid" "$model_id" started
+      sandbox_call "$LOGS/continue-$stamp.log" enter "$SANDBOX" --timeout "$TIMEOUT" "${RES[@]}" "${TAGS[@]}" --json -- \
+        claude --dangerously-skip-permissions --output-format text --resume "$sid" "${PHASE_OPTS[@]}" -p "$CONTINUE" || rc=$?
+      if (( rc == 3 && ADMISSION_REFUSED )); then
+        phase_line "$ph" "$n" "$SANDBOX" "$sid" "$model_id" not-admitted
+        log "continue: not admitted; unit stops"; return 3
+      fi
+      # A turn resumed into a phase session is done only when that phase's artifacts are committed,
+      # never by its exit alone (KTD4). The check is the loose one a --from-phase predecessor gets
+      # (no <since>, not strict): a finishing turn legitimately commits fixes after the handoff (after
+      # a failed gate, say), which the strict check would count against it. A "single" session has
+      # no artifact contract: its exit is all there is to record.
+      if (( rc )); then phase_line "$ph" "$n" "$SANDBOX" "$sid" "$model_id" incomplete
+      elif [[ "$ph" == single ]] || phase_check "$n" "$ph" "" 0; then phase_line "$ph" "$n" "$SANDBOX" "$sid" "$model_id" done
+      else
+        phase_line "$ph" "$n" "$SANDBOX" "$sid" "$model_id" incomplete
+        log "continue: the $ph phase is still incomplete after the turn: $PHASE_WHY. Resume it:"
+        log "  $(phase_from_command "$n" "$ph")"
+      fi
+    fi
     (( rc )) && log "continue: claude exited $rc"
     log "continue done $(date -Is): $LOGS/continue-$stamp.log"
     return 0
@@ -1159,6 +2664,16 @@ inside_body() {
     [[ -n "$SANDBOX" ]] || die "--gate needs --sandbox ID"
     log "=== gate only, milestone $n in $SANDBOX (unit $UNIT): $(date -Is) ==="
     run_gate "$n"
+    return
+  fi
+
+  if [[ -n "$FROM_PHASE" ]]; then
+    # A phase-scoped relaunch (KTD3, KTD7): that phase's own session resumed by id on its model, then
+    # the phases after it and the gate. The header carries the phase after the closing "===", where
+    # grade.py's RE_CONTINUE (not end-anchored) still reads the line as it always has.
+    [[ -n "$SANDBOX" ]] || die "--from-phase needs --sandbox ID"
+    log "=== continue in $SANDBOX (unit $UNIT): $(date -Is) === phase=$FROM_PHASE"
+    run_chain "$n" "$FROM_PHASE" resume "$post_turn"
     return
   fi
 
@@ -1180,13 +2695,7 @@ inside_body() {
   fi
 
   log "=== milestone $n in $SANDBOX (unit $UNIT): $(date -Is) ==="
-  milestone_prompt "$n" > "$LOGS/milestone-$n.prompt"
-  sandbox_call "$LOGS/milestone-$n.log" enter "$SANDBOX" --timeout "$TIMEOUT" "${RES[@]}" "${TAGS[@]}" --json -- \
-    claude --dangerously-skip-permissions --output-format text "${AGENT_OPTS[@]}" -p "$(cat "$LOGS/milestone-$n.prompt")" || rc=$?
-  (( rc == 3 && ADMISSION_REFUSED )) && { log "milestone $n: not admitted; unit stops"; return 3; }
-  (( rc )) && log "milestone $n: claude exited $rc"
-  run_gate "$n" "$post_turn" || return $?
-  log "milestone $n done: $(date -Is). Branch agent-sandbox/$SANDBOX holds the work."
+  run_chain "$n" plan "" "$post_turn"
 }
 
 # ---------------------------------------------------------------- launch
@@ -1196,22 +2705,37 @@ launch_unit() {
   export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
   export DBUS_SESSION_BUS_ADDRESS="${DBUS_SESSION_BUS_ADDRESS:-unix:path=$XDG_RUNTIME_DIR/bus}"
   t="$(to_seconds "$TIMEOUT")"; g="$(to_seconds "$GATE_TIMEOUT")"
+  # One unit per attempt (KTD2): a milestone's three phases, or a --from-phase relaunch's remaining
+  # ones, run inside it, so its ceiling is their timeouts, the gate and five minutes.
   case "$kind" in
-    milestone) max=$(( t + g + 300 )) ;;   # the turn, the gate, five minutes
-    continue)  max=$(( t + 300 )) ;;
+    milestone) max=$(( $(phase_runtime_seconds "$n" plan) + g + 300 )) ;;
+    continue)  if [[ -n "$FROM_PHASE" ]]; then max=$(( $(phase_runtime_seconds "$n" "$FROM_PHASE") + g + 300 ))
+               else max=$(( t + 300 )); fi ;;
     gate)      max=$(( g + 300 )) ;;
   esac
   stamp="$(date +%Y%m%dT%H%M%S)"
   unit="milestone-$(printf '%s' "$PROJECT" | tr -c 'A-Za-z0-9_.-' '-')-$n-$stamp"
   out="$LOGS/unit-$unit.out"
   resolve_resources "$n"
+  # A phase-scoped relaunch keeps AGENT_OPTS as the base MODEL_N/MODEL resolution: every phase in the
+  # unit resolves its own chain, and phase_opts falls back to AGENT_OPTS, so a later phase must never
+  # inherit the resumed phase's keys. The resumed phase's model rides under --phase-model, which the
+  # unit ignores, so the unit's argv still shows what it resumes on.
+  local shown_model=() i
+  if [[ -n "$FROM_PHASE" ]]; then
+    phase_opts "$FROM_PHASE" "$n"
+    for ((i = 0; i < ${#PHASE_OPTS[@]}; i += 2)); do
+      [[ "${PHASE_OPTS[i]}" == --model ]] && shown_model=(--phase-model "${PHASE_OPTS[i + 1]}")
+    done
+  fi
   lane="$(resolve_lane "$n")"
 
-  local inner=("$SELF" --inside "$n" --unit "$unit" "${RES[@]}" "${AGENT_OPTS[@]}" --tag "unit=$unit" --tag "milestone=$n" --tag "lane=$lane")
+  local inner=("$SELF" --inside "$n" --unit "$unit" "${RES[@]}" "${AGENT_OPTS[@]}" "${shown_model[@]}" --tag "unit=$unit" --tag "milestone=$n" --tag "lane=$lane")
   [[ -n "$SANDBOX" ]] && inner+=(--sandbox "$SANDBOX")
   (( DEPLOY )) && inner+=(--deploy)
   [[ -n "$NOTE" ]] && inner+=(--note "$NOTE")
-  [[ "$kind" == continue ]] && inner+=(--continue "$CONTINUE")
+  [[ "$kind" == continue && -z "$FROM_PHASE" ]] && inner+=(--continue "$CONTINUE")
+  [[ -n "$FROM_PHASE" ]] && inner+=(--from-phase "$FROM_PHASE")
   [[ "$kind" == gate ]] && inner+=(--gate)
 
   local cmd=(systemd-run --user --collect "--unit=$unit"
@@ -1223,7 +2747,22 @@ launch_unit() {
   for v in $(compgen -e | grep -E '^(AGENT_SANDBOX_|LANG$|LC_ALL$)' || true); do cmd+=("--setenv=$v=${!v}"); done
   cmd+=(-- "${inner[@]}")
 
-  log "=== launch $kind $n${SANDBOX:+ in $SANDBOX} as $unit: $(date -Is) ==="
+  # The host check, before every launch rather than once per session: a red host disk, memory log
+  # or vhdx row means no launch, and a launch that gets past a stale check can take the VM down.
+  # It takes about a second, so it runs every time and nothing has to remember it.
+  local drc=0 dout
+  dout="$(agent-sandbox doctor --quick 2>&1)" || drc=$?
+  if (( drc )); then
+    log "refused: agent-sandbox doctor --quick exited $drc before the $kind launch of milestone $n; nothing launched. Fix or escalate the failing rows:"
+    grep -E '^\[(FAIL|ERROR)\]' <<< "$dout" | tee -a "$CHAIN" || printf '%s\n' "$dout" | tail -n 20 | tee -a "$CHAIN"
+    exit 2
+  fi
+  # Beside it, the host's own config: a value naming dead infrastructure refuses (KTD10).
+  drift_check || { log "refused: before the $kind launch of milestone $n: $DRIFT_WHY; nothing launched"; exit 2; }
+
+  # A --from-phase relaunch is a continue launch, counted by budget_state and grade.py exactly as one;
+  # its phase rides after the closing "===", where neither side's pattern (not end-anchored) looks.
+  log "=== launch $kind $n${SANDBOX:+ in $SANDBOX} as $unit: $(date -Is) ===${FROM_PHASE:+ phase=$FROM_PHASE}"
   local rc=0
   "${cmd[@]}" || rc=$?
   (( rc )) && { log "systemd-run refused $unit (exit $rc); nothing launched"; exit 1; }
@@ -1271,6 +2810,75 @@ for r in json.load(sys.stdin):
   fi
 }
 
+auth_failure_streak() {
+  # auth_failure_streak <stdout.log>: how many of the newest consecutive `claude` turns ended in
+  # a 401, counting back from the newest. 0 when the newest turn did not.
+  #
+  # This is what makes automatic recovery safe to leave running. One revoked turn means the host
+  # re-authenticated while an agent held the old token, which is recoverable: a fresh turn reads
+  # the bind-mounted credentials file and gets the new one. Two in a row means the fresh turn was
+  # refused as well, so the owner is genuinely signed out, and retrying would only spend a model
+  # run to be refused again. The count is read from the run record, so the rule needs no state.
+  local f="$1" rj
+  rj="$(dirname "$f")/run.json"
+  [[ -f "$rj" && -f "$f" ]] || { echo 0; return 0; }
+  python3 - "$rj" "$f" <<'PY2'
+import json, re, sys
+try:
+    cs = json.load(open(sys.argv[1])).get("containers") or []
+    data = open(sys.argv[2], "rb").read()
+except Exception:
+    print(0); sys.exit(0)
+pat = re.compile(rb"(^|[^0-9])401([^0-9]|$)")
+turns = [c for c in cs if (c.get("command") or [""])[0] == "claude"]
+n = 0
+for c in reversed(turns):
+    s, e = c.get("stdout_offset_start"), c.get("stdout_offset_end")
+    if not isinstance(s, int):
+        break
+    seg = data[s:e] if isinstance(e, int) else data[s:]
+    if pat.search(seg):
+        n += 1
+    else:
+        break
+print(n)
+PY2
+}
+
+agent_turn_segment() {
+  # agent_turn_segment <stdout.log>: the bytes of the newest agent turn -- the last container in
+  # the run record whose command is `claude` -- or nothing when there is none.
+  #
+  # The 401 check cannot use the newest entry alone. Every agent turn is followed by a post-turn
+  # gate, and the gate is a newer entry, so the newest entry is almost always the gate. When a
+  # host `/login` revoked a running agent's token, its headless `claude -p` printed exactly one
+  # line -- the 401 -- as bytes 0 to 76, and the gate then appended 3,009 clean lines as later
+  # entries. status read the gate's bytes, reported 401 no and labelled the dead turn
+  # finished-unrecorded, for which resume prescribes running the gate rather than re-auth.
+  #
+  # Only an agent turn can 401: a gate runs tests and never calls the API. So the newest `claude`
+  # container is the right window. It cannot be masked by a gate, and it cannot resurrect an old
+  # 401 that a later, successful turn already superseded.
+  local f="$1" rj offs
+  rj="$(dirname "$f")/run.json"
+  [[ -f "$rj" ]] || return 0
+  offs="$(python3 - "$rj" <<'PY'
+import json, sys
+try:
+    cs = json.load(open(sys.argv[1])).get("containers") or []
+except Exception:
+    sys.exit(0)
+turns = [c for c in cs if (c.get("command") or [""])[0] == "claude"]
+if turns:
+    c = turns[-1]
+    s, e = c.get("stdout_offset_start"), c.get("stdout_offset_end")
+    print("%s %s" % ("-" if s is None else s, "-" if e is None else e))
+PY
+)" || return 0
+  [[ -n "$offs" ]] || return 0
+  log_segment "$f" "${offs% *}" "${offs#* }"
+}
+
 log_segment() {
   # The newest entry's own bytes of the sandbox stdout.log: [start, end); to EOF when
   # end is unrecorded; the last 200 lines when the record has no offsets.
@@ -1289,6 +2897,7 @@ log_segment() {
 
 # Per-row facts, filled by judge_row.
 J_LABEL=""; J_UNIT=""; J_REPORT=""; J_401=""; J_LAST=""; J_DIRTY=""
+J_PHASE=""; J_PHASE_OPEN=0; J_PHASE_SID=""; J_PHASE_MODEL=""; J_PHASE_RESULT=""; J_PHASE_N=""
 judge_row() {
   local id="$1" state="$2" start="$6" end="$7" unit="$8" m="$9" ws="${10}" stdout="${12}"
   J_UNIT="gone"; [[ "$unit" != "-" && "$UNITS_UP" == *" $unit "* ]] && J_UNIT="up"
@@ -1301,9 +2910,26 @@ judge_row() {
       else J_REPORT="none"; fi
     fi
   fi
-  local seg; seg="$(log_segment "$stdout" "$start" "$end")"
-  J_401="no"; printf '%s\n' "$seg" | grep -Eq '(^|[^0-9])401([^0-9]|$)' && J_401="yes"
+  local seg aseg; seg="$(log_segment "$stdout" "$start" "$end")"
+  aseg="$(agent_turn_segment "$stdout")"
+  J_401="no"; printf '%s\n%s\n' "$seg" "$aseg" | grep -Eq '(^|[^0-9])401([^0-9]|$)' && J_401="yes"
   J_LAST="$(printf '%s\n' "$seg" | grep -v '^[[:space:]]*$' | tail -n 1 | cut -c1-100 || true)"   # an empty log matches nothing; not an error
+  # The newest phase line chain.log holds for this sandbox (U5). A phase chain that stopped -- its last
+  # phase incomplete, not admitted, or started by a unit that is gone -- is that phase's to resume,
+  # never `vanished`; a 401 in it still reads auth-expired first, since only a re-login fixes that.
+  phase_last "$id"
+  J_PHASE=""; J_PHASE_OPEN=0; J_PHASE_SID="$PL_SID"; J_PHASE_MODEL="$PL_MODEL"; J_PHASE_RESULT="$PL_RESULT"; J_PHASE_N="$PL_N"
+  phase_valid "$PL_NAME" && J_PHASE="$PL_NAME"
+  if [[ -n "$J_PHASE" && ( "$state" == crashed || "$state" == finished ) ]]; then
+    if [[ "$J_UNIT" == up ]]; then
+      # Between phases, or in the gate after review: the unit is still working.
+      [[ "$PL_RESULT" == started || "$PL_RESULT" == done ]] && { J_LABEL="running"; return 0; }
+    elif [[ "$PL_RESULT" == started || "$PL_RESULT" == incomplete || "$PL_RESULT" == not-admitted ]]; then
+      J_PHASE_OPEN=1
+      if [[ "$J_401" == yes ]]; then J_LABEL="auth-expired"; else J_LABEL="phase-incomplete:$J_PHASE"; fi
+      return 0
+    fi
+  fi
   case "$state" in
     running|waiting) J_LABEL="$state" ;;
     orphaned) J_LABEL="orphaned" ;;
@@ -1322,26 +2948,91 @@ judge_row() {
 do_status() {
   load_units
   local rows; rows="$(project_rows)"
-  [[ -n "$rows" ]] || { echo "no sandboxes of $PROJECT"; return 0; }
+  [[ -n "$rows" ]] || { echo "no sandboxes of $PROJECT"; residual_footer; return 0; }
   printf '%-28s %-3s %-9s %-4s %-11s %-3s %-19s %s\n' "SANDBOX" "MS" "STATE" "UNIT" "REPORT" "401" "LABEL" "LAST OUTPUT"
-  local IFS=$'\t' f
+  local IFS=$'\t' f waiting_on=()
   while read -r -a f; do
     judge_row "${f[@]}"
     printf '%-28s %-3s %-9s %-4s %-11s %-3s %-19s %s\n' "${f[0]}" "${f[8]}" "${f[1]}" "$J_UNIT" "$J_REPORT" "$J_401" "$J_LABEL" "$J_LAST"
+    # A sandbox that finished and committed its report is work already done, and it is
+    # invisible everywhere else: status prints it as one row among many and resume skips
+    # `finished` outright. So it is named here until its milestone is delivered, because a
+    # finished milestone nobody integrates blocks every milestone queued behind its lane.
+    if [[ "$J_LABEL" == finished && "$J_REPORT" == committed && "${f[8]}" =~ ^[0-9]+$ ]] \
+      && [[ -z "$(milestone_merged "${f[8]}")" ]]; then
+      waiting_on+=("${f[8]}:${f[0]}")
+    fi
   done <<< "$rows"
+  local grade_py; grade_py="$(dirname "$SELF")/grade.py"
+  if ((${#waiting_on[@]})); then
+    local w lc
+    echo
+    echo "finished, awaiting integrate (${#waiting_on[@]}):"
+    for w in "${waiting_on[@]}"; do
+      printf '  milestone %-3s %s\n    %s integrate %s\n' "${w%%:*}" "${w#*:}" "$SELF" "${w#*:}"
+      # Loop compliance (U6, KTD12), read from the transcripts before the supervisor integrates: a skipped
+      # step, or one invoked without its outcome, is named here; integrate records it as a finding.
+      lc="$(python3 "$grade_py" loop-check "${w%%:*}" --project "$REPO" --sandbox "${w#*:}" 2> /dev/null | tail -n 1 || true)"
+      [[ -z "$lc" ]] || printf '    loop-check: %s\n' "${lc#verdict }"
+    done
+  fi
+  residual_footer
+  gate_in_flight_warning
+}
+
+residual_footer() {
+  # status's count of the open residuals (U7): nothing when none is open.
+  local nres; nres="$(python3 "$(dirname "$SELF")/grade.py" residuals list --count --project "$REPO" 2> /dev/null || true)"
+  [[ "$nres" =~ ^[0-9]+$ && "$nres" != 0 ]] && { echo; echo "open residuals: $nres ($SELF residual list)"; }
+  return 0
+}
+
+gate_in_flight_warning() {
+  # An evidence bundle with no seal in chain.log is a gate still running. Say so, because a gate
+  # ends by checking that HEAD and the tracked tree are what it gated: a commit or an edit made
+  # while it runs refuses the delivery and spends the whole run. Three of milestone 13's five
+  # integrate attempts died that way, twice on a commit and once on an uncommitted edit to
+  # .milestones/config, each after the gate itself had passed.
+  # evidence.json lands only at the end of a run, so a gate in progress is a bundle directory with
+  # no seal yet. Recency separates that from one a crash abandoned: the directory is touched as
+  # each step writes its log, so a stale bundle stops being a live warning.
+  local d rel running=() now cutoff
+  now="$(date +%s)"; cutoff=$((now - 3600))
+  for d in "$LOGS"/evidence/*/; do
+    [[ -d "$d" ]] || continue
+    rel="${d#"$REPO"/}"; rel="${rel%/}"
+    (( $(find "$d" -maxdepth 2 -newermt "@$cutoff" -print -quit 2> /dev/null | wc -l) )) || continue
+    bundle_sealed "$rel" || running+=("$rel")
+  done
+  ((${#running[@]})) || return 0
+  echo
+  echo "gate in flight (${#running[@]}) -- leave the working tree alone until it reports:"
+  for rel in "${running[@]}"; do echo "  $rel"; done
 }
 
 resume_command() {
   # Sets CMD (array) and NOTE_LINE for a judged row; CMD empty when none derives.
   local id="$1" container="$5" m="$9"
+  [[ "$m" =~ ^[0-9]+$ ]] || m="$J_PHASE_N"
   local self_cmd=("$SELF"); [[ "$m" =~ ^[0-9]+$ ]] && self_cmd+=("$m")
+  local where="the $J_PHASE phase (session ${J_PHASE_SID:--}, model ${J_PHASE_MODEL:-the session default})"
   CMD=(); NOTE_LINE=""
   case "$J_LABEL" in
+    phase-incomplete:*)
+      # The phase's own session, resumed by id on that phase's model, then the phases after it and
+      # the gate: one command finishes the chain.
+      NOTE_LINE="$where did not finish (last phase line: $J_PHASE_RESULT). --from-phase resumes that session by id on the $J_PHASE model, then runs the phases after it and the gate:"
+      CMD=("${self_cmd[@]}" --sandbox "$id" --from-phase "$J_PHASE") ;;
     vanished)
       CMD=("${self_cmd[@]}" --sandbox "$id" --continue "The previous turn of milestone $m ended without a record: its container vanished (${4}). Read git status and git log in the worktree, finish the milestone's exit criteria, write $REPORT_DIR/milestone-$m.md and commit.") ;;
     auth-expired)
-      NOTE_LINE="owner: the token this agent held was revoked (a 401 ends its segment; a host re-login does that). Log in again on the host before issuing:"
-      CMD=("${self_cmd[@]}" --sandbox "$id" --continue "The previous turn of milestone $m ended when its credentials were revoked (401). Read git status and git log in the worktree, finish the milestone's exit criteria, write $REPORT_DIR/milestone-$m.md and commit.") ;;
+      local revoked_in=""; (( J_PHASE_OPEN )) && revoked_in=" in $where"
+      NOTE_LINE="owner: the token this agent held was revoked$revoked_in (a 401 ends its segment; a host re-login does that). Log in again on the host before issuing:"
+      if (( J_PHASE_OPEN )); then
+        CMD=("${self_cmd[@]}" --sandbox "$id" --from-phase "$J_PHASE")
+      else
+        CMD=("${self_cmd[@]}" --sandbox "$id" --continue "The previous turn of milestone $m ended when its credentials were revoked (401). Read git status and git log in the worktree, finish the milestone's exit criteria, write $REPORT_DIR/milestone-$m.md and commit.")
+      fi ;;
     finished-unrecorded)
       if [[ "$m" =~ ^[0-9]+$ ]]; then CMD=("$SELF" "$m" --sandbox "$id" --gate)
       else NOTE_LINE="no milestone tag on this record; run the gate by hand"; fi ;;
@@ -1363,14 +3054,35 @@ do_resume() {
     log "  evidence: ${f[3]}"
     log "  unit ${f[7]}: $J_UNIT; report: $J_REPORT; dirty files: $J_DIRTY; 401 in segment: $J_401"
     log "  last output: ${J_LAST:--}"
+    [[ -n "$J_PHASE" ]] && log "  phase: $J_PHASE session=${J_PHASE_SID:--} model=${J_PHASE_MODEL:--} result=$J_PHASE_RESULT"
     resume_command "${f[@]}"
     [[ -n "$NOTE_LINE" ]] && log "  $NOTE_LINE"
     if ((${#CMD[@]} == 0)); then log "  no finishing command derives from this state"; continue; fi
     local q; q="$(printf '%q ' "${CMD[@]}")"
     log "  finish: (cd $(printf '%q' "$REPO") && ${q% })"
+    # --auto-recover issues a finishing turn for one state only: a revoked token. Every other state
+    # carries a diagnosis the supervisor has to read before acting, so it stays printed. The owner
+    # cannot always avoid a re-login -- the app can sign them out -- so the recovery should not wait
+    # for anyone to notice it. The streak keeps it from spending runs against a signed-out account.
+    if (( AUTO_RECOVER && ! ISSUE )) && [[ "$J_LABEL" == auth-expired ]]; then
+      local streak; streak="$(auth_failure_streak "${f[11]}")"
+      if (( streak >= 2 )); then
+        log "  auto-recover: not issued. $streak turns in a row were refused (401), so the fresh"
+        log "  credentials were refused too and the owner is signed out. Log in on the host, then:"
+        log "    $SELF resume --issue"
+        continue
+      fi
+      log "  auto-recover: the host re-authenticated while this turn held the old token; issuing once $(date -Is)"
+      # The issued driver writes its own chain.log lines; copying its output there as well would
+      # write its launch line twice, and budget_state would count one finishing turn as two.
+      local irc=0; (cd "$REPO" && "${CMD[@]}") 2>&1 || irc=$?
+      (( irc == 0 )) || log "  auto-recover issue failed (exit $irc)"
+      continue
+    fi
     if (( ISSUE )); then
       log "  issuing $(date -Is)"
-      (cd "$REPO" && "${CMD[@]}") 2>&1 | tee -a "$CHAIN" || log "  issue failed (exit ${PIPESTATUS[0]})"
+      local irc=0; (cd "$REPO" && "${CMD[@]}") 2>&1 || irc=$?   # its own lines reach chain.log once (above)
+      (( irc == 0 )) || log "  issue failed (exit $irc)"
     fi
   done <<< "$rows"
   (( any )) || echo "nothing to resume: every sandbox of $PROJECT is running or finished"
@@ -1385,8 +3097,8 @@ do_resume() {
 SANDBOX_ID_RE='^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$'   # agent-sandbox's own id rule
 # Host metadata written beside a gate, never code: integrate's clean-tree checks ignore these paths
 # (a trailing "/" is a directory). Defined once; the delivery guard reads the same list.
-METADATA_ALLOWLIST=(.milestones/STATUS.md .milestones/events.jsonl .milestones/grades.jsonl
-  .milestones/acceptance/ .milestones/approvals/ .milestones/mutations/)
+METADATA_ALLOWLIST=(.milestones/STATUS.md .milestones/events.jsonl .milestones/gate-steps.jsonl
+  .milestones/grades.jsonl .milestones/acceptance/ .milestones/approvals/ .milestones/mutations/)
 METADATA_EXCLUDES=()
 for _p in "${METADATA_ALLOWLIST[@]}"; do METADATA_EXCLUDES+=(":(top,exclude)${_p%/}"); done
 unset _p
@@ -1528,7 +3240,7 @@ path_blob() {
 # (path, blob), gate-definition (hash: the gate definition hash), budget (budget). blob is the
 # path's object id at the candidate head, "none" for a deleted path. Readers take the file as
 # committed at the commit they check, and ignore every line not in exactly this form.
-APPROVAL_LINE_RE='^- approved ([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}([+-][0-9]{2}:[0-9]{2}|Z)) milestone=([0-9]+) kind=(criterion-waiver|weakening|gate-config|gate-definition|budget) hit=([a-z-]+) path=("[^"]+"|-) blob=([0-9a-f]{40}|[0-9a-f]{64}|none|-) hash=([0-9a-f]{64}|-) criterion=([0-9]+\.c[0-9]+|-) budget=([A-Za-z0-9_.-]+|-) confirm="(approve ([0-9]+) ([a-z-]+)|-)"( by=(owner|supervisor))?( reason="[^"]*")?$'
+APPROVAL_LINE_RE='^- approved ([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}([+-][0-9]{2}:[0-9]{2}|Z)) milestone=([0-9]+) kind=(criterion-waiver|weakening|gate-config|gate-definition|budget) hit=([a-z-]+) path=("[^"]+"|-) blob=([0-9a-f]{40}|[0-9a-f]{64}|none|-) hash=([0-9a-f]{64}|-) criterion=([0-9]+\.c[0-9]+|-) budget=([A-Za-z0-9_.-]+|-) confirm="(approve ([0-9]+) ([a-z-]+)|-)"( by=(owner|supervisor))?( reason="[^"]*")?( comparison=([a-z-]+))?$'
 
 approval_entries() {
   # approval_entries <n> <commit>: the valid entries of .milestones/approvals/<n>.md as committed
@@ -1710,7 +3422,11 @@ host_gate() {
   INTEGRATE_TREE="$(mktemp -d "${TMPDIR:-/tmp}/integrate-$PROJECT-$n.XXXXXX")"
   GATE_NOSTART=""
   git worktree add -q --detach "$INTEGRATE_TREE/tree" "$sha" > /dev/null \
-    || { GATE_NOSTART="could not add a worktree of ${sha:0:12}"; log "  $GATE_NOSTART"; return 1; }
+    || { GATE_NOSTART="could not add a worktree of ${sha:0:12}"; log "  $GATE_NOSTART"
+         # The other path on which a gate run never starts: the bundle-level record is R5's, whether
+         # the run died before gate_run or inside it.
+         gate_steps_nostart "$n" "$where" "$sha" "$GATE_NOSTART" || true
+         return 1; }
   seed_worktree "$INTEGRATE_TREE/tree"
   log "  host gate in $INTEGRATE_TREE/tree (timeout $GATE_TIMEOUT)"
   gate_run "$where" "$n" "$INTEGRATE_TREE/tree" "$sha" || rc=$?
@@ -1838,6 +3554,7 @@ do_integrate() {
   }
 
   # ---- preconditions: nothing below merges until all hold
+  drift_check || refuse "$DRIFT_WHY; nothing merged"
   local tracked
   tracked="$(git status --porcelain --untracked-files=no -- . "${METADATA_EXCLUDES[@]}")" || refuse "git status failed in $REPO"
   [[ -z "$tracked" ]] || refuse "the host checkout has tracked changes outside the metadata allowlist (${METADATA_ALLOWLIST[*]}); commit or stash them first"
@@ -1885,6 +3602,15 @@ do_integrate() {
   if [[ -z "$rblob" || "$rblob" == "$bblob" || "$(git cat-file -s "$rblob")" == 0 ]]; then
     int_event fail failure_class=report detail="no non-empty $report beyond the upstream"
     refuse "$sbranch does not add or change a non-empty $report beyond the upstream"
+  fi
+  # The review phase's residuals file (U7, KTD8), parsed before anything merges: a malformed one refuses
+  # with its parse error rather than dropping entries. A milestone from before the phase split has none.
+  local grade_py resout
+  grade_py="$(dirname "$SELF")/grade.py"
+  if ! resout="$(python3 "$grade_py" residuals ingest "$n" --project "$REPO" --ref "$sbranch" --check 2>&1)"; then
+    resout="$(tr '\n' ' ' <<< "$resout" | sed 's/^grade\.py: //; s/ *$//')"
+    int_event fail failure_class=report detail="$resout"
+    refuse "$resout"
   fi
 
   # ---- merge
@@ -2023,6 +3749,19 @@ do_integrate() {
     fi
   fi
 
+  # ---- secret scan over everything about to be pushed (U11). Not approvable: no approval kind
+  # covers a secret, and APPROVAL_MODE=supervisor records none, so the only way on is to redact it.
+  local shp shw shr shm
+  secret_scan "$upstream" HEAD "$n" \
+    || { int_event fail signal=scan-refusal detail="the secret scan failed: $SECRET_ERROR"; kept "refused: the secret scan failed: $SECRET_ERROR"; exit 2; }
+  if [[ -n "$SECRET_HITS" ]]; then
+    int_event fail signal=scan-refusal detail="secret-shaped values at: $(cut -f1,2 <<< "$SECRET_HITS" | tr '\t\n' ' ;')"
+    kept "refused: secret-shaped values in files this delivery adds or changes. Secrets are not approvable: no approval, under either APPROVAL_MODE, delivers one. Redact each (REDACTED) or remove it on $sbranch, then integrate again:"
+    while IFS=$'\t' read -r shp shw shr shm; do log "    $shp $shw ($shr, value $shm)"; done <<< "$SECRET_HITS"
+    exit 2
+  fi
+  log "  secret scan: no hits in ${#SECRET_PATHS[@]} file$( (( ${#SECRET_PATHS[@]} == 1 )) || echo s)"
+
   # ---- weakening scan over everything about to be pushed
   unapproved_hits "$upstream" HEAD "$n" || { int_event fail signal=scan-refusal detail="the weakening scan failed: $SCAN_ERROR"; kept "refused: the weakening scan failed: $SCAN_ERROR"; exit 2; }
   if [[ -n "$UNAPPROVED" && "$APPROVAL_MODE" == supervisor ]]; then
@@ -2073,6 +3812,7 @@ do_integrate() {
     fi
     GATE_BUNDLE="$REPO/$evrel"; GATE_TREE="$DV_TREE"; GATE_DEF="$DV_DEF"; GATE_COUNTS="$DV_COUNTS"; ewhere="$DV_WHERE"
   else
+    retry_consult "$n" integrate
     if [[ "$gwhere" == sandbox ]]; then sandbox_integration_gate "$n" "$head" "$(resolve_lane "$n")" || grc=$?
     else host_gate "$n" "$head" || grc=$?; fi
     [[ -z "$GATE_REFUSED" ]] || { int_event fail failure_class=environment detail="$GATE_REFUSED"; kept "refused: $GATE_REFUSED"; exit 2; }
@@ -2096,6 +3836,13 @@ do_integrate() {
   fi
   idf=(bundle="${GATE_BUNDLE#"$REPO"/}" seal="$(seal_of "$GATE_BUNDLE")" tree="$GATE_TREE" gate_hash="$GATE_DEF")
 
+  # ---- the agent's own criterion-to-test declaration, bound against the bundle just sealed, so a
+  # milestone that declared one delivers in this run instead of needing a second integrate. HEAD is
+  # re-read afterwards because binding commits the acceptance record, which the delivery guard
+  # tolerates as a METADATA_ALLOWLIST path but which moves the commit it is measured against.
+  auto_bind_criteria "$n" "${GATE_BUNDLE#"$REPO"/}"
+  head="$(git rev-parse HEAD)"
+
   # ---- acceptance: every exit criterion has evidence on this gated identity, or an owner waiver
   if ! acceptance_complete "$n" "$GATE_TREE" "$GATE_DEF"; then
     int_event fail failure_class=report "${idf[@]}" detail="acceptance incomplete ($ACCEPT_STATE)"
@@ -2113,11 +3860,33 @@ do_integrate() {
   fi
   int_event pass "${idf[@]}" approved_gate_hash="$DV_APPROVED" produced_by="$DV_PRODUCED" sha="$DV_SHA"
 
+  # ---- residuals and loop compliance, into the events ledger this run commits. Neither refuses the
+  # delivery: the residuals were parsed before the merge, and a loop-check miss is a finding (KTD12).
+  local lcout lcrc=0 l
+  if resout="$(python3 "$grade_py" residuals ingest "$n" --project "$REPO" --ref "$sbranch" --written-by driver 2>&1)"; then
+    log "  ${resout#grade.py: }"
+  else
+    log "  could not record milestone $n's residuals: $(tr '\n' ' ' <<< "$resout")"
+  fi
+  lcout="$(python3 "$grade_py" loop-check "$n" --project "$REPO" --sandbox "$id" --emit --written-by driver 2>&1)" || lcrc=$?
+  while IFS= read -r l; do [[ -z "$l" ]] || log "  $l"; done <<< "$lcout"
+  (( lcrc != 1 )) || log "  loop-check flagged milestone $n (findings above, recorded in events.jsonl); the delivery goes on"
+
   # ---- STATUS.md, with the events ledger and the acceptance record, in one metadata commit
   local sha12="${DV_SHA:0:12}" lane final p cn paths=(.milestones/STATUS.md)
   lane="$(resolve_lane "$n")"
   status_upsert "$n" "$lane" "$id" "$sha12" "pass $sha12 tree=${GATE_TREE:0:12} def=${GATE_DEF:0:12} $GATE_COUNTS $(date +%Y-%m-%d)"
-  for p in .milestones/events.jsonl ".milestones/acceptance/$n.json"; do
+  # gate-steps.jsonl is named here as well as allowlisted: this commit names its paths explicitly,
+  # so a file left out of the list is never committed, and the gate's own step rows -- written by
+  # the integrate that is committing -- would not survive the run that produced them.
+  # The grade record, written here so it rides this commit: grading was a step the supervisor had
+  # to remember, and after milestone 10 it was not. A failure costs the record, never the delivery.
+  if python3 "$(dirname "$SELF")/grade.py" record "$n" --project "$REPO" --accepted "$(date -Is)" --via integrate >> "$CHAIN" 2>&1; then
+    log "  grade record for milestone $n written to .milestones/grades.jsonl"
+  else
+    log "  grade.py could not write milestone $n's grade record (see above); the delivery goes on without it"
+  fi
+  for p in .milestones/events.jsonl "$GATE_STEPS_LEDGER" .milestones/grades.jsonl ".milestones/acceptance/$n.json"; do
     [[ -f "$REPO/$p" ]] && ! git check-ignore -q -- "$p" && paths+=("$p")
   done
   git add -- "${paths[@]}" || { kept "refused: could not stage ${paths[*]}"; exit 2; }
@@ -2250,11 +4019,15 @@ PY
 }
 
 gate_named_paths() {
-  # The repository-relative words of every step command, GATE_SETUP, GATE_ENV and
+  # The repository-relative words of every step command, GATE_SETUP, GATE_ENV, GATE_ENV_PROBE and
   # REGENERATE_COMMAND that could name a file (split as the shell would, also at "="), one per
   # line. A patch may not change a file the gate itself runs, like a check script, and a change to
   # one is a gate-config hit: the regeneration command decides what a conflicted merge delivers.
-  python3 - "${ST_CMD[@]}" "$GATE_ENV" "$REGENERATE_COMMAND" <<'PY'
+  # With arguments, the words of those commands instead, so a caller that wants a narrower set
+  # (gate_content_hash: the steps only, never the regeneration command) reuses this one extractor.
+  local cmds=("$@")
+  (( ${#cmds[@]} )) || cmds=("${ST_CMD[@]}" "$GATE_ENV" "$GATE_ENV_PROBE" "$REGENERATE_COMMAND")
+  python3 - "${cmds[@]}" <<'PY'
 import posixpath, shlex, sys
 out = set()
 for cmd in sys.argv[1:]:
@@ -2499,7 +4272,9 @@ sys.exit(1)' "$appendix_section" \
 import json, sys
 steps = json.load(open(sys.argv[1]))["steps"]
 real = ("integration", "replay")
-fails = [s for s in steps if s["status"] == "fail"]
+# The whole fail family, not the bare word: a step the deadline killed mid-run is recorded
+# "fail: deadline spent" and is the same failure to this verdict as any other.
+fails = [s for s in steps if s["status"] == "fail" or s["status"].startswith("fail:")]
 real_fail = [s for s in fails if s["kind"] in real]
 real_unrun = [s for s in steps if s["kind"] in real and s["status"].startswith("not run") and s["status"] != "not run: not selected"]
 if real_fail:
@@ -2562,7 +4337,8 @@ PY
   while IFS=$'\t' read -r kind js; do
     [[ -n "$kind" ]] || continue
     if [[ ! -f "$grade" ]]; then log "  no grade.py beside the driver; $kind event not written"; continue; fi
-    python3 "$grade" event "$kind" --change "milestone:$n" --project "$REPO" --no-mlflow --json "$js" >> "$CHAIN" 2>&1 \
+    python3 "$grade" event "$kind" --change "milestone:$n" --project "$REPO" \
+      --written-by driver --json "$js" >> "$CHAIN" 2>&1 \
       || log "  grade.py refused the $kind event (see chain.log); the mutation record stands"
   done <<< "$events"
 }
@@ -2824,6 +4600,52 @@ PY
 )" || { log "accept milestone $n refused for $ACCEPT_CRITERION: $why"; exit 2; }
   [[ -z "$ev" ]] || log "accept milestone $n: $ACCEPT_CRITERION evidence $ACCEPT_EVIDENCE"
   [[ -z "$ACCEPT_CONTEXT" ]] || log "accept milestone $n: $ACCEPT_CRITERION evaluator context recorded (context, not evidence)"
+  # R7: the verb that performs the binding records it, so the ledger says which criterion was bound,
+  # against which spec version, on which candidate revision, with what evidence. The record in
+  # .milestones/acceptance/N.json stays the thing acceptance_complete reads; this event decides
+  # nothing and is read by nothing that decides (R11). Its criterion is the record's.
+  local aev=""
+  aev="$(python3 - "$f" "$ACCEPT_CRITERION" "$ev" "${ACCEPT_CONTEXT#evaluator:}" <<'PY'
+import json, sys
+f, cid, ev, ctx = sys.argv[1:]
+try:
+    doc = json.load(open(f))
+except Exception:
+    sys.exit(1)
+crit = [c for c in doc.get("criteria") or [] if isinstance(c, dict) and c.get("id") == cid]
+e = json.loads(ev) if ev else None
+out = {"criterion": cid, "verdict": "evidence" if e else "unmet"}
+if crit and crit[0].get("text"):
+    out["criterion_text"] = crit[0]["text"]
+blob = (doc.get("source") or {}).get("blob")
+if blob:
+    out["spec_blob"] = blob            # the spec version the criterion was judged against
+if ctx:
+    out["evaluator"] = ctx             # reviewer-grade context, never evidence: no status is claimed
+if e:
+    out["status"] = "verified"         # a criterion bound to evidence that a gate produced
+    for k, v in (("tree", e.get("tree")), ("sha", e.get("sha")),
+                 ("gate_hash", e.get("definition_hash")), ("where", e.get("where"))):
+        if v:
+            out[k] = v
+    if e.get("kind") == "bundle":
+        out["evidence_kind"] = "bundle-step"
+        out["bundle"], out["step"] = e.get("bundle"), e.get("step")
+        out["test_ids"] = e.get("tests") or []
+        out["produced_by"] = "integrate"
+        if e.get("seal"):
+            out["seal"] = e["seal"]
+    elif e.get("kind") == "mutation":
+        out["evidence_kind"] = "mutation"
+        out["mutation"] = e.get("patched_seal") or str(e.get("record"))
+        out["bundle"] = e.get("patched_bundle")
+        out["produced_by"] = "mutate"
+        if e.get("patched_seal"):
+            out["seal"] = e["patched_seal"]
+print(json.dumps(out))
+PY
+)" || aev=""
+  [[ -z "$aev" ]] || emit_event acceptance "$n" "$aev"
 }
 
 ACC_CRIT_STATE=""; ACC_CRIT_WHY=""; ACC_CRIT_FRESH=""
@@ -3043,6 +4865,15 @@ do_approve() {
     [[ "$kind" != criterion-waiver ]] \
       || die "approve --as supervisor refused: a criterion waiver says a criterion was met without evidence, so it is the owner's. Nothing written."
     by=supervisor
+    # R26, enforced for the one case a comparison verdict can reach: a self-granted budget
+    # extension. A verdict is never sufficient grounds for one, so an entry whose only supporting
+    # evidence would be its comparison field is refused. Weakening and gate-config approvals stay
+    # unconditional under APPROVAL_MODE=supervisor; nothing puts a verdict in theirs (KTD5).
+    if [[ "$kind" == budget && -n "$APPROVE_COMPARISON" ]]; then
+      local why="${APPROVE_REASON//[[:space:]]/}"
+      [[ -n "$why" && "$why" != "$APPROVE_COMPARISON" ]] \
+        || die "approve --as supervisor refused: the only evidence for this budget extension is the comparison verdict '$APPROVE_COMPARISON', and a verdict alone never grants an attempt (R26). Give the reason the budget should extend with --reason. Nothing written."
+    fi
   else
     # Consent is typed by the owner at a terminal. Nothing is read or written before this check, and
     # there is no flag or variable that stands in for it.
@@ -3050,10 +4881,15 @@ do_approve() {
   fi
   rel=".milestones/approvals/$n.md"; f="$REPO/$rel"
   at="$(date -Is)"
+  [[ -z "$APPROVE_COMPARISON" || "$APPROVE_COMPARISON" =~ ^[a-z-]+$ ]] \
+    || die "approve: comparison '$APPROVE_COMPARISON' is not a verdict word. Nothing written."
   entry() {
     local confirm="approve $n $kind" tail=""
     if [[ "$by" == supervisor ]]; then confirm="-"; tail=" by=supervisor reason=\"${APPROVE_REASON:-recorded by the supervisor under APPROVAL_MODE=supervisor}\""
     else tail=" by=owner"; fi
+    # A budget extension carries the comparison answer consulted before it in its own field, so
+    # the R26 rule above matches a structured value rather than free text.
+    [[ "$kind" != budget || -z "$APPROVE_COMPARISON" ]] || tail+=" comparison=$APPROVE_COMPARISON"
     printf -- '- approved %s milestone=%s kind=%s hit=%s path=%s blob=%s hash=%s criterion=%s budget=%s confirm="%s"%s' \
       "$at" "$n" "$kind" "$1" "$2" "$3" "$4" "$5" "$6" "$confirm" "$tail"
   }
@@ -3138,8 +4974,64 @@ do_approve() {
       blob="$(sed -n 's/.* blob=\([^ ]*\) .*/\1/p' <<< "$e" | grep -v '^-$' || true)" \
       hash="$(sed -n 's/.* hash=\([^ ]*\) .*/\1/p' <<< "$e" | grep -v '^-$' || true)" \
       criterion="$(sed -n 's/.* criterion=\([^ ]*\) .*/\1/p' <<< "$e" | grep -v '^-$' || true)" \
-      confirmed_at="$at" detail="${APPROVE_REASON:-typed by the owner at a terminal}")"
+      confirmed_at="$at" detail="${APPROVE_REASON:-typed by the owner at a terminal}" \
+      comparison="$(sed -n 's/.* comparison=\([a-z-]*\)$/\1/p' <<< "$e")")"
   done
+}
+
+# ---------------------------------------------------------------- the comparison, consulted (U10)
+# The driver asks `grade.py compare` at two points and records the answer; it never acts on it.
+# Acting on a retry verdict is the supervisor's (SKILL.md's retry rule): the driver runs each gate
+# step once, an attempt is a fresh invocation, and the supervisor is what decides to invoke again.
+# A derived value never refuses a gate the supervisor asked for (R11, KTD4).
+#
+# Through uv, never through python3: compare's answer comes from duckdb, which the host's python3
+# does not have, so the bare form would record `unknown` as every reason with nothing to notice.
+CMP_VERDICTS="suspected-nondeterminism environment-associated step-history repeat first-observation unknown insufficient-reach"
+CMP_VERDICT=""; CMP_ADVICE=""; CMP_LAYER=""; CMP_STEP=""; CMP_BUNDLE=""; CMP_TREE=""; CMP_REASON=""
+CMP_ROW=""; CMP_ENGINE=""; CMP_LATEST_FAILED=""
+compare_consult() {
+  # compare_consult <n>: the comparison answer about milestone <n>'s latest bundle into CMP_*.
+  # Every failure lands on verdict unknown with the reason, so a caller never branches on it.
+  local n="$1" grade out rc=0
+  CMP_VERDICT=unknown; CMP_ADVICE=unchanged; CMP_LAYER="no data"; CMP_STEP=""; CMP_BUNDLE=""; CMP_TREE=""
+  CMP_ROW=unknown; CMP_ENGINE=""; CMP_LATEST_FAILED=""; CMP_REASON=""
+  grade="$(dirname "$SELF")/grade.py"
+  if [[ ! -f "$grade" ]]; then CMP_REASON="no grade.py beside the driver"; return 0; fi
+  if ! command -v uv > /dev/null 2>&1; then CMP_REASON="uv is not on PATH, so compare could not resolve duckdb"; return 0; fi
+  out="$(timeout "${COMPARE_TIMEOUT:-120}" uv run --quiet "$grade" compare "$n" --project "$REPO" --json 2> /dev/null)" || rc=$?
+  if (( rc )) || [[ -z "$out" ]]; then CMP_REASON="uv run grade.py compare exited $rc"; return 0; fi
+  local fields
+  fields="$(python3 -c '
+import json, sys
+try:
+    a = json.loads(sys.stdin.read())
+except ValueError:
+    print("unknown\tunchanged\tno data\t\t\t\tcompare printed something that is not JSON\tunknown\t\t")
+    raise SystemExit
+q, t, adv = a.get("question") or {}, a.get("this") or {}, a.get("advice") or {}
+f = [a.get("verdict"), adv.get("retry"), a.get("layer"), q.get("step"), q.get("bundle"), t.get("tree"),
+     "%s%s" % (a.get("reason") or "", ("; " + adv["why"]) if adv.get("why") else ""), adv.get("row"),
+     a.get("engine"), "1" if a.get("latest_failed") else "0"]
+print("\t".join(" ".join(str(x or "").split()) for x in f))' <<< "$out" 2> /dev/null)" || fields=""
+  [[ -n "$fields" ]] || { CMP_REASON="compare's answer could not be read"; return 0; }
+  IFS=$'\t' read -r CMP_VERDICT CMP_ADVICE CMP_LAYER CMP_STEP CMP_BUNDLE CMP_TREE CMP_REASON CMP_ROW CMP_ENGINE CMP_LATEST_FAILED <<< "$fields"
+  # Only the vocabulary reaches an event or an approval entry; anything else reads as unknown.
+  [[ " $CMP_VERDICTS " == *" $CMP_VERDICT "* ]] || CMP_VERDICT=unknown
+  [[ " retry-once decline unchanged " == *" $CMP_ADVICE "* ]] || CMP_ADVICE=unchanged
+  return 0
+}
+
+retry_consult() {
+  # retry_consult <n> <gate|integrate>: at a gate attempt that follows a failed gate of milestone
+  # <n>, record the comparison answer about that failure as the attempt's reason (R25). Nothing is
+  # refused and nothing is counted: the event is a record, and budget_state never reads it.
+  local n="$1" verb="$2"
+  compare_consult "$n"
+  [[ "$CMP_LATEST_FAILED" == 1 ]] || return 0
+  log "  comparison before this $verb: $CMP_VERDICT ($CMP_LAYER) on ${CMP_STEP:-?} of ${CMP_BUNDLE:-?}; retry advice $CMP_ADVICE: $CMP_REASON"
+  emit_event retry "$n" "$(json_obj verdict="$CMP_VERDICT" advice="$CMP_ADVICE" verb="$verb" step="$CMP_STEP" \
+    bundle="$CMP_BUNDLE" tree="$CMP_TREE" layer="$CMP_LAYER" row="$CMP_ROW" reason="$CMP_REASON" engine="$CMP_ENGINE")"
 }
 
 # ---------------------------------------------------------------- events, the delivery guard and audit
@@ -3165,9 +5057,13 @@ emit_event() {
   # emit_event <type> <milestone> <json object>: one grade.py event for milestone:<n> appended to
   # .milestones/events.jsonl, grade.py's own line in chain.log. A missing grade.py or a refused event
   # is logged and never fails the caller: chain.log keeps the decision either way.
+  # --written-by driver names the channel on the appended line (R9). It is a claim, not an
+  # authenticated identity: the driver and a direct grade.py call are both host processes running
+  # the same script, and grade.py records whichever channel its caller states.
   local grade; grade="$(dirname "$SELF")/grade.py"
   if [[ ! -f "$grade" ]]; then log "  no grade.py beside the driver; $1 event not written"; return 0; fi
-  python3 "$grade" event "$1" --change "milestone:$2" --project "$REPO" --no-mlflow --json "$3" >> "$CHAIN" 2>&1 \
+  python3 "$grade" event "$1" --change "milestone:$2" --project "$REPO" \
+    --written-by driver --json "$3" >> "$CHAIN" 2>&1 \
     || log "  grade.py refused the $1 event for milestone $2 (see chain.log)"
   return 0
 }
@@ -3257,6 +5153,72 @@ PY
 
 DV_REL=""; DV_SHA=""; DV_TREE=""; DV_DEF=""; DV_WHERE=""; DV_PRODUCED=""; DV_COUNTS=""; DV_SEAL=""; DV_APPROVED=""
 DELIVERY_WHY=""; DELIVERY_APPROVE=0
+auto_bind_criteria() {
+  # auto_bind_criteria <n> <bundle rel>: bind every unbound exit criterion from the milestone
+  # agent's own declaration, then leave the acceptance check to judge the result.
+  #
+  # The agent knows which test proves which criterion, because it wrote both; milestone 13 went as
+  # far as naming them test_c1_..., test_c7_.... Nothing could act on that. `accept` writes under
+  # .milestones/, which integrate refuses on a candidate branch, and the sandbox holds no evidence
+  # bundle, so only the supervisor can bind and only after a gate has sealed one. That made two
+  # integrate runs structurally mandatory for every milestone: one to produce the bundle and refuse,
+  # then a hand-written accept per criterion, then one more to deliver.
+  #
+  # So the agent declares the mapping in <REPORT_DIR>/milestone-<n>-acceptance.json and the driver
+  # binds it here, against the bundle just sealed. This weakens nothing: the citation goes through
+  # the same accept_bundle_evidence every hand-written one does, so the step must have passed and
+  # each test id must appear in that step's log at its sealed sha256. An agent can declare what it
+  # likes; it cannot make a failing step pass or a name appear in a log it did not write.
+  #
+  # The commits land in .milestones/acceptance/<n>.json, which is on METADATA_ALLOWLIST, so the
+  # delivery guard already tolerates them between the gated commit and HEAD.
+  local n="$1" rel="$2" decl id step tests bound=0 failed=0 why
+  decl="$REPO/${REPORT_DIR:-docs/reports}/milestone-$n-acceptance.json"
+  [[ -f "$decl" ]] || return 0
+  local lines
+  lines="$(python3 - "$decl" "$REPO/.milestones/acceptance/$n.json" "$n" <<'PY'
+import json, sys
+decl, acc, n = sys.argv[1:]
+try:
+    d = json.load(open(decl))
+except Exception as e:
+    print("!\tcannot read the declaration: %s" % e)
+    sys.exit(0)
+try:
+    have = {c.get("id"): c.get("evidence") for c in json.load(open(acc)).get("criteria") or []}
+except Exception as e:
+    print("!\tcannot read the acceptance record: %s" % e)
+    sys.exit(0)
+if str(d.get("milestone")) != n:
+    print("!\tthe declaration is milestone %s's, not %s's" % (d.get("milestone"), n))
+    sys.exit(0)
+for c in d.get("criteria") or []:
+    cid, step, tests = c.get("id"), c.get("step"), c.get("tests")
+    if cid not in have:
+        print("!\t%s is not an exit criterion of milestone %s" % (cid, n)); continue
+    if have.get(cid):
+        continue
+    if not step or not isinstance(tests, list) or not tests or not all(isinstance(t, str) and t.strip() for t in tests):
+        print("!\t%s names no step or no tests" % cid); continue
+    print("%s\t%s\t%s" % (cid, step, ",".join(t.strip() for t in tests)))
+PY
+)" || return 0
+  [[ -n "$lines" ]] || return 0
+  while IFS=$'\t' read -r id step tests; do
+    [[ -n "$id" ]] || continue
+    if [[ "$id" == "!" ]]; then log "  acceptance declaration: $step"; failed=1; continue; fi
+    if why="$("$SELF" accept "$n" --criterion "$id" --evidence "bundle:$rel#$step:$tests" 2>&1)"; then
+      bound=$((bound + 1))
+    else
+      failed=1
+      log "  acceptance declaration refused for $id: $(tail -n 1 <<< "$why")"
+    fi
+  done <<< "$lines"
+  (( bound )) && log "  acceptance: bound $bound criterion(s) from ${REPORT_DIR:-docs/reports}/milestone-$n-acceptance.json"
+  (( failed )) && log "  acceptance: part of the declaration did not bind; the criteria it covers stay unmet"
+  return 0
+}
+
 delivery_check() {
   # delivery_check <bundle> <milestone> <commit>: the delivery guard (R24) without the push. 0 when
   #   the bundle is directly under logs/milestones/evidence/ and matches its one seal in chain.log;
@@ -3401,6 +5363,42 @@ verify_delivery() {
     approved_gate_hash="$DV_APPROVED" seal="$DV_SEAL" bundle="$DV_REL" where="$DV_WHERE" produced_by="$DV_PRODUCED" evidence_sha="$DV_SHA")"
 }
 
+do_backfill() {
+  # backfill: the gate-step rows of every bundle already under logs/milestones/evidence/, for the
+  # runs that sealed before this ledger existed. Re-runnable by design: a row whose id the ledger
+  # already holds is skipped, so running it twice moves no derived count.
+  # One line per bundle on stdout:
+  #   backfill <bundle> steps=<n> appended=<n> present=<n> seal=<12|none> env=<log-derived|probe>
+  local ev="$LOGS/evidence" b rel seal tmp total=0 appended=0 wrote n_steps n_new n_have envsrc seal12
+  [[ -d "$ev" ]] || { echo "no $ev; nothing to backfill"; return 0; }
+  tmp="$(mktemp "${TMPDIR:-/tmp}/gate-steps-backfill.XXXXXX")" || die "backfill: could not create a temporary file"
+  for b in "$ev"/*/; do
+    b="${b%/}"
+    [[ -f "$b/evidence.json" ]] || continue
+    rel="${b#"$REPO"/}"
+    seal="$(seal_of "$rel")"
+    if ! gate_step_rows "$b/evidence.json" "$rel" "$seal" backfill > "$tmp" 2> /dev/null; then
+      echo "backfill $rel SKIPPED: evidence.json is unreadable" >&2
+      continue
+    fi
+    n_steps="$(grep -c . "$tmp" || true)"
+    wrote=0
+    ledger_append "$GATE_STEPS_LEDGER" "$tmp" > "$tmp.n" || true
+    n_new="$(cat "$tmp.n" 2> /dev/null || true)"; [[ "$n_new" =~ ^[0-9]+$ ]] || n_new=0
+    rm -f "$tmp.n"
+    wrote="$n_new"; n_have=$(( n_steps - n_new ))
+    envsrc="$(python3 -c '
+import json, sys
+srcs = sorted({(json.loads(l).get("environment") or {}).get("source") or "-" for l in open(sys.argv[1]) if l.strip()})
+print(",".join(srcs) or "-")' "$tmp" 2> /dev/null || echo "-")"
+    seal12="${seal:0:12}"; seal12="${seal12:-none}"
+    echo "backfill $rel steps=$n_steps appended=$wrote present=$n_have seal=$seal12 env=$envsrc"
+    total=$(( total + n_steps )); appended=$(( appended + wrote ))
+  done
+  rm -f "$tmp"
+  echo "backfill: $total step rows over $(ls -d "$ev"/*/ 2> /dev/null | wc -l | tr -d ' ') bundles; $appended appended, $(( total - appended )) already in $GATE_STEPS_LEDGER"
+}
+
 do_audit() {
   # Every STATUS.md row whose Merged cell names a commit, against the delivery records: chain.log's
   # "delivery" lines and the push events whose evidence_sha starts with that cell. One line per row:
@@ -3510,7 +5508,9 @@ PY
 # hours since the milestone's first launch in chain.log. A count is the larger of the events.jsonl count
 # and the chain.log count, so neither ledger alone resets it:
 #   failed_gates     chain.log "gate FAIL ... milestone=N ... where=sandbox|host-integrate|sandbox-integration";
-#                    events: integrate result=fail with a failed_step, and finding stage=gate "gate FAIL ..."
+#                    events: integrate result=fail with a failed_step, OR finding stage=gate "gate FAIL ...".
+#                    The two never describe the same failure: only the sandbox route writes the finding
+#                    (emit_gate_failure_finding, R10), so this union counts each failure once.
 #   finishing_turns  chain.log "=== launch continue N ..."; events: stage stage=finishing-turn
 # A budget is exhausted at count >= limit. A launch, --continue, --gate, integrate or mutate of N then
 # refuses (exit 2) naming the budget, count and limit, logs "budget exhausted milestone=N budget=..." in
@@ -3522,7 +5522,8 @@ PY
 # budget is exhausted, so every approval is newer than an exhaustion; each allows exactly one more
 # attempt: one more failed gate or finishing turn (the limit rises by one per approval), or for
 # wall_hours one more guarded command after the approval. When an approval lets an attempt through,
-# a budget event action=extra-attempt names the approval; when the ledgers disagree, action=warning
+# a budget event action=extra-attempt names the approval and, in granted_by, the granter the approval
+# entry records (owner or supervisor); when the ledgers disagree, action=warning
 # records both counts. Exhaustion never runs a gate, so it never yields a pass or a Merged cell.
 BUDGET_NAMES="failed_gates finishing_turns wall_hours"
 
@@ -3536,8 +5537,10 @@ budget_state() {
     return 1
   fi
   appr="$(approval_entries "$n" HEAD 2> /dev/null)" || readable=0
+  # Columns 7, 8 and 9 of approval_entries: budget, time and the granter. The granter is carried
+  # through so the reference says who allowed the extra attempt; budget_guard reads it back.
   python3 - "$n" "$CHAIN" "$REPO/.milestones/events.jsonl" "$fg" "$ft" "$wh" "$readable" \
-      "$(awk -F'\t' '$1 == "budget" { print $7 "\t" $8 }' <<< "$appr")" <<'PY'
+      "$(awk -F'\t' '$1 == "budget" { print $7 "\t" $8 "\t" $9 }' <<< "$appr")" <<'PY'
 import datetime as dt, json, re, sys
 n, chain, events, fg, ft, wh, readable, appr = sys.argv[1:]
 ISO = r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})"
@@ -3578,7 +5581,23 @@ approvals = [a.split("\t") for a in appr.split("\n") if a.strip()]
 def has_event(**kv):
     return any(e.get("type") == "budget" and all(e.get(k) == v for k, v in kv.items()) for e in evs)
 def approval_ref(name, ks):
-    return ".milestones/approvals/%s.md budget=%s approval %d of %d (%s)" % (n, name, len(ks), len(ks), ks[-1][1]) if ks else "-"
+    # The reference names the granter, so budget_guard can attribute the extra attempt to the
+    # owner or to the supervisor instead of assuming the owner. A supervisor entry is one
+    # `approve --as supervisor` wrote under APPROVAL_MODE=supervisor.
+    if not ks:
+        return "-"
+    last = ks[-1]
+    by = last[2] if len(last) > 2 and last[2] else "owner"
+    return ".milestones/approvals/%s.md budget=%s approval %d of %d (%s) by=%s" % (
+        n, name, len(ks), len(ks), last[1], by)
+def ref_base(r):
+    # The reference gained its " by=<granter>" suffix when granted_by was fixed. An extra-attempt
+    # event recorded under the old format names the same approval, so a milestone already in the
+    # extra state must not emit a second one: both forms compare equal here.
+    return re.sub(r" by=(owner|supervisor)$", "", r or "")
+def has_extra_attempt(name, ref):
+    return any(e.get("type") == "budget" and e.get("budget") == name and e.get("action") == "extra-attempt"
+               and ref_base(e.get("approval")) == ref_base(ref) for e in evs)
 out = []
 for name, evc, chc, limit in (("failed_gates", fg_ev, fg_chain, int(fg)), ("finishing_turns", ft_ev, ft_chain, int(ft))):
     count, ks = max(evc, chc), [a for a in approvals if a[0] == name]
@@ -3586,7 +5605,7 @@ for name, evc, chc, limit in (("failed_gates", fg_ev, fg_chain, int(fg)), ("fini
     state = "ok" if count < limit else ("extra" if count < limit + extra else "exhausted")
     ref = approval_ref(name, ks)
     warn = evc != chc and not has_event(budget=name, action="warning", events_count=evc, chain_count=chc)
-    extra_new = state == "extra" and not has_event(budget=name, action="extra-attempt", approval=ref)
+    extra_new = state == "extra" and not has_extra_attempt(name, ref)
     out.append([name, state, count, limit + extra, evc, chc, "%d/%d" % (count, limit + extra), int(warn), int(extra_new), ref])
 limit = float(wh)
 now = dt.datetime.now().astimezone()
@@ -3600,7 +5619,7 @@ if launches and hours >= limit:
         attempts = sum(1 for l in lines for r in attempt_res for m in [r.match(l)] if m and ts(m.group(1)) and ts(m.group(1)) >= since)
         state = "extra" if attempts == 0 else "exhausted"
 ref = approval_ref("wall_hours", ks)
-extra_new = state == "extra" and not has_event(budget="wall_hours", action="extra-attempt", approval=ref)
+extra_new = state == "extra" and not has_extra_attempt("wall_hours", ref)
 out.append(["wall_hours", state, round(hours, 2), wh, "-", "-", "%.1f/%s" % (hours, wh), 0, int(extra_new), ref])
 for row in out:
     print("\t".join(str(x) for x in row))
@@ -3650,8 +5669,14 @@ budget_guard() {
     fi
     if [[ "$state" == extra && "$extra" == 1 ]]; then
       log "  budget $name of milestone $n is at its limit; an owner approval allows one more attempt: $ref"
+      # The granter comes from the approval entry itself, carried in the reference by budget_state.
+      # A reference with no by= suffix is one written before this field existed: an owner approval.
+      local by=owner
+      [[ "$ref" != *" by=supervisor" ]] || by=supervisor
+      # The comparison answer is recorded on the extension's event and read nowhere (R25, KTD4).
+      compare_consult "$n"
       emit_event budget "$n" "$(json_obj budget="$name" action=extra-attempt limit:="$limit" count:="$count" approval="$ref" \
-        granted_by="$(grep -q 'by=supervisor' <<< "$ref" && echo supervisor || echo owner)" detail="$verb allowed by the approval")"
+        granted_by="$by" detail="$verb allowed by the approval" comparison="$CMP_VERDICT" comparison_reason="$CMP_REASON")"
     fi
     [[ "$state" != exhausted || -n "$hit" ]] || hit="$name"$'\t'"$count"$'\t'"$limit"$'\t'"$evc"$'\t'"$chc"$'\t'"$display"
   done <<< "$out"
@@ -3672,11 +5697,15 @@ budget_guard() {
       log "  this is a stop, not a retry: an unattended run does not extend its own budget without end"
       # One exhausted event, written by the refusal below; this only says why the mode did not save it.
       why_self="the supervisor's $used self-granted extension(s) reached MAX_SELF_EXTENSIONS=$selfmax; only the owner can allow another"
-    elif APPROVE_REASON="budget $name exhausted ($display) before $verb, $(date -Is)" \
+    elif compare_consult "$n" && APPROVE_COMPARISON="$CMP_VERDICT" \
+         APPROVE_REASON="budget $name exhausted ($display) before $verb, $(date -Is)" \
          "$SELF" approve "$n" budget "$name" --as supervisor > /dev/null 2>&1; then
-      log "  budget $name of milestone $n exhausted ($display); the supervisor granted one more attempt, $((used + 1)) of $selfmax (APPROVAL_MODE=supervisor)"
+      # The comparison answer rides on the approval entry in its own field and on the event, and
+      # is read by nothing that decides: the grant above rests on the budget reason, not on it.
+      log "  budget $name of milestone $n exhausted ($display); the supervisor granted one more attempt, $((used + 1)) of $selfmax (APPROVAL_MODE=supervisor); comparison: $CMP_VERDICT"
       emit_event budget "$n" "$(json_obj budget="$name" action=extra-attempt limit:="$limit" count:="$count" \
-        granted_by=supervisor detail="the supervisor's extension $((used + 1)) of $selfmax before $verb")"
+        granted_by=supervisor detail="the supervisor's extension $((used + 1)) of $selfmax before $verb" \
+        comparison="$CMP_VERDICT" comparison_reason="$CMP_REASON")"
       return 0
     else
       log "  could not record the supervisor's budget approval; refusing as in owner mode"
@@ -3690,13 +5719,189 @@ budget_guard() {
   exit 2
 }
 
+# ---------------------------------------------------------------- spend (U9)
+do_spend() {
+  # spend <n>: read-only, and exit 0 on every answer (R23). What budget_guard will act on for
+  # milestone <n> -- budget_state's count in force and limit, with both source counts and whether
+  # they disagree (R24) -- the extensions granted and by whom, read from the committed approvals
+  # where budget_guard reads them, and the failed gates split by class. The split reads the failing
+  # step's own failure signature (recorded, else derived from the sealed step log): a failure whose
+  # signature names a version or toolchain mismatch, or a missing tool, is an environment failure
+  # even where the integrate event's rule class says code. It informs; budget_guard never reads it.
+  local n="$1" out selfmax appr
+  echo "spend milestone $n"
+  if ! out="$(budget_state "$n" 2>&1)"; then
+    echo "  unknown: the attempt budgets cannot be read: $out"
+    spend_phase_cost "$n"
+    return 0
+  fi
+  selfmax="$(resolve_override MAX_SELF_EXTENSIONS "$n")"
+  [[ "$selfmax" =~ ^[0-9]+$ ]] || selfmax=2
+  appr="$(approval_entries "$n" HEAD 2> /dev/null)" || appr="unreadable"
+  python3 - "$n" "$REPO" "$(dirname "$SELF")/grade.py" "$selfmax" "$out" "$appr" <<'PY'
+import importlib.util, json, os, sys
+n, repo, grade_path, selfmax, state, appr = sys.argv[1:]
+try:
+    spec = importlib.util.spec_from_file_location("grade_for_spend", grade_path)
+    grade = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(grade)
+except Exception:
+    grade = None
+for line in state.splitlines():
+    f = line.split("\t")
+    if len(f) < 10:
+        continue
+    name, st, count, limit, evc, chc, display = f[:7]
+    src = "events.jsonl %s, chain.log %s" % (evc, chc)
+    if evc == "-":
+        src = "chain.log launches"
+    elif evc != chc:
+        src += "; they disagree, and the larger is in force"
+    else:
+        src += "; they agree"
+    print("  %-16s in force %s (%s)  %s" % (name, display, st, src))
+if appr == "unreadable":
+    print("  %-16s unknown: .milestones/approvals/%s.md cannot be read at HEAD" % ("extensions", n))
+else:
+    rows = [a.split("\t") for a in appr.splitlines() if a.strip()]
+    bud = [r for r in rows if r[0] == "budget"]
+    for name in ("failed_gates", "finishing_turns", "wall_hours"):
+        mine = [r for r in bud if r[6] == name]
+        sup = sum(1 for r in mine if len(r) > 8 and r[8] == "supervisor")
+        if mine:
+            print("  %-16s %s: %d by the supervisor of MAX_SELF_EXTENSIONS=%s, %d by the owner"
+                  % ("extensions", name, sup, selfmax, len(mine) - sup))
+    if not bud:
+        print("  %-16s none granted" % "extensions")
+# The failed gates, by the predicate budget_state counts for events.jsonl, so the split's total
+# is that source's count.
+evs = []
+try:
+    for l in open(os.path.join(repo, ".milestones", "events.jsonl"), errors="replace"):
+        try:
+            e = json.loads(l)
+        except ValueError:
+            continue
+        if isinstance(e, dict) and e.get("change_id") == "milestone:" + n:
+            evs.append(e)
+except OSError:
+    pass
+fails = [e for e in evs if (e.get("type") == "integrate" and e.get("result") == "fail" and e.get("failed_step"))
+         or (e.get("type") == "finding" and e.get("stage") == "gate" and str(e.get("title", "")).startswith("gate FAIL"))]
+
+def signature(e):
+    b, stepname = e.get("bundle"), e.get("failed_step") or e.get("step")
+    if not b:
+        return None, None
+    try:
+        ev = json.load(open(os.path.join(repo, b, "evidence.json")))
+    except (OSError, ValueError):
+        return None, None
+    stepname = stepname or ev.get("failed_step")
+    for s in ev.get("steps") or []:
+        if s.get("name") != stepname:
+            continue
+        if s.get("failure_signature"):
+            return s["failure_signature"], "recorded"
+        if grade is not None and s.get("log"):
+            try:
+                txt = open(os.path.join(repo, b, s["log"]), errors="replace").read()
+            except OSError:
+                return None, None
+            sig = grade.failure_signature(txt)
+            return (sig or None), ("log-derived" if sig else None)
+    return None, None
+
+ENV_PREFIXES = ("toolchain-mismatch: ", "missing-tool: ")
+by_class, lines = {}, []
+for e in fails:
+    sig, src = signature(e)
+    recorded = e.get("failure_class") or ("gate finding" if e.get("type") == "finding" else "unclassified")
+    cls = "environment" if (recorded == "environment" or (sig or "").startswith(ENV_PREFIXES)) else \
+        ("code" if recorded in ("code", "gate finding", "unclassified") else recorded)
+    by_class[cls] = by_class.get(cls, 0) + 1
+    lines.append("    %s  %-20s %-12s recorded %s; signature %s" % (
+        e.get("at") or "-", e.get("failed_step") or e.get("step") or "-", cls, recorded,
+        ("%s (%s)" % (sig, src)) if sig else "none"))
+split = ", ".join("%s %d" % kv for kv in sorted(by_class.items())) or "none"
+print("  %-16s %d in events.jsonl: %s" % ("failed gates", len(fails), split))
+for l in lines:
+    print(l)
+if grade is None:
+    print("  %-16s grade.py beside the driver could not be loaded; no signature was derived from a log" % "note")
+PY
+  spend_phase_cost "$n"
+  return 0
+}
+
+spend_phase_cost() {
+  # What each phase of milestone <n> has cost so far, computed as `grade.py record` would from
+  # chain.log's phase lines and the sandbox transcripts, and written nowhere: before delivery there
+  # is no grade record yet. A session no phase line names is `unattributed`; an unpriced model is
+  # unknown, never estimated.
+  python3 - "$1" "$REPO" "$(dirname "$SELF")/grade.py" <<'PY'
+import argparse, importlib.util, sys
+from pathlib import Path
+n, repo, grade_path = sys.argv[1:]
+label = "phase cost"
+try:
+    spec = importlib.util.spec_from_file_location("grade_for_spend_phases", grade_path)
+    grade = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(grade)
+    ns = argparse.Namespace(change=None, milestone=n, started=None, accepted=None, runs_dir=None,
+                            merge=None, range=None, units=None, via=None)
+    rec = grade.compute_record(Path(repo), ns)
+except Exception as exc:
+    print("  %-16s unknown: %s" % (label, str(exc) or type(exc).__name__))
+    sys.exit(0)
+pc = rec.get("phase_cost")
+if not pc:
+    print("  %-16s unknown: no transcript of milestone %s's sandboxes is readable" % (label, n))
+    sys.exit(0)
+money = lambda c: "unknown" if c is None else "$%.4f" % c
+for name, v in pc.items():
+    print("  %-16s %-12s %-9s %-16s tokens in %d, cache write %d, cache read %d, out %d%s" % (
+        label, name, money(v.get("cost_usd")), v.get("model") or "model unknown", v["input"], v["cache_write"],
+        v["cache_read"], v["output"], "  session %s" % v["session"] if v.get("session") else ""))
+print("  %-16s %-12s %s" % (label, "total", money(rec.get("cost_usd_estimate"))))
+PY
+  return 0
+}
+
 # ---------------------------------------------------------------- config
+config_phase_models() {
+  # MODEL_<PHASE>, MODEL_<PHASE>_ID and EFFORT_<PHASE> for milestone <n>, then MODEL_CEILING.
+  # A full id grade.PRICES has no key for is flagged: that milestone's whole cost would be null.
+  local n="$1" ph model id priced bad grade
+  grade="$(dirname "$SELF")/grade.py"
+  for ph in "${PHASES[@]}"; do
+    model="$(resolve_phase_model "$ph" "$n")"
+    id=""; [[ -n "$model" ]] && id="$(model_full_id "$model")"
+    priced=""
+    if [[ -n "$id" ]]; then
+      if [[ ! -f "$grade" ]]; then priced=" (grade.py beside the driver is missing: not checked against grade.PRICES)"
+      elif ! python3 -c 'import importlib.util as u, sys
+s = u.spec_from_file_location("grade", sys.argv[1]); g = u.module_from_spec(s); s.loader.exec_module(g)
+sys.exit(0 if sys.argv[2] in g.PRICES else 1)' "$grade" "$id" 2>/dev/null; then
+        priced=" (not in grade.PRICES: this milestone's cost would be null)"
+      fi
+    fi
+    echo "MODEL_$ph=$model"
+    echo "MODEL_${ph}_ID=$id$priced"
+    echo "EFFORT_$ph=$(resolve_phase_effort "$ph" "$n")"
+    echo "TIMEOUT_$ph=$(phase_timeout "$ph" "$n")"
+  done
+  bad="$(model_ceiling_violations "$n" | paste -sd, - | sed 's/,/, /g')"
+  if [[ -z "$bad" ]]; then echo "MODEL_CEILING=ok"; else echo "MODEL_CEILING=refused: $bad"; fi
+}
+
 do_config() {
   # What milestone <n> resolves to, one KEY=value per line, so a launch can be checked
   # before a run is spent on it.
   local n="$1" key
   local ev="EVALUATE_$n" tv="EVALUATE_TARGET_$n"
   for key in MEMORY CPUS MODEL EFFORT; do echo "$key=$(resolve_override "$key" "$n")"; done
+  config_phase_models "$n"
   echo "LANE=$(resolve_lane "$n")"
   if [[ "${!ev:-}" == 1 ]]; then echo "EVALUATE=1"; else echo "EVALUATE=0"; fi
   echo "EVALUATE_TARGET=${!tv:-}"
@@ -3704,6 +5909,7 @@ do_config() {
   echo "GATE_SETUP=$GATE_SETUP"
   echo "GATE=$GATE"
   echo "GATE_ENV=$GATE_ENV"
+  echo "GATE_ENV_PROBE=$GATE_ENV_PROBE"
   echo "INTEGRATE_GATE_WHERE=$INTEGRATE_GATE_WHERE"
   for key in MAX_FAILED_GATES MAX_FINISHING_TURNS MAX_HOURS; do echo "$key=$(resolve_override "$key" "$n")"; done
   if [[ -n "$GATE" || ${#GATE_STEPS[@]} -gt 0 ]]; then
@@ -3720,12 +5926,46 @@ do_prompt() {
   [[ -f "$REPO/$MILESTONES_FILE" ]] || die "no milestones file $MILESTONES_FILE: set MILESTONES_FILE in .milestones/config"
   [[ -n "$(milestone_section "$n")" ]] || die "no '## Milestone $n' section in $MILESTONES_FILE"
   acceptance_launch_check "$n" >&2   # chain.log and stderr: stdout is the prompt itself
-  milestone_prompt "$n" > "$LOGS/milestone-$n.prompt"
+  # A launch sends three briefs, one per phase, each written to logs/milestones/milestone-<n>-<phase>.prompt;
+  # the implement and review briefs name the plan path the plan handoff will give, which does not
+  # exist yet. All three, each under a header line, are printed and written to milestone-<n>.prompt.
+  local ph foreign
+  for ph in "${PHASE_NAMES[@]}"; do
+    phase_brief "$n" "$ph" > "$LOGS/milestone-$n-$ph.prompt"
+    foreign="$(phase_foreign_steps "$ph" < "$LOGS/milestone-$n-$ph.prompt" | paste -sd, - | sed 's/,/, /g')"
+    [[ -z "$foreign" ]] || echo "warning: the $ph brief names $foreign, owned by another phase" >&2
+  done
+  for ph in "${PHASE_NAMES[@]}"; do
+    echo "===== the $ph phase's brief: logs/milestones/milestone-$n-$ph.prompt ====="
+    cat "$LOGS/milestone-$n-$ph.prompt"
+  done > "$LOGS/milestone-$n.prompt"
   cat "$LOGS/milestone-$n.prompt"
+}
+
+# ---------------------------------------------------------------- residual verb (U7)
+do_residual() {
+  # residual close <id> "<reason>" | residual list | residual backfill [--write] [--milestone N]: grade.py's
+  # residuals actions on this project's events ledger. A close is the supervisor's decision, so its line
+  # says written_by supervisor; backfill is a dry run unless --write.
+  local grade_py act="${RESIDUAL_ARGS[0]:-}" rc=0
+  grade_py="$(dirname "$SELF")/grade.py"
+  case "$act" in
+    close)
+      (( ${#RESIDUAL_ARGS[@]} == 3 )) && [[ -n "${RESIDUAL_ARGS[2]// /}" ]] || die 'residual close <id> "<reason>": the id and why it is closed'
+      python3 "$grade_py" residuals close "${RESIDUAL_ARGS[1]}" --reason "${RESIDUAL_ARGS[2]}" --project "$REPO" --written-by supervisor || rc=$? ;;
+    list)
+      (( ${#RESIDUAL_ARGS[@]} == 1 )) || die "residual list takes nothing else"
+      python3 "$grade_py" residuals list --project "$REPO" || rc=$? ;;
+    backfill)
+      python3 "$grade_py" residuals backfill --project "$REPO" --written-by supervisor "${RESIDUAL_ARGS[@]:1}" || rc=$? ;;
+    *) die 'residual close <id> "<reason>" | residual list | residual backfill [--write] [--milestone N]' ;;
+  esac
+  (( rc == 0 )) || exit "$rc"
 }
 
 # ---------------------------------------------------------------- dispatch
 if [[ "$VERB" != mutate && -n "$MUTATE_STEPS" ]]; then die "--steps belongs to mutate"; fi
+[[ -z "$VERB" || -z "$FROM_PHASE" ]] || die "--from-phase belongs to a relaunch: run-milestones.sh N --sandbox ID --from-phase <phase>"
 if [[ "$VERB" != mutate && -n "$MUTATE_WHERE" ]]; then die "--where belongs to mutate"; fi
 if [[ "$VERB" != mutate && "$VERB" != approve && -n "$MUTATE_REF" ]]; then die "--ref belongs to mutate and approve"; fi
 if [[ "$VERB" != accept ]] && (( ACCEPT_INIT || ACCEPT_FORCE )) || [[ "$VERB" != accept && -n "$ACCEPT_CRITERION$ACCEPT_CONTEXT" ]]; then
@@ -3754,6 +5994,10 @@ if [[ "$VERB" == config ]]; then
   [[ -z "$INSIDE" && -z "$CONTINUE" && ${#MILESTONES[@]} -eq 1 ]] || die "config takes one milestone, e.g. config 6"
   do_config "${MILESTONES[0]}"; exit 0
 fi
+if [[ "$VERB" == spend ]]; then
+  [[ -z "$INSIDE" && -z "$CONTINUE" && -z "$SANDBOX" && ${#MILESTONES[@]} -eq 1 ]] || die "spend takes one milestone, e.g. spend 11"
+  do_spend "${MILESTONES[0]}"; exit 0
+fi
 if [[ "$VERB" == prompt ]]; then
   [[ -z "$INSIDE" && -z "$CONTINUE" && -z "$SANDBOX" && ${#MILESTONES[@]} -eq 1 ]] || die "prompt takes one milestone, e.g. prompt 6"
   do_prompt "${MILESTONES[0]}"; exit 0
@@ -3772,15 +6016,38 @@ if (( ${#MILESTONES[@]} > 1 )); then
   die "one milestone per launch (asked for ${MILESTONES[*]}): the supervisor reviews between milestones, so a chain inside one unit would skip that review. Launch ${MILESTONES[0]}, review, then the next."
 fi
 
+continue_milestone() {
+  # The milestone a --continue or --from-phase relaunch of $SANDBOX is for: the number given, else the
+  # sandbox's milestone tag. The unit is tagged milestone=<n>, and integrate reads that tag back: never a word.
+  local flag="$1" n="${MILESTONES[0]:-}" found=""
+  if [[ -z "$n" ]]; then
+    n="$(sandbox_milestone_tag "$SANDBOX")"
+    [[ -n "$n" ]] && found=" that is a number (found \"$n\")"
+    [[ "$n" =~ ^[0-9]+$ ]] || die "$flag: sandbox $SANDBOX has no milestone tag$found; name the milestone: $(basename "$SELF") N --sandbox $SANDBOX $flag ..."
+  fi
+  echo "$n"
+}
+
+if [[ -n "$FROM_PHASE" ]]; then
+  # A phase-scoped relaunch: the phase's own session resumed by id, then the rest of the chain and the
+  # gate. It is a finishing turn for the budgets, guarded like --continue.
+  phase_valid "$FROM_PHASE" || die "--from-phase '$FROM_PHASE': the phases are plan, implement and review"
+  [[ -z "$CONTINUE" ]] && (( ! GATE_ONLY )) || die "--from-phase is a relaunch of its own: not with --continue or --gate"
+  [[ -n "$SANDBOX" ]] || die "--from-phase needs --sandbox ID: it resumes that sandbox's phase"
+  n="$(continue_milestone --from-phase)"
+  require_gate
+  model_ceiling_check "$n"
+  [[ "$FROM_PHASE" == plan ]] && brief_check "$n"   # re-planning reads the brief again; later phases do not
+  budget_guard "$n" continue "$SANDBOX"
+  launch_unit continue "$n"
+  emit_event stage "$n" "$(json_obj stage=finishing-turn applied:=1 phase="$FROM_PHASE" note="--from-phase $FROM_PHASE launched in $SANDBOX")"
+  exit 0
+fi
+
 if [[ -n "$CONTINUE" ]]; then
   [[ -n "$SANDBOX" ]] || die "--continue needs --sandbox ID"
-  n="${MILESTONES[0]:-}"
-  if [[ -z "$n" ]]; then
-    # The unit is tagged milestone=<n>, and integrate reads that tag back: never a word.
-    n="$(sandbox_milestone_tag "$SANDBOX")"
-    found=""; [[ -n "$n" ]] && found=" that is a number (found \"$n\")"
-    [[ "$n" =~ ^[0-9]+$ ]] || die "--continue: sandbox $SANDBOX has no milestone tag$found; name the milestone: $(basename "$SELF") N --sandbox $SANDBOX --continue \"...\""
-  fi
+  n="$(continue_milestone --continue)"
+  model_ceiling_check "$n"
   budget_guard "$n" continue "$SANDBOX"
   launch_unit continue "$n"
   emit_event stage "$n" "$(json_obj stage=finishing-turn applied:=1 note="--continue launched in $SANDBOX")"
@@ -3793,12 +6060,15 @@ require_gate
 if (( GATE_ONLY )); then
   [[ -n "$SANDBOX" ]] || die "--gate needs --sandbox ID"
   budget_guard "$n" gate "$SANDBOX"
+  retry_consult "$n" gate
   launch_unit gate "$n"
   exit 0
 fi
+model_ceiling_check "$n"   # the gate-only unit above runs no model; every other launch does
 for d in $DEPLOY_MILESTONES; do
   [[ "$n" == "$d" && $DEPLOY == 0 ]] && die "milestone $n deploys; pass --deploy to allow it"
 done
+brief_check "$n"
 lane="$(resolve_lane "$n")"
 blocker="$(lane_blocker "$n" "$lane")"
 if [[ -n "$blocker" ]]; then

@@ -77,13 +77,6 @@
         "frontmatter": {},
         "reason": "Unmodified — already disable-model-invocation upstream. Included because code-review's Spec axis reads docs/agents/issue-tracker.md, which only this skill writes."
       },
-      "wayfinder": {
-        "path": "skills/engineering/wayfinder",
-        "class": "MANUAL",
-        "domain": "large-scope planning (explicit invocation)",
-        "frontmatter": {},
-        "reason": "Requested explicitly by the user despite the owner-level overlap with ce-plan/ce-brainstorm noted in the original exclusion. Already disable-model-invocation upstream, so it can never be auto-routed to over ce-*; included unmodified as /wayfinder, the same MANUAL treatment given to code-review to let an explicit request reach a second, non-default planning tool without it competing for the phase."
-      },
       "writing-for-agents": {
         "path": "skills/productivity/writing-for-agents",
         "class": "CONDITIONAL",
@@ -92,10 +85,34 @@
           "description": "Write documents an agent consumes: a SKILL.md, an AGENTS.md or CLAUDE.md, a doc reached by a pointer. Covers context pointers and how their wording decides what fires, the split between context load and cognitive load, progressive disclosure, and completion criteria that stop a step ending early. Use when creating or editing a skill, when editing AGENTS.md or CLAUDE.md, or when an agent-facing doc has sprawled. Not for prose written for people."
         },
         "reason": "Upstream description is one line, 'Writing documents for agents. Use when creating or editing skills, or modifying AGENTS.md or CLAUDE.md.' Accurate but thin, and it names no branch beyond the file types, so it competes weakly against unslop and technical-writing on any doc task. Expanded to name what the skill actually decides, and given a negative boundary against human-facing prose. Added after the coverage matrix showed no installed skill owned agent-facing documents, which is most of the work in the four-repo documentation pass."
+      },
+      "wayfinder": {
+        "path": "skills/engineering/wayfinder",
+        "class": "MANUAL",
+        "domain": "multi-session planning map (entry point)",
+        "reason": "Installed at the owner's request for efforts too large for one session. Unmodified: upstream already ships disable-model-invocation: true, so it never competes with ce-plan or ce-brainstorm for a routing decision and runs only as /wayfinder. It delegates ticket work by name to grilling, domain-modeling, prototype and research, and reads the tracker's 'Wayfinding operations' from setup-matt-pocock-skills, so those are installed with it."
+      },
+      "research": {
+        "path": "skills/engineering/research",
+        "class": "CONDITIONAL",
+        "domain": "primary-source research (delegated)",
+        "frontmatter": {
+          "description": "Investigate one question against primary sources (official docs, source code, specs, first-party APIs) in a background agent, and write the cited findings to a Markdown file in the repo. Use when a wayfinder research ticket delegates here, or when the user explicitly asks for a question researched and the findings written into the repo. Not a planning, debugging, or review workflow, and not for a fact you can look up in one search."
+        },
+        "reason": "Upstream trigger ('Use when the user wants a topic researched, docs or API facts gathered, or reading legwork delegated') fires on almost any lookup and would wrap ordinary planning research in a second loop. Narrowed to wayfinder delegation plus an explicit research-into-the-repo request, with non-ownership boundaries. Left model-invocable on purpose: wayfinder resolves research tickets by calling this skill by name, and disable-model-invocation would withhold it from the listing and break that delegation."
+      },
+      "prototype": {
+        "path": "skills/engineering/prototype",
+        "class": "CONDITIONAL",
+        "domain": "prototype for a wayfinder ticket (delegated)",
+        "frontmatter": {
+          "description": "Build a throwaway logic or UI prototype that answers one design question, captured on a throwaway branch and linked from the ticket it settles. Use when a wayfinder prototype ticket delegates here. Not the general prototyping workflow: a standalone request to prototype something belongs to ce-prototype."
+        },
+        "reason": "Upstream trigger ('sanity-check whether a state model or logic feels right, or explore what a UI should look like') is an owner-level collision with ce-prototype. Narrowed to wayfinder delegation only, with an explicit hand-off to ce-prototype. Left model-invocable on purpose: wayfinder resolves prototype tickets by calling this skill by name. Replaces a hand-copied ~/.claude/skills/prototype that sat outside the stack."
       }
     },
     "excluded": {
-      "implement, to-spec, to-tickets, triage, grill-with-docs, improve-codebase-architecture, prototype, research, ask-matt, handoff, teach, retro, writing-*": "Owner-level or near-owner-level competitors to the Compound lifecycle (planning, requirements, implementation, handoff, learning), or duplicates of a Compound skill (ce-prototype, ce-handoff, ce-explain, ce-pov). Excluded rather than demoted, to keep the skill listing small. (writing-for-agents has since been installed: it owns agent-facing documents, a domain nothing else covered. grilling and grill-me have since been installed: grilling narrowed to an explicit grill request with a non-ownership clause, grill-me unmodified because it is already manual-only. ce-brainstorm keeps sole ownership of requirements. wayfinder has since been installed too: requested explicitly despite the owner-level overlap with ce-plan/ce-brainstorm noted above; already disable-model-invocation upstream, so it can never be auto-routed to over ce-* and only ever reaches the user via an explicit /wayfinder.)",
+      "implement, to-spec, to-tickets, triage, grill-with-docs, improve-codebase-architecture, ask-matt, handoff, teach, retro, writing-*": "Owner-level or near-owner-level competitors to the Compound lifecycle (planning, requirements, implementation, handoff, learning), or duplicates of a Compound skill (ce-prototype, ce-handoff, ce-explain, ce-pov). Excluded rather than demoted, to keep the skill listing small. (writing-for-agents has since been installed: it owns agent-facing documents, a domain nothing else covered. grilling and grill-me have since been installed: grilling narrowed to an explicit grill request with a non-ownership clause, grill-me unmodified because it is already manual-only. ce-brainstorm keeps sole ownership of requirements.) (wayfinder has since been installed at the owner's request, with prototype and research narrowed to wayfinder delegation so they cannot compete with ce-prototype or the planning owner; wayfinder itself is manual-only upstream.)",
       "resolving-merge-conflicts, wizard, git-guardrails-claude-code, setup-pre-commit, migrate-to-shoehorn, scaffold-exercises, setup-ts-deep-modules": "Useful but outside the four lifecycle domains this stack curates; omitted to protect the context budget. Add with scripts/build.sh if wanted."
     }
   },
@@ -487,6 +504,7 @@
     "$comment": "Skills authored in this repo, built from src/ by scripts/build.py. Not vendored, so no pinned SHA — the git history here IS the provenance.",
     "engineering-router": "Passive routing overlay. Picks one lifecycle owner per phase.",
     "verify-site": "The verification METHOD: measure the rendered value not the declared one, machine rows against eyes rows, stop on two dry passes, and the capture failures that read as success. A project with its own verify-site overrides this and supplies its ports, routes and drills.",
-    "design-transfer": "The loop for transferring a reference site's craft onto your own pages. Devices not decoration; the project's design spec outranks the reference on every disagreement."
+    "design-transfer": "The loop for transferring a reference site's craft onto your own pages. Devices not decoration; the project's design spec outranks the reference on every disagreement.",
+    "dispatch-sandbox-agents": "The judgment half of the sandbox system: which runs to make, each run's prompt, its size, model and effort under the Opus ceiling and the quota cap, and recovering, reviewing and merging the branches. agent-sandbox run --help owns the mechanics; milestone-supervisor owns a spec's numbered milestones."
   }
 }

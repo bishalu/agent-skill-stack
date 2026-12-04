@@ -30,6 +30,19 @@ GATE=""
 # )
 # GATE_SETUP="make fixtures"          # runs first as the step `setup`: rebuild derived state from committed recordings
 # GATE_ENV="sha256sum data/app.db | cut -c1-12"   # a probe; its first stdout line goes into the gate's evidence line
+# GATE_ENV_PROBE: what this gate is tested *with*, beside what it tests. It runs immediately before
+# every step that runs -- not once per run, because a toolchain that moves between step 1 and step 5
+# is exactly what one probe per run cannot see -- and each step's evidence record carries its facts.
+# Print one `name=value` line per fact: the version of every toolchain the steps invoke, and a
+# lockfile or fixture digest wherever one makes identity cheap. A run with no probe records
+# `unknown`, which is no evidence either way, never "the same as last time".
+# Only identifier-shaped names and short, single-line, non-secret values are recorded; a name that
+# reads as a credential (token, secret, key, password, auth, session, cookie, bearer, private) or a
+# value shaped like one is recorded as "refused: secret-shaped", never as the value. At most 16
+# facts. Never print a credential from here: an evidence bundle is written to be read and shared.
+# GATE_ENV_PROBE="node -v | sed 's/^/node=/'
+# pnpm -v | sed 's/^/pnpm=/'
+# echo lock=$(sha256sum pnpm-lock.yaml | cut -c1-12)"
 # GATE_TIMEOUT=30m                    # bound on a whole gate run, sandbox and host; each step gets what is left
 # GATE_PORT_RANGE=20000-29999         # where a host gate run's GATE_PORT_1..4 come from, so two runs never collide
 
@@ -62,6 +75,23 @@ GATE=""
 # integrate refuses on any other branch; unset means the current branch.
 # INTEGRATION_BRANCH=main
 
+# Host-local values that name infrastructure, as <file>:<key> pairs (file relative to the repository
+# root; HCL/tfvars `key = "value"` or dotenv `KEY=value`). Before every launch and before integrate,
+# each value is probed: an http(s) URL answers when any HTTP response comes back within 5 seconds
+# (4xx and 5xx included), a host:port when a TCP connect succeeds. One retry, then a refusal naming
+# the file, the key and the value; a missing file or key refuses too. Empty skips the check.
+# DRIFT_CHECKS="infra/terraform/host.tfvars:otel_endpoint .env:DATABASE_ADDR"
+
+# Recorded fixtures integrate's secret scan reads when a merge adds or changes them, beside the
+# milestone's own report and JSON files in REPORT_DIR. A credential-named URL parameter or JSON key
+# with a value that is not REDACTED, or an Authorization/Bearer header, refuses the delivery; no
+# approval, in either APPROVAL_MODE, lets a secret through.
+# FIXTURE_GLOBS="tests/fixtures/**/*.json"
+
+# A notes file (.milestones/notes-N.md) may open with a header the launch checks: requires (milestones
+# that must be merged), written_against (the commit the notes were written against) and touches
+# (paths they make claims about). See templates/notes-header.md next to the driver.
+
 # Milestones that deploy; each needs --deploy, given with the owner's yes.
 # DEPLOY_MILESTONES="7"
 
@@ -86,6 +116,13 @@ TIMEOUT=12h   # per-milestone wall clock (12h, 90m, 3600)
 # APPROVAL_MODE=supervisor before the milestone stops and waits for the owner.
 # MAX_SELF_EXTENSIONS=2
 
+# The retry advice of `grade.py compare` (read-only; the driver records it and refuses nothing).
+# A failed step whose history under the same gate passes less often than COMPARE_MIN_PASS_RATE
+# is advised against another attempt; below COMPARE_MIN_REACH executed observations the history
+# answers insufficient-reach and advises nothing.
+# COMPARE_MIN_PASS_RATE=0.5
+# COMPARE_MIN_REACH=3
+
 # Container resources for every milestone (agent-sandbox --memory/--cpus); MEMORY_<n> and CPUS_<n>
 # override one milestone. Unset falls back to agent-sandbox's own config. Size from the memory log:
 # a milestone running a full test suite or a browser wants more than a docs milestone.
@@ -97,6 +134,16 @@ TIMEOUT=12h   # per-milestone wall clock (12h, 90m, 3600)
 MODEL=opus   # the cap for every milestone agent: Opus at most, never the supervisor's own model; unset means the sandbox account's default
 # EFFORT=high
 # EFFORT_4=max   # a new subsystem, an external boundary or a deploy runs at full strength
+# Each phase of a milestone (plan, implement, review) resolves its own model and effort:
+# MODEL_<PHASE>_<n>, then MODEL_<PHASE>, then MODEL_<n>, then MODEL (EFFORT_* the same way).
+# Opus 5 is the ceiling: a launch or --continue refuses any resolved model above it (fable,
+# mythos) or one the driver does not know, naming the key. `config N` prints each phase's model
+# and full id, and flags an id grade.PRICES cannot price (that milestone's cost would be null).
+# MODEL_IMPLEMENT=sonnet   # 86-87% of implementation cost is cache reads on the dearest model; plan and review stay on Opus
+# MODEL_PLAN=opus
+# MODEL_REVIEW=opus
+# EFFORT_REVIEW=high
+# MODEL_REVIEW_14=opus     # one milestone's phase; write the reason next to each override
 
 # Lanes: milestones in different lanes may run at the same time. Milestones that share a mutable
 # dataset or rewrite the same modules share a lane. Unset means main.

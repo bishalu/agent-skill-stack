@@ -45,7 +45,7 @@ Every paid model call in the project has a record-and-replay path, so the test s
 
 ## 6. The driver and the `.milestones/` folder
 
-The driver is `run-milestones.sh` next to this file. Run from the project root, it builds one prompt per milestone and runs it as one `claude -p` turn inside the sandbox with the permission prompts off, gates after each, and refuses a deploy milestone without `--deploy`. Its header comment is the usage. The host needs `python3` on `PATH`: the driver reads run records, seals evidence, checks acceptance and writes events through it. `jq` is used when present and is optional. `grade.py`, beside the driver, needs `mlflow` only for its own store, and takes `--no-mlflow` without it; run it as `uv run --with mlflow grade.py ...` and nothing has to be installed.
+The driver is `run-milestones.sh` next to this file. Run from the project root, it builds one prompt per milestone and runs it as one `claude -p` turn inside the sandbox with the permission prompts off, gates after each, and refuses a deploy milestone without `--deploy`. Its header comment is the usage. The host needs `python3` on `PATH`: the driver reads run records, seals evidence, checks acceptance and writes events through it. `jq` is used when present and is optional. `grade.py`, beside the driver, imports only the standard library; run it as `python3 grade.py ...` and nothing has to be installed. `views.py`, the derived views beside it, is the one exception: it queries the ledgers and the evidence bundles through DuckDB, declared in its own PEP 723 header, so run it as `uv run views.py ...` and let uv resolve that one dependency — asked for it without DuckDB present, every view answers `unknown` and exits 0 rather than failing.
 
 `init` creates the `.milestones/` files below from templates; fill in what it prints:
 
@@ -97,10 +97,10 @@ The step list, `GATE_SETUP`, `GATE_ENV`, both config files, the driver and the `
 | `.milestones/acceptance/N.json` | one entry per exit criterion with its evidence, written by `run-milestones.sh accept` |
 | `.milestones/approvals/N.md` | the owner's approvals, written and committed only by `run-milestones.sh approve` at a terminal. Every line in another form is ignored |
 | `.milestones/mutations/N.jsonl` | one line per planted defect run by `mutate`: the patch, the criterion it cites with its `criterion_kind` (`exit-criterion` or `appendix`), the verdict and both bundles. The patches themselves live beside it as `N-<slug>.patch` |
-| `.milestones/events.jsonl` | the typed events, appended by the driver and by `grade.py event` |
-| `.milestones/grades.jsonl` | one grade record per change, written by `grade.py record` |
+| `.milestones/events.jsonl` | the typed events, appended by the driver and by `grade.py event`. Append-only: this is where the history lives |
+| `.milestones/grades.jsonl` | one grade record per change, written by `integrate` at delivery (`grade.py record N --via integrate`), by `grade.py record`, or after the fact by `grade.py backfill-grades`; `recorded_via` says which. A derived current summary rebuilt from the ledgers, not a versioned history: `record` writes the file whole and replaces the change's line, so re-grading a milestone erases none of its acceptance, findings or effort — those are events in `events.jsonl` |
 
-`.milestones/STATUS.md`, `events.jsonl`, `grades.jsonl`, `acceptance/`, `approvals/` and `mutations/` are the metadata allowlist: `integrate` ignores changes to them in its clean-tree checks, commits the first three with its STATUS row, and accepts a delivered tree that differs from the gated one only in those paths. Everything else, `evaluation-N.md` and `notes-N.md` included, has to be committed before the gate runs.
+`.milestones/STATUS.md`, `events.jsonl`, `grades.jsonl`, `acceptance/`, `approvals/` and `mutations/` are the metadata allowlist: `integrate` ignores changes to them in its clean-tree checks, commits the first three, and the grade record, with its STATUS row, and accepts a delivered tree that differs from the gated one only in those paths. Everything else, `evaluation-N.md` and `notes-N.md` included, has to be committed before the gate runs.
 
 A launch writes `.milestones/acceptance/N.json` from the milestone's `Exit:` paragraph when it is absent, and refuses when the record and that paragraph disagree or when no criteria extract: the record is the single copy of the exit criteria, and the brief hands the builder their ids.
 
@@ -155,12 +155,37 @@ maxCrashDumpCount=2
 
 ## 11. The grade store
 
-`grade.py` writes its ledgers into the repository (`.milestones/grades.jsonl` and `events.jsonl`) and logs the same records to MLflow, so runs can be compared across projects. The default store is a SQLite file at `~/.local/share/milestone-supervisor/mlflow.db`, created on first use; `MLFLOW_TRACKING_URI` overrides it, and `--no-mlflow` skips it. An unreachable store is a warning, never a failure: the ledger line is written either way.
+`grade.py` writes its ledgers into the repository and reads them back: `.milestones/events.jsonl` is the append-only history, `.milestones/grades.jsonl` the current summary derived from it. Both are committed with the milestone they describe, so the record travels with the repository and a clone carries its whole history. There is no store on the side and nothing to install or serve.
 
 To read it:
 
 ```
-uv run --with mlflow mlflow ui --backend-store-uri "sqlite:///$HOME/.local/share/milestone-supervisor/mlflow.db"
+python3 grade.py report --last 10
 ```
 
-Each change is one run tagged with its change id, and each `grade.py report` is one run tagged `window=last:N`.
+`report` reads both ledgers and writes to neither, so it can be run as often as it is useful.
+
+For the one page to read between milestones, add `--html`:
+
+```
+python3 grade.py report --html --runs ~/agent-sandbox/runs
+```
+
+It writes `logs/milestones/report.html` (`--out` puts it elsewhere) and prints the path. The file is self-contained: it opens by double-clicking it with the network off, needs no server, and holds no reference a browser could fetch. Nine panels, each stating the decision it drives, the rows it drew and the window it covers; a panel whose producer has no values yet says so and names the producer instead of drawing an empty shape, and a panel whose own input is malformed degrades alone. The numbers come from `views.py`, which `grade.py` runs as a subprocess — through `uv` when `uv` is on `PATH`, so the one DuckDB dependency resolves; without it every panel renders its `unknown` state and the file is still written. `--views-json` renders a captured `views.py all` object instead of running it.
+
+Its theme is read from `.milestones/config`, so the shared mechanism carries no project's brand and a project states its own design language in its own repository. The keys, all optional, all defaulting to a neutral grey page:
+
+| key | what it sets |
+| --- | --- |
+| `REPORT_THEME_NAME` | the name in the page title and heading |
+| `REPORT_THEME_BG` | the page background |
+| `REPORT_THEME_SURFACE`, `REPORT_THEME_SURFACE_ALT` | the panel and inset backgrounds |
+| `REPORT_THEME_TEXT`, `REPORT_THEME_MUTED` | body ink and secondary ink |
+| `REPORT_THEME_LINE` | borders and rules |
+| `REPORT_THEME_ACCENT` | the rule, the focus ring and the hatch; it carries no text |
+| `REPORT_THEME_PASS`, `REPORT_THEME_FAIL` | the hues the matrix confirms pass and fail with |
+| `REPORT_THEME_RADIUS` | the corner radius |
+| `REPORT_THEME_FONT`, `REPORT_THEME_MONO` | the two type stacks |
+| `REPORT_THEME_MONO_FONT_FILE`, `REPORT_THEME_MONO_FONT_FAMILY` | a woff2 committed in *this* project, base64-inlined into the report |
+
+Colours are `#rgb` or `#rrggbb` and **must be quoted**, because this file is read as shell assignments and a bare `#` opens a comment: `REPORT_THEME_BG="#000000"`. A value that is not the kind of thing its key holds is rejected and the default is used. No font is vendored in the mechanism: with no `MONO_FONT_FILE` the stack falls back to a local monospace, which is what keeps the report readable offline on a machine that has fetched no webfont. The report does not take a theme's word on legibility either — every ink is measured against every ground it sits on, a configured colour that misses the 4.5:1 floor is corrected and the correction is named in the footer, and the matrix's pass and fail fills are moved to two stated lightnesses so they stay apart in a monochrome print and under a colour-vision deficiency.

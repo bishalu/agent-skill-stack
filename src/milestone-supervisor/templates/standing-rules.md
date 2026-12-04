@@ -1,11 +1,4 @@
-Run this milestone through the Compound Engineering loop, hands-off. There is nobody to ask: make every decision yourself and record it in the report. Resolve each skill name against the available-skills list (some hosts namespace them, as compound-engineering:ce-plan).
-
-1. ce-plan with the milestone section below as the request. Take the Durable contract: write the plan file, grounded in docs/solutions/ and the milestones pack. Commit the plan before running ce-doc-review on it, and commit that review's corrections as their own commit: the supervisor counts them from that commit, and a plan whose review is folded into the commit that adds it cannot be counted.
-2. ce-work mode:return-to-caller <plan path>. Implementation and local verification, unit-scoped commits.
-3. ce-simplify-code on the branch diff.
-4. ce-code-review apply:local plan:<plan path>. Apply and commit the findings; list residuals in the report.
-5. ce-compound mode:non-interactive for every non-obvious lesson this milestone produced, so the next milestone's plan reads it.
-6. ce-commit for what remains. The report is the last commit. Then ce-handoff create, and copy the handoff file into docs/handoffs/milestone-N.md and commit it: the container's /tmp does not survive the run.
+Run this milestone through the Compound Engineering loop, hands-off. The loop runs as three processes, plan, implement and review, each on its own model and each starting from the handoff the one before it committed; the section headed "Your phase" at the end of this brief says which one you are and the steps you own. There is nobody to ask: make every decision yourself and record it. Resolve each skill name against the available-skills list (some hosts namespace them, as compound-engineering:<skill>).
 
 ## The report
 
@@ -29,6 +22,10 @@ When a test's expectation genuinely changes, the report has a section headed "Te
 
 Extend earlier milestones' modules; do not rewrite them. Keep the full suite and the linters green at every commit. The spec is scope authority: a scope narrowed without saying so is a defect.
 
+## Credentials in recordings
+
+Write every credential as REDACTED before you commit a recorded fixture, a report, or any handoff, residuals, acceptance or review JSON: a token, secret, key, api_key, apikey, access_token, oauth_token, sig, signature, password or pwd value in a URL query parameter or JSON key, an authorization or x-api-key key, or an Authorization or Bearer header. Keep the parameter or key name in place so the recording still shows the call was authenticated. The recorder should redact where it records, not by hand afterward. Integrate refuses a delivery holding one under either approval mode, with no approval that lets it through, so the fix is a new commit with the value redacted.
+
 ## Headless turns end early
 
-You run as one headless turn, and a turn can end while the orchestrating agent waits on a subagent it dispatched, leaving half-applied edits uncommitted. Work inline: do each unit yourself rather than dispatching subagents for implementation, commit each unit as soon as its tests pass, and never leave the tree dirty at a point where you might stop. A follow-up turn can resume the conversation, but every early end costs a re-brief and a gate run.
+Each phase runs as one headless turn, and a turn can end while the orchestrating agent waits on a subagent it dispatched, leaving half-applied edits uncommitted. Implement inline: do each implementation unit yourself rather than dispatching subagents for it (review and simplification dispatch theirs), commit each unit as soon as its tests pass, and never leave the tree dirty at a point where you might stop. A follow-up turn can resume the conversation, but every early end costs a re-brief and a gate run.

@@ -44,7 +44,7 @@ Who owns each domain, who was competing for it as shipped, and what was done.
 
 | Domain | Owner | Competing as shipped upstream | Resolution |
 |---|---|---|---|
-| Planning | `ce-plan` | Pocock `implement`, `to-spec`, `wayfinder`; Cursor `architect`, `figure-it-out` | Excluded. Owner-level competitors |
+| Planning | `ce-plan` | Pocock `implement`, `to-spec`, `wayfinder`; Cursor `architect`, `figure-it-out` | `wayfinder` installed manual-only (upstream ships it that way) for efforts larger than one session, with its `prototype` and `research` helpers narrowed to wayfinder delegation so they cannot claim prototyping from `ce-prototype`. The rest excluded. Owner-level competitors |
 | Requirements | `ce-brainstorm` | Pocock `grill-with-docs`, `grill-me` | Excluded |
 | Implementation | `ce-work` | Pocock `implement`; MLflow `fix-agent-issue` | Pocock excluded. `fix-agent-issue` probed and never fired, then removed with mlflow |
 | TDD and testing | `ce-work` plus `tdd` | Pocock `tdd`; Cursor `tdd`; ToB `property-based-testing`, `mutation-testing` | Pocock `tdd` narrowed to a methodology overlay with an explicit non-ownership clause. The rest excluded |
@@ -70,7 +70,8 @@ Who owns each domain, who was competing for it as shipped, and what was done.
 
 ## Installation strategy
 
-Three mechanisms, chosen per source by what the source needs.
+Three mechanisms for skills, chosen per source by what the source needs, and one more for
+the single hook this repo ships.
 
 **Compound Engineering installs natively, unmodified.** Its skills lean on plugin assets
 under `src/`, and as the default owner its broad triggers are the intended ones.
@@ -87,6 +88,13 @@ survive a real plugin install, and a plugin's routing metadata cannot be changed
 outside the plugin. So the selected plugins are rebuilt into `build/marketplace/` and
 `build/marketplace-aws/` and installed from there. Claude's plugin cache is never
 hand-edited.
+
+**The CE gate is a hook, registered on request.** `dispatch-sandbox-agents` ships
+`src/dispatch-sandbox-agents/hooks/sandbox_ce_gate.py`, a `PreToolUse` hook on Bash that holds sandboxed runs to the
+lifecycle at launch, during the run, and at merge. A skill advises; this refuses, so it
+cannot arrive as a side effect of installing skills. `install.sh --hooks` registers it in
+`settings.json` beside whatever hooks are already there, pointing at the skill through the
+link rather than at a copy, and `--hooks --dry-run` prints the change first.
 
 Nothing under `upstream/` is ever modified. Every edit is a frontmatter key in
 `curation.json`, applied at build time, and listed in [DEVIATIONS.md](DEVIATIONS.md).
