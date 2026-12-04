@@ -239,7 +239,10 @@ finally:
     if os.path.exists(tmp):
         os.unlink(tmp)
 state["skillOverrides"] = recorded
-state_path.write_text(json.dumps(state, indent=2, sort_keys=True) + "\n")
+# Renamed into place like settings.json: a truncated record would stop every later merge.
+state_tmp = state_path.with_name(state_path.name + ".tmp")
+state_tmp.write_text(json.dumps(state, indent=2, sort_keys=True) + "\n")
+os.replace(state_tmp, state_path)
 print(f"   {added} entr{'y' if added == 1 else 'ies'} added to {target}")
 PY
 }
