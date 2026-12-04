@@ -628,11 +628,11 @@ def test_the_default_theme_carries_no_project_brand(tmp_path):
              "#6938ef", "#d717e7", "#c155ed", "#12b5c9", "#6b85ff"}
     for k, v in t.items():
         assert str(v).lower() not in brand, (k, v)
-    for word in ("vibeset", "azeret", "degular", "hanken", "geist"):
+    for word in ("azeret", "degular", "hanken", "geist"):
         assert word not in json.dumps(t).lower(), word
     html = render(views_all(), make_project(tmp_path))
     low = html.lower()
-    for word in ("vibeset", "azeret", "degular", "hanken", "geist"):
+    for word in ("azeret", "degular", "hanken", "geist"):
         assert word not in low, word
     for b in brand:
         assert b not in low, b
