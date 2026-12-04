@@ -19,14 +19,16 @@ time from one file, and every one of them is listed with the upstream text it re
 |---|---|---|
 | Lifecycle | [Compound Engineering](https://github.com/EveryInc/compound-engineering-plugin) | Brainstorm, plan, implement, debug, review, PR, ship, capture the learning |
 | Methodology | [Matt Pocock](https://github.com/mattpocock/skills) | Module design, test-first, deep diagnosis inside a CE phase; the wayfinder bundle for starting a whole new large endeavor |
-| Frontend | [Vercel Labs](https://github.com/vercel-labs/agent-skills) | React and Next.js performance, component API shape, accessibility audit |
+| Frontend | [Vercel Labs](https://github.com/vercel-labs/agent-skills), Anthropic's [frontend-design](https://github.com/anthropics/claude-plugins-official) | React and Next.js performance, component API shape, accessibility audit; visual direction for new UI |
 | Security | [Trail of Bits](https://github.com/trailofbits/skills) | Security diffs and supply-chain audits |
 | Infrastructure | [AWS](https://github.com/aws/agent-toolkit-for-aws), [HashiCorp](https://github.com/hashicorp/agent-skills) | boto3, Bedrock, IAM, CloudWatch, Terraform authoring and tests |
 | Tooling | [Cursor](https://github.com/cursor/plugins) | CLI design, design-rationale archaeology, prose editing, documentation style |
 
-45 curated skills carry routing metadata from this repo. Compound Engineering's 38
-install unmodified, because it is the default owner and its triggers are meant to be
-broad.
+44 curated skills install from this repo, 26 of them with routing metadata changed here
+([MANIFEST.md](MANIFEST.md) lists each). Compound Engineering's 38 install unmodified,
+because it is the default owner and its triggers are meant to be broad. Two of the 44 are
+first-party: `mc`, and a `code-review` stub that forwards to `ce-code-review`, so a step
+that calls `code-review` by name lands on the one review owner.
 
 One hook ships too, and it is the only thing here that can refuse a command, so it is
 opt-in: `src/dispatch-sandbox-agents/hooks/sandbox_ce_gate.py` is a `PreToolUse` hook on
@@ -86,10 +88,27 @@ exists to hold at zero, and it is the only one that was never allowed to move.
 three phrasings, and no skill fired in any of them. Those cases forbid every passive overlay by
 name, so a widened trigger cannot slip past unnoticed.
 
-**Context you pay for on every prompt.** About 8,800 tokens of always-on skill
-descriptions, roughly 1% of a 1M window. Trimming got it there. The AWS plugin dropped from 21 skills
-to 8, and five skills that only run when you type them carry
-`disable-model-invocation`, which drops them out of the model's listing.
+**Context you pay for on every prompt.** Claude Code sends a listing of every skill the
+model may pick with each request, and past a 30,000-character budget it starts cutting
+descriptions short. Installed on the machine this repo is maintained on, the listing
+measured 21,569 characters across 86 entries (Claude Code 2.1.336), down from 58,389.
+Dropped sources did part of it. Every description this repo controls is now at most 400
+characters, and every entry has a tier: `src/settings-snippet.json` sets Claude Code's own
+skills and Anthropic's `on`, `name-only` (listed as a bare name, loaded when asked for by
+name) or `off`, and 13 curated skills that only run when you type them carry
+`disable-model-invocation`, which drops them out of the listing.
+
+`scripts/check-listing.py` measures the real listing, and `install.sh` runs it last. It
+fails the install over 30,000 characters, when Claude Code logs its own over-budget
+warning, or when an entry has no tier, and it warns between 24,000 and 30,000, naming the
+largest entries and what to trim. `eval/run-eval.py` runs it before any case. Skills this
+repo does not manage are counted, never named. A project's own `.claude/skills` add to the
+listing inside that project, so run `python3 scripts/check-listing.py --cwd <repo>` there,
+and again after linking a skill into it.
+
+Skills that only one project needs belong in that project, not in `~/.claude/skills`. Keep
+them in their own repo and symlink each into `<project>/.claude/skills` where it is wanted,
+so it loads there and nowhere else.
 
 Every count above comes from the stored runs, not from memory. Regenerate them with:
 
@@ -184,7 +203,8 @@ no relinking and no plugin reinstall, which is safe while a sandbox runs.
 upstream/        read-only git clones, never edited, never committed
 curation.json    what is included, what is excluded and why, every routing change
 overlay/         reserved for changes that cannot be expressed as frontmatter
-src/             the engineering-router skill and the CLAUDE.md snippet
+src/             first-party skills (engineering-router, mc, the code-review stub, ...),
+                 the CLAUDE.md snippet and the managed settings snippet
 build/           generated: vendored skills, plus a forked Trail of Bits marketplace
 eval/            corpus, held-out set, runner, fixture repo, results
 scripts/         sync, build, render-docs, install
@@ -194,6 +214,7 @@ Three install mechanisms, picked per source by what the source needs.
 
 Compound Engineering installs natively from its own marketplace, unmodified. Its skills
 depend on plugin assets under `src/`, and nothing about its routing needed changing.
+Anthropic's `frontend-design` installs the same way, from `claude-plugins-official`.
 
 Pocock, Vercel, Cursor and HashiCorp ship self-contained skill directories with no
 plugin-level dependencies, so the selected ones get copied into `build/skills/` and
