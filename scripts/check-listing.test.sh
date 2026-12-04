@@ -28,6 +28,8 @@ try:
 except Exception:
     pass   # the probe answers 400 by design
 dbg = args[args.index("--debug-file") + 1]
+if not pass1 and os.environ.get("FAKE_NO_DEBUG"):
+    sys.exit(1)
 with open(dbg, "w") as f:
     f.write("[DEBUG] loading\n")
     if not pass1 and os.environ.get("FAKE_OVER"):
@@ -56,7 +58,7 @@ json.dump({"model": "m", "messages": [{"role": "user", "content": [{"type": "tex
 PY
 }
 H="$T/home"; mkdir -p "$H/skills"
-check() { CLAUDE_HOME="$H" FAKE_BODY="$T/body.json" python3 "$R/scripts/check-listing.py" --json "$T/out.json" >"$T/out.txt" 2>&1; }
+check() { CLAUDE_HOME="$H" FAKE_BODY="$T/body.json" python3 "$R/scripts/check-listing.py" --json "$T/out.json" "$@" >"$T/out.txt" 2>&1; }
 field() { python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))[sys.argv[2]])' "$T/out.json" "$1"; }
 
 # ---------------------------------------------------------------- parsing
@@ -96,6 +98,11 @@ set +e; FAKE_OVER="Skill listing over budget: 9 skills, 31000 chars > 30000 budg
 grep -q 'logged its over-budget warning' "$T/out.txt" || fail "the over-budget warning was not reported"
 ok "the CLI's over-budget line blocks even when pass one is under target"
 
+set +e; FAKE_NO_DEBUG=1 check; rc=$?; set -e
+[ "$rc" = 2 ] || { cat "$T/out.txt"; fail "a second pass with no debug log exited $rc, want 2"; }
+grep -q 'wrote no debug log' "$T/out.txt" || fail "the missing debug log was not reported"
+ok "a second pass that writes no debug log exits 2: the over-budget line could not be checked"
+
 # ---------------------------------------------------------------- tiers
 body "$T/body.json" "frobnicate:80" "claude-api:80"
 set +e; check; rc=$?; set -e
@@ -131,6 +138,59 @@ assert out["bySource"]["unmanaged"] == {"entries": 1, "chars": 300}, out["bySour
 PY
 ! grep -q "$H" "$T/out.json" || fail "the JSON records a path"
 ok "a personal skill is counted as unmanaged and never named in the JSON or on the console"
+
+# Skills and commands Claude Code reads from places other than CLAUDE_HOME/skills: a project
+# command, a skill in a parent of the project, and a skill in a CLAUDE_CONFIG_DIR that differs
+# from CLAUDE_HOME. None may be taken for bundled and named.
+P="$T/proj"; mkdir -p "$P/.claude/commands" "$P/.claude/skills/zz-parent-skill" "$P/sub" "$T/cfg/skills/zz-config-skill"
+echo 'a project command' > "$P/.claude/commands/zz-project-cmd.md"
+body "$T/body.json" "zz-project-cmd:200" "zz-parent-skill:200" "zz-config-skill:200" "claude-api:100"
+CLAUDE_CONFIG_DIR="$T/cfg" check --cwd "$P/sub" || { cat "$T/out.txt"; fail "a listing with project, parent and config-dir entries did not pass"; }
+for n in zz-project-cmd zz-parent-skill zz-config-skill; do
+  ! grep -q "$n" "$T/out.txt" "$T/out.json" || { cat "$T/out.txt"; fail "$n was named"; }
+done
+python3 -c 'import json,sys; b=json.load(open(sys.argv[1]))["bySource"]; assert b["unmanaged"]["entries"] == 3, b' "$T/out.json" \
+  || fail "project, parent and config-dir entries are not all counted as unmanaged"
+ok "a project command, a parent-directory skill and a CLAUDE_CONFIG_DIR skill are unmanaged and never named"
+
+# A Trail of Bits fork skill: its description is set in curation.json, so the 400 cap holds.
+mkdir -p "$H/plugins"; echo '{"plugins": {"differential-review@trailofbits-curated": [{}]}}' > "$H/plugins/installed_plugins.json"
+body "$T/body.json" "differential-review:differential-review:444"   # "- differential-review:differential-review: " + 401
+set +e; check; rc=$?; set -e
+[ "$rc" = 1 ] || { cat "$T/out.txt"; fail "a 401-char fork description exited $rc, want 1"; }
+grep -q 'differential-review:differential-review: description is 401 chars' "$T/out.txt" || { cat "$T/out.txt"; fail "the long fork description was not named"; }
+rm "$H/plugins/installed_plugins.json"
+ok "a Listed fork description over 400 chars blocks"
+
+# ---------------------------------------------------------------- mc and the code-review stub
+# These rules read the repo's own src/, so they run against a copy of the script beside a copy
+# of src/ and curation.json, and each case breaks one thing in the copy.
+C="$T/root"; mkdir -p "$C/scripts"; cp "$R/scripts/check-listing.py" "$C/scripts/"; cp -a "$R/src" "$R/curation.json" "$C/"
+ccheck() { CLAUDE_HOME="$H" FAKE_BODY="$T/body.json" python3 "$C/scripts/check-listing.py" --json "$T/out.json" >"$T/out.txt" 2>&1; }
+body "$T/body.json" "claude-api:100"
+ccheck || { cat "$T/out.txt"; fail "the unbroken copy did not pass"; }
+blocks_with() {   # blocks_with WHAT PATTERN: the copy now exits 1 and names PATTERN
+  set +e; ccheck; local rc=$?; set -e
+  [ "$rc" = 1 ] || { cat "$T/out.txt"; fail "$1 exited $rc, want 1"; }
+  grep -q "$2" "$T/out.txt" || { cat "$T/out.txt"; fail "$1 did not report: $2"; }
+}
+cp "$C/src/mc/SKILL.md" "$T/mc.bak"
+sed -i '0,/^---$/!{0,/^---$/s/^---$/disable-model-invocation: true\n---/}' "$C/src/mc/SKILL.md"
+blocks_with "mc with disable-model-invocation" 'mc is not model-invocable'
+cp "$T/mc.bak" "$C/src/mc/SKILL.md"
+python3 - "$C/src/settings-snippet.json" <<'PY'
+import json, sys
+s = json.load(open(sys.argv[1])); s["skillOverrides"]["code-review"] = "on"; json.dump(s, open(sys.argv[1], "w"))
+PY
+blocks_with "code-review tiered on" 'code-review must be name-only'
+cp "$R/src/settings-snippet.json" "$C/src/settings-snippet.json"
+sed -i 's/compound-engineering:ce-code-review/somewhere-else/g' "$C/src/code-review/SKILL.md"
+blocks_with "a stub that no longer forwards" 'must forward to compound-engineering:ce-code-review'
+cp "$R/src/code-review/SKILL.md" "$C/src/code-review/SKILL.md"
+mkdir -p "$H/skills/mc"
+blocks_with "an installed mc missing from the listing" 'mc is installed but absent from the listing'
+rmdir "$H/skills/mc"
+ok "mc or code-review hidden from the model, not name-only, missing from the listing, or a stub that stops forwarding: each blocks"
 
 [ -z "$(ls -A "$T/probe-tmp")" ] || fail "the probe left its temp directory behind: $(ls -A "$T/probe-tmp")"
 ok "the probe's temp directory is gone after every run"

@@ -161,8 +161,12 @@ def stack_names():
     return names, cur
 
 
-def classify(name, home, cwd, plugins, cur, stack):
-    """Which source an entry comes from. Only managed sources are ever named in output."""
+def classify(name, homes, cwd, plugins, cur, stack):
+    """Which source an entry comes from. Only managed sources are ever named in output.
+
+    A name with no file anywhere Claude Code reads skills from is taken to be bundled, and a
+    bundled name is printed, so the search covers every config dir in play (CLAUDE_HOME,
+    CLAUDE_CONFIG_DIR, ~/.claude) and the probe's cwd with each of its parents."""
     if ":" in name:
         prefix = name.split(":", 1)[0]
         if prefix == "anthropic-skills":
@@ -177,9 +181,14 @@ def classify(name, home, cwd, plugins, cur, stack):
             if m == "claude-plugins-official" and prefix == "frontend-design":
                 return "frontend-design"
         return "unmanaged"
-    places = [os.path.join(home, "skills", name), os.path.join(home, "commands", name + ".md")]
-    if cwd:
-        places.append(os.path.join(cwd, ".claude", "skills", name))
+    roots = list(homes)
+    d = cwd
+    while True:
+        roots.append(os.path.join(d, ".claude"))
+        if os.path.dirname(d) == d:
+            break
+        d = os.path.dirname(d)
+    places = [p for r in roots for p in (os.path.join(r, "skills", name), os.path.join(r, "commands", name + ".md"))]
     found = [p for p in places if os.path.lexists(p)]
     if not found:
         return "bundled"
@@ -218,6 +227,8 @@ def main():
     a = ap.parse_args()
 
     home = os.path.abspath(os.path.expanduser(os.environ.get("CLAUDE_HOME") or "~/.claude"))
+    homes = list(dict.fromkeys(os.path.abspath(os.path.expanduser(h)) for h in
+                               (home, os.environ.get("CLAUDE_CONFIG_DIR") or "~/.claude", "~/.claude")))
     try:
         version = subprocess.run(["claude", "--version"], capture_output=True, text=True,
                                  timeout=60).stdout.strip().split(" ")[0] or "unknown"
@@ -234,7 +245,15 @@ def main():
         entries = parse_listing(probe.bodies, version)
         probe.bodies.clear()
         run_claude(probe, cwd, dbg, [])
-        over = OVER.search(open(dbg, encoding="utf-8", errors="replace").read()) if os.path.exists(dbg) else None
+        try:
+            log = open(dbg, encoding="utf-8", errors="replace").read()
+        except FileNotFoundError:
+            log = ""
+        if not log:
+            # Without the log the CLI's own over-budget line cannot be checked: fail, do not pass.
+            die(f"Claude Code {version} wrote no debug log on the second pass, so its over-budget warning "
+                "could not be checked")
+        over = OVER.search(log)
     finally:
         probe.bodies.clear()
         probe.close()
@@ -246,10 +265,9 @@ def main():
     ipath = os.path.join(home, "plugins", "installed_plugins.json")
     plugins = json.load(open(ipath)).get("plugins", {}) if os.path.exists(ipath) else {}
 
-    project_cwd = cwd if a.cwd else None
     rows = []
     for name, entry in entries:
-        src = classify(name, home, project_cwd, plugins, cur, stack)
+        src = classify(name, homes, cwd, plugins, cur, stack)
         tier = tiers.get(name) or (tiers.get(name.split(":", 1)[1]) if name.startswith("anthropic-skills:") else None)
         rows.append(dict(name=name, source=src, chars=len(entry), tier=tier, desc=description(entry)))
     total = sum(r["chars"] for r in rows) + max(0, len(rows) - 1)
@@ -267,7 +285,7 @@ def main():
         if r["source"] in ("bundled", "anthropic-skills", "stack") and r["tier"] == "name-only" and r["desc"]:
             warns.append(f"{r['name']} is name-only in src/settings-snippet.json but listed with its description: "
                          "the owner's settings.json overrides it, or install.sh --config-only has not run")
-        if r["source"] == "stack" and len(r["desc"]) > DESC_MAX:
+        if r["source"] in ("stack", "trailofbits", "aws") and len(r["desc"]) > DESC_MAX:
             blocks.append(f"{r['name']}: description is {len(r['desc'])} chars, over {DESC_MAX}: shorten it in curation.json "
                           "(or in its src/ SKILL.md)")
     # Two first-party skills must stay model-invocable and name-only. mc is typed mid-sentence,
