@@ -89,3 +89,15 @@ def test_out_equal_to_the_input_is_refused_and_nothing_is_written(tmp_path):
         assert "refusing" in p.stderr
         assert stored.read_bytes() == before
 
+
+def test_a_retired_case_is_named_left_out_of_the_totals_and_keeps_its_stored_scores(tmp_path):
+    stored, corpus = write_fixture(tmp_path)
+    out = tmp_path / "out.json"
+    p = rescore(stored, corpus, "--out", out)
+    assert p.returncode == 0, p.stderr
+    assert "retired, not rescored: retired-case" in p.stdout
+    assert "retired-case" not in p.stdout.split("retired, not rescored")[0]
+    assert "pass 2/3" in p.stdout   # 3 live runs; the retired case's run is not counted
+    original = json.loads(stored.read_text())
+    keep = lambda agg: next(r for r in agg["results"] if r["id"] == "retired-case")
+    assert keep(json.loads(out.read_text())) == keep(original)
