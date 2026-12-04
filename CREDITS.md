@@ -79,6 +79,14 @@ Four skills vendored. `cli-for-agents` is Cursor's, under `cli-for-agent/`. `uns
 `why` and `technical-writing` come from the `pstack` plugin, copyright 2026 Lauren Tan. `unslop` edited this
 README, which is the most direct credit I can give it.
 
+## Jakub Krehel
+
+[jakubkrehel/skills](https://github.com/jakubkrehel/skills) by Jakub Krehel. MIT.
+
+Two of sixteen skills vendored, both with a rewritten `description`: `better-typography`
+and `better-layout`. The type and layout values inside are his and are untouched. The
+other fourteen are not carried.
+
 ## Ideas borrowed for this repo's own skills
 
 No code, and no licence attaches. These are published practices whose ideas and short
@@ -149,6 +157,7 @@ repo.
 | Vendored Pocock skills | MIT | Matt Pocock |
 | Vendored Vercel skills | MIT | Vercel Labs |
 | Vendored Cursor skills | MIT | Cursor, Lauren Tan |
+| Vendored Jakub Krehel skills | MIT | Jakub Krehel |
 | Vendored HashiCorp skills | **MPL 2.0** | HashiCorp |
 | Forked Trail of Bits plugins (`build/marketplace/`) | **CC BY-SA 4.0** | Trail of Bits |
 | Forked AWS plugin (`build/marketplace-aws/`) | Apache 2.0 | Amazon Web Services |
