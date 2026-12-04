@@ -25,7 +25,7 @@
     "run": "on",
     "simplify": "on",
     "security-review": "on",
-    "init": "on",
+    "init": "name-only",
     "dataviz": "name-only",
     "schedule": "name-only",
     "claude-approvals": "name-only",

@@ -84,13 +84,14 @@ stays visible to the model only while its lane is clear.
 - `simplify` is Claude Code's pass before a commit. It stays, because Compound's
   simplify phase does not run on every change; `ce-simplify-code` still owns tightening
   code before review.
-- `security-review` and `init` stay Listed (`skillOverrides` reaches them, measured on
-  2.1.336, and the snippet sets both `"on"` explicitly). The router gives each a lane: a
-  security review of a change goes to `ce-code-review` with `differential-review`, and
-  agent instructions are edited with `writing-for-agents`. Eval cases forbid both, so a
-  drift shows in the sweep. One already has: `init` fired on `agent-instructions-file` in
-  4 of 4 runs (ROUTING-EVAL.md). Setting it `name-only` would enforce its lane rather than
-  advise it; that is the owner's call and is open.
+- `security-review` stays Listed (`skillOverrides` reaches it, measured on 2.1.336, and
+  the snippet sets it `"on"` explicitly); the router sends a security review of a change
+  to `ce-code-review` with `differential-review`, and eval cases forbid it there.
+- `init` is name-only. Listed, it took `agent-instructions-file` in 4 of 4 runs, because
+  its description ("a new CLAUDE.md with codebase documentation") matches any request for
+  agent instructions, and a whole new CLAUDE.md breaks repos whose CLAUDE.md only imports
+  AGENTS.md. Name-only enforces the lane the router used to only advise: agent
+  instructions are edited with `writing-for-agents`, and `/init` still works when typed.
 
 ## The skill listing budget
 
