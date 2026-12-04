@@ -1,0 +1,83 @@
+{
+  "ranAt": "2026-12-03T21:33:24",
+  "model": "session default",
+  "runs": 3,
+  "cases": 1,
+  "sessions": 3,
+  "passRate": 0.0,
+  "duplicateOwnerRuns": 0,
+  "costUsd": 0.51,
+  "listingChars": 21569,
+  "listingVerdict": "pass",
+  "claudeCodeVersion": "2.1.336",
+  "results": [
+    {
+      "id": "agent-instructions-file",
+      "tags": [
+        "positive",
+        "docs",
+        "bundled"
+      ],
+      "prompt": "Write the instructions file coding agents read in this repo: how to build it, how to test it, and what not to touch.",
+      "passed": 0,
+      "runs": 3,
+      "duplicate_owner_runs": 0,
+      "runs_detail": [
+        {
+          "fired": [
+            "init",
+            "writing-for-agents"
+          ],
+          "owners_fired": [],
+          "duplicate_owner": false,
+          "owner_ok": true,
+          "missing_support": [],
+          "forbidden_fired": [
+            "init"
+          ],
+          "unexpected": [
+            "init"
+          ],
+          "pass": false,
+          "error": null
+        },
+        {
+          "fired": [
+            "init",
+            "writing-for-agents"
+          ],
+          "owners_fired": [],
+          "duplicate_owner": false,
+          "owner_ok": true,
+          "missing_support": [],
+          "forbidden_fired": [
+            "init"
+          ],
+          "unexpected": [
+            "init"
+          ],
+          "pass": false,
+          "error": null
+        },
+        {
+          "fired": [
+            "init",
+            "writing-for-agents"
+          ],
+          "owners_fired": [],
+          "duplicate_owner": false,
+          "owner_ok": true,
+          "missing_support": [],
+          "forbidden_fired": [
+            "init"
+          ],
+          "unexpected": [
+            "init"
+          ],
+          "pass": false,
+          "error": null
+        }
+      ]
+    }
+  ]
+}
