@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Tests for scripts/check-listing.py. A fake `claude` on PATH posts a hand-written request body
-# to the probe's capture endpoint and writes a hand-written debug file, so the real entry point
-# runs end to end without a login, a network call or a token. Every body here is synthetic.
+# Tests for scripts/check-listing.py, and for run-eval.py's measure_listing, which runs it
+# before a sweep. A fake `claude` on PATH posts a hand-written request body to the probe's
+# capture endpoint and writes a hand-written debug file, so the real entry point runs end to
+# end without a login, a network call or a token. Every body here is synthetic.
 #
 #   bash scripts/check-listing.test.sh
 set -euo pipefail
@@ -21,6 +22,8 @@ args = sys.argv[1:]
 if args == ["--version"]:
     print("9.9.9 (Claude Code)"); sys.exit(0)
 pass1 = "--settings" in args
+if os.environ.get("FAKE_CWD_LOG"):
+    open(os.environ["FAKE_CWD_LOG"], "a").write(os.getcwd() + "\n")
 body = open(os.environ["FAKE_BODY"], "rb").read()
 req = urllib.request.Request(os.environ["ANTHROPIC_BASE_URL"] + "/v1/messages", data=body, method="POST")
 try:
@@ -191,6 +194,41 @@ mkdir -p "$H/skills/mc"
 blocks_with "an installed mc missing from the listing" 'mc is installed but absent from the listing'
 rmdir "$H/skills/mc"
 ok "mc or code-review hidden from the model, not name-only, missing from the listing, or a stub that stops forwarding: each blocks"
+
+# ---------------------------------------------------------------- the eval's listing gate
+# run-eval.py's measure_listing runs this script from the eval fixture, as the sessions will
+# run, before any session starts, and refuses the sweep unless the check passes.
+measure() { CLAUDE_HOME="$H" FAKE_BODY="$T/body.json" FAKE_CWD_LOG="$T/cwd.log" \
+  python3 - "$R/eval/run-eval.py" "$T/measured.json" >"$T/measure.txt" 2>&1 <<'PY'
+import importlib.util, json, sys
+spec = importlib.util.spec_from_file_location("run_eval", sys.argv[1])
+mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)
+json.dump(mod.measure_listing(), open(sys.argv[2], "w"))
+PY
+}
+rm -f "$T/cwd.log" "$T/measured.json"
+body "$T/body.json" "claude-api:100" "simplify:50"
+measure || { cat "$T/measure.txt"; fail "measure_listing refused a passing listing"; }
+python3 - "$T/measured.json" <<'PY' || { cat "$T/measure.txt"; fail "measure_listing did not return the check's JSON"; }
+import json, sys
+m = json.load(open(sys.argv[1]))
+assert (m["verdict"], m["listingChars"], m["entries"], m["claudeCodeVersion"]) == ("pass", 151, 2, "9.9.9"), m
+PY
+[ "$(sort -u "$T/cwd.log")" = "$R/eval/fixture" ] || fail "the listing was not measured from the eval fixture: $(sort -u "$T/cwd.log")"
+ok "measure_listing returns the check's sizes and verdict, measured from the eval fixture"
+
+for case in "over budget|claude-api:15000 simplify:15000" "untiered|frobnicate:80"; do
+  rm -f "$T/measured.json"
+  body "$T/body.json" ${case#*|}
+  set +e; measure; rc=$?; set -e
+  [ "$rc" = 1 ] || { cat "$T/measure.txt"; fail "measure_listing on a listing ${case%%|*} exited $rc, want 1"; }
+  grep -q 'refusing to run the eval' "$T/measure.txt" || { cat "$T/measure.txt"; fail "measure_listing did not refuse a listing ${case%%|*}"; }
+  [ ! -e "$T/measured.json" ] || fail "measure_listing returned a measurement for a listing ${case%%|*}"
+done
+python3 -c 'import json; json.dump({"messages": [{"role": "user", "content": "no listing"}]}, open("'"$T"'/body.json", "w"))'
+set +e; measure; rc=$?; set -e
+[ "$rc" = 1 ] && grep -q 'refusing to run the eval' "$T/measure.txt" || { cat "$T/measure.txt"; fail "measure_listing did not refuse when the probe itself failed"; }
+ok "measure_listing refuses the sweep when the check blocks or the probe fails"
 
 [ -z "$(ls -A "$T/probe-tmp")" ] || fail "the probe left its temp directory behind: $(ls -A "$T/probe-tmp")"
 ok "the probe's temp directory is gone after every run"
