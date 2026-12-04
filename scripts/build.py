@@ -196,15 +196,19 @@ def build_fork(key):
                                    new=pd, reason=p.get("pluginDescriptionReason", ""), cls=p["class"]))
         entries.append(e)
     # Claude Code caches a plugin by version, so an edited fork at an unchanged version
-    # is never re-copied. Fingerprint each plugin's SKILL.md set; install.sh reinstalls
-    # only the ones whose fingerprint moved.
+    # is never re-copied. Fingerprint every file the model's listing is built from (each
+    # SKILL.md, plugin command and plugin workflow); install.sh reinstalls only the plugins
+    # whose fingerprint moved.
     fp = {}
     for pname in cfg["plugins"]:
         h = hashlib.sha256()
         pdir = os.path.join(mkt, "plugins", pname)
         for dp, _, files in sorted(os.walk(pdir)):
+            rel = os.path.relpath(dp, pdir).split(os.sep)
             for f in sorted(files):
-                if f == "SKILL.md":
+                if (f == "SKILL.md" or (rel == ["commands"] and f.endswith(".md"))
+                        or (rel == ["workflows"] and f.endswith(".js"))):
+                    h.update(os.path.relpath(os.path.join(dp, f), pdir).encode() + b"\0")
                     h.update(open(os.path.join(dp, f), "rb").read())
         fp[pname] = h.hexdigest()[:16]
     json.dump(fp, open(os.path.join(mkt, "fingerprints.json"), "w"), indent=2)

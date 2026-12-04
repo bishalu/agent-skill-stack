@@ -229,6 +229,18 @@ for d in "$R"/build/skills/*/; do
   ln -s "${d%/}" "$t"
   echo "   $n"
 done
+# A skill dropped from curation.json leaves its link behind, pointing into a build/ that no
+# longer has it. Remove only links that point at an agent-skill-stack build (a checkout with a
+# curation.json) and whose skill this build does not ship; any other link is the owner's.
+for t in "$G"/skills/*; do
+  [ -L "$t" ] || continue
+  n="$(basename "$t")"; to="$(readlink "$t")"
+  case "$to" in */build/skills/"$n") ;; *) continue ;; esac
+  [ -f "${to%/build/skills/*}/curation.json" ] || continue
+  [ -d "$R/build/skills/$n" ] && continue
+  rm "$t"
+  echo "   removed $n (no longer in this stack)"
+done
 
 echo "== plugins"
 claude plugin marketplace add EveryInc/compound-engineering-plugin >/dev/null 2>&1 || \
@@ -262,6 +274,22 @@ print(json.load(open(s)).get('$p','') if os.path.exists(s) else '')" )
     claude plugin install "$p@$mkt" --scope user -y >/dev/null
     echo "   $p installed"
   fi
+done
+# A plugin dropped from curation.json stays installed until something uninstalls it. Only the
+# two curated marketplaces this repo builds are touched.
+for gone in $(python3 - "$R/curation.json" "$G/plugins/installed_plugins.json" <<'PY'
+import json, os, sys
+c = json.load(open(sys.argv[1]))
+want = {f"{p}@{c[k]['marketplaceName']}" for k in ("trailofbits", "aws") for p in c[k]["plugins"]}
+mkts = {c[k]["marketplaceName"] for k in ("trailofbits", "aws")}
+have = json.load(open(sys.argv[2])).get("plugins", {}) if os.path.exists(sys.argv[2]) else {}
+for key in sorted(have):
+    if key.rpartition("@")[2] in mkts and key not in want:
+        print(key)
+PY
+); do
+  claude plugin uninstall "$gone" >/dev/null 2>&1 && echo "   $gone uninstalled (dropped from curation.json)" \
+    || echo "   $gone: uninstall failed; remove it with: claude plugin uninstall $gone"
 done
 python3 -c "
 import json
