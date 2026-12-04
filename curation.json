@@ -270,6 +270,12 @@
         "domain": "design-rationale archaeology",
         "reason": "Unmodified, including its upstream disable-model-invocation: true, so it runs only when typed. Upstream made it manual in pstack #300 (2026-09-01) and cut it to a single instruction: answer from the commits and PR discussions, cite the authors, mark inferences. The old override existed to keep a model-selectable why off ce-explain's and ce-pov's ground; as a manual skill it cannot race, and ce-explain, which explains how and why something has its current shape from evidence, owns the question when no one types /why. Its description still points at pstack's how, which is not installed."
       },
+      "in-your-own-words": {
+        "path": "pstack/skills/in-your-own-words",
+        "class": "MANUAL",
+        "domain": "goal playback before work",
+        "reason": "Installed at the owner's request (2026-12-04), unmodified, including its upstream disable-model-invocation: true, so it runs only when typed. One instruction: restate the user's goals and the problem they are solving. As a manual skill it cannot race ce-brainstorm or ce-plan for scoping; it only plays the ask back."
+      },
       "technical-writing": {
         "path": "pstack/skills/technical-writing",
         "class": "MANUAL",
@@ -289,7 +295,7 @@
       "control-ui, control-cli, create-verification-skill, maintain-verification-skill, verify-this": "Overlap the project's own verify-site skill (and, until it was dropped in 2026-12, ToB fp-check).",
       "benny automations, setup-pstack, poteto-mode, bro, no-comments, show-me-your-work, automate-me": "Personal-workflow and automation scaffolding for another person's setup.",
       "correct, benchmark-checklist, create-formal-verification-skill, maintain-formal-verification-skill, statechart": "Manual-only upstream. correct turns repeated agent mistakes into checks, which is ce-retro's and ce-compound's ground; the formal-verification pair joins the verification-skill pair already excluded; statechart needs TLA+ or Lean, absent here; benchmark-checklist vets a measurement that ce-optimize already owns.",
-      "ketchup, ketchup-video, in-your-own-words, reframe, sharpen, poteto-help": "Manual-only upstream conversation aids for another person's setup: catch-ups, restating goals, rewording a prompt, and pstack's own help.",
+      "ketchup, ketchup-video, reframe, sharpen, poteto-help": "Manual-only upstream conversation aids for another person's setup: catch-ups, rewording a prompt, and pstack's own help. (in-your-own-words, the goal-restating aid from this group, has since been installed at the owner's request.)",
       "dyl-stack (build-figma, dyl-mode, dyl-ready-pr, dyl-review, principle-the-algorithm)": "A second personal stack layered on pstack. build-figma implements a Figma frame into UI (ce-work, with its Figma sync); dyl-ready-pr and dyl-review are the shipping and review tail Compound owns; dyl-mode and its principle are one person's working style.",
       "origin-apps, third_party/google-*, third_party/tailscale, third_party/x-money": "Product- and service-specific: Cursor Origin, Google Workspace tools, Tailscale for Grok Bot, and X Money. Inert in this environment.",
       "harness/pstack/claude-code": "Upstream's generated Claude Code copy of pstack. unslop and why are byte-identical there; technical-writing's copy adds a pointer to a Claude Code adapter doc outside the skill directory, which would dangle once vendored. The vendored paths stay under pstack/skills.",
