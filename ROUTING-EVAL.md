@@ -23,8 +23,8 @@ The runner exits non-zero the moment two lifecycle owners fire in one session.
 
 ## Corpus
 
-41 cases in `eval/corpus.jsonl`, covering clear positives, clear negatives, ambiguous
-prompts, cross-domain prompts, and cases built to force a collision. 29 more in
+40 cases in `eval/corpus.jsonl`, covering clear positives, clear negatives, ambiguous
+prompts, cross-domain prompts, and cases built to force a collision. 26 more in
 `eval/heldout.jsonl` use deliberately different wording for the same routing intents, to
 catch descriptions tuned to the corpus.
 
@@ -145,6 +145,21 @@ both manual-only on 2026-09-01, and the build has passed that flag through since
 table above records the stack as it was then. `ho-why-hashed` no longer requires `why`
 and accepts `ce-explain`, and `ho-unslop-draft` now requires `ce-noslop`. Both changed on
 2026-12-03 and have not been run, for the same reason as the wayfinder cases.
+
+**Cases changed by the 2026-12 drops.** Six Trail of Bits plugins and three other skills
+left the stack (MANIFEST.md, "Deliberately excluded"). Four cases existed only to prove a
+dropped skill fired, so they were removed rather than bent to pass: `ai-github-action`
+(`agentic-actions-auditor`; this environment runs no hosted CI), `ho-python-uv-script`
+(`modern-python`), `ho-misuse-api` (`sharp-edges`) and `ho-is-it-exploitable`
+(`fp-check`). Two still test routing without the dropped skill and were retargeted:
+`found-authz-bug-variants` no longer requires `variant-analysis` and now guards that a
+found bug does not start a planning or implementation owner, and `run-semgrep` no longer
+requires `semgrep` and now guards that the review owner does not claim a request to run a
+named tool. Every dropped name was also taken out of the other cases' `allow` and `forbid`
+lists, since a skill that is not installed cannot fire. `code-review` stays forbidden
+where it was: with Pocock's copy dropped, the name means Claude Code's bundled reviewer,
+which this stack hides from the model. `rescore.py` skips a retired case in an older
+results file instead of failing on it.
 
 **Every case is scored on skill selection, not on outcome.** The harness proves the right
 skills were chosen. Whether the work that follows is any good is a different question and

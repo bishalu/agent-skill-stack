@@ -13,7 +13,11 @@ agg = json.load(open(path))
 corpus = sys.argv[2] if len(sys.argv) > 2 else os.path.join(ROOT, "corpus.jsonl")
 cases = {json.loads(l)["id"]: json.loads(l) for l in open(corpus) if l.strip()}
 dup = passed = total = 0
-for r in agg["results"]:
+# A case removed from the corpus since the run was stored keeps its stored scores and is
+# left out of the totals, not scored against an expectation that no longer exists.
+retired = [r["id"] for r in agg["results"] if r["id"] not in cases]
+live = [r for r in agg["results"] if r["id"] in cases]
+for r in live:
     c = cases[r["id"]]
     new = []
     for run in r["runs_detail"]:
@@ -24,8 +28,10 @@ for r in agg["results"]:
     dup += r["duplicate_owner_runs"]; passed += r["passed"]; total += len(new)
 agg["passRate"] = round(passed / max(1, total), 3); agg["duplicateOwnerRuns"] = dup
 json.dump(agg, open(path, "w"), indent=2)
-for r in agg["results"]:
+for r in live:
     mark = "ok  " if r["passed"] == len(r["runs_detail"]) else "FAIL"
     print(f"  {mark} {r['passed']}/{len(r['runs_detail'])}  {r['id']:<26} dup:{r['duplicate_owner_runs']}"
           f"  {[s['fired'] for s in r['runs_detail']]}")
+if retired:
+    print(f"\nretired, not rescored: {', '.join(retired)}")
 print(f"\npass {passed}/{total} = {agg['passRate']:.0%}   duplicate-owner runs {dup}")

@@ -30,7 +30,7 @@ OWNERS = {
     "ce-commit", "ce-commit-push-pr", "ce-resolve-pr-feedback", "ce-compound", "ce-doc-review",
     "ce-ideate", "ce-pov", "ce-prototype", "ce-explain", "ce-babysit-pr", "ce-retro", "lfg",
     # non-Compound workflows that would own a phase if they fired
-    "code-review", "implement", "vercel-optimize",
+    "code-review", "implement",
     # owner-shaped workflows from the AWS and MLflow plugins
     "launch-with-aws", "fix-agent-issue",
 }
@@ -73,10 +73,9 @@ def run_once(prompt, model=None, timeout=420):
 
 
 # A plugin may expose the same capability as both a skill and a slash command
-# (static-analysis ships /semgrep-scan for the ungated run). Routing to either is
-# the same decision, so the scorer folds the aliases together.
-ALIASES = {"semgrep-scan": "semgrep", "diff-review": "differential-review",
-           "audit": "insecure-defaults"}
+# (differential-review ships /diff-review). Routing to either is the same decision, so
+# the scorer folds the aliases together.
+ALIASES = {"diff-review": "differential-review"}
 
 
 def score(case, fired):
