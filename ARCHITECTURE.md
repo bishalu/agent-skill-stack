@@ -88,7 +88,9 @@ stays visible to the model only while its lane is clear.
   2.1.336, and the snippet sets both `"on"` explicitly). The router gives each a lane: a
   security review of a change goes to `ce-code-review` with `differential-review`, and
   agent instructions are edited with `writing-for-agents`. Eval cases forbid both, so a
-  drift shows in the sweep.
+  drift shows in the sweep. One already has: `init` fired on `agent-instructions-file` in
+  4 of 4 runs (ROUTING-EVAL.md). Setting it `name-only` would enforce its lane rather than
+  advise it; that is the owner's call and is open.
 
 ## The skill listing budget
 
