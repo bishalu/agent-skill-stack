@@ -5,6 +5,12 @@
     "note": "Installed unmodified from the upstream marketplace at user scope. CE is the default lifecycle owner; its own descriptions are already mutually disambiguated, and its skills depend on plugin-level assets under src/. No deviations.",
     "deviations": []
   },
+  "frontend-design": {
+    "install": "native-plugin",
+    "marketplace": "claude-plugins-official",
+    "note": "Anthropic's frontend-design plugin, installed by install.sh from the official marketplace, unmodified. One Listed skill (239 chars) for visual design direction on new or reshaped UI; the most-used skill outside Compound Engineering in the owner's sessions. Not vendored or forked: nothing about its routing needed changing.",
+    "deviations": []
+  },
   "mattpocock": {
     "install": "vendored-skill",
     "cloneDir": "mattpocock_skills",
@@ -276,13 +282,14 @@
       "arena, swarm, orchestrate, ralph-loop, ralph-loop-help, cancel-ralph": "Multi-agent orchestration, which this host provides natively through Workflow and Agent.",
       "cursor-sdk, create-plugin-scaffold, review-plugin-submission, docs-canvas, agent-compatibility, cursor-team-kit misc, third_party/x": "Cursor-product-specific; inert in Claude Code.",
       "typescript-best-practices": "A real gap, but its trigger is 'any .ts or .tsx file' — it would fire on every TypeScript touch. Worth revisiting with a narrowed description.",
-      "control-ui, control-cli, create-verification-skill, maintain-verification-skill, verify-this": "Overlap the project's own verify-site skill and ToB fp-check.",
+      "control-ui, control-cli, create-verification-skill, maintain-verification-skill, verify-this": "Overlap the project's own verify-site skill (and, until it was dropped in 2026-12, ToB fp-check).",
       "benny automations, setup-pstack, poteto-mode, bro, no-comments, show-me-your-work, automate-me": "Personal-workflow and automation scaffolding for another person's setup.",
       "correct, benchmark-checklist, create-formal-verification-skill, maintain-formal-verification-skill, statechart": "Manual-only upstream. correct turns repeated agent mistakes into checks, which is ce-retro's and ce-compound's ground; the formal-verification pair joins the verification-skill pair already excluded; statechart needs TLA+ or Lean, absent here; benchmark-checklist vets a measurement that ce-optimize already owns.",
       "ketchup, ketchup-video, in-your-own-words, reframe, sharpen, poteto-help": "Manual-only upstream conversation aids for another person's setup: catch-ups, restating goals, rewording a prompt, and pstack's own help.",
       "dyl-stack (build-figma, dyl-mode, dyl-ready-pr, dyl-review, principle-the-algorithm)": "A second personal stack layered on pstack. build-figma implements a Figma frame into UI (ce-work, with its Figma sync); dyl-ready-pr and dyl-review are the shipping and review tail Compound owns; dyl-mode and its principle are one person's working style.",
       "origin-apps, third_party/google-*, third_party/tailscale, third_party/x-money": "Product- and service-specific: Cursor Origin, Google Workspace tools, Tailscale for Grok Bot, and X Money. Inert in this environment.",
-      "harness/pstack/claude-code": "Upstream's generated Claude Code copy of pstack. unslop and why are byte-identical there; technical-writing's copy adds a pointer to a Claude Code adapter doc outside the skill directory, which would dangle once vendored. The vendored paths stay under pstack/skills."
+      "harness/pstack/claude-code": "Upstream's generated Claude Code copy of pstack. unslop and why are byte-identical there; technical-writing's copy adds a pointer to a Claude Code adapter doc outside the skill directory, which would dangle once vendored. The vendored paths stay under pstack/skills.",
+      "make-bot-ui": "Manual-only upstream scaffolding for a custom UI that wakes a Grok Bot over a webhook, exposed on Tailscale. Cursor- and service-specific; inert in this environment."
     }
   },
   "hashicorp": {
@@ -406,7 +413,9 @@
     "engineering-router": "Passive routing overlay. Picks one lifecycle owner per phase.",
     "verify-site": "The verification METHOD: measure the rendered value not the declared one, machine rows against eyes rows, stop on two dry passes, and the capture failures that read as success. A project with its own verify-site overrides this and supplies its ports, routes and drills.",
     "design-transfer": "The loop for transferring a reference site's craft onto your own pages. Devices not decoration; the project's design spec outranks the reference on every disagreement.",
-    "dispatch-sandbox-agents": "The judgment half of the sandbox system: which runs to make, each run's prompt, its size, model and effort under the Opus ceiling and the quota cap, and recovering, reviewing and merging the branches. agent-sandbox run --help owns the mechanics; milestone-supervisor owns a spec's numbered milestones."
+    "dispatch-sandbox-agents": "The judgment half of the sandbox system: which runs to make, each run's prompt, its size, model and effort under the Opus ceiling and the quota cap, and recovering, reviewing and merging the branches. agent-sandbox run --help owns the mechanics; milestone-supervisor owns a spec's numbered milestones.",
+    "mc": "Decisions as multiple choice: turns the open decisions and permissions in a conversation into AskUserQuestion rounds. Name-only, and never disable-model-invocation, because the owner types /mc mid-sentence.",
+    "code-review": "A stub holding the code-review name so /implement and /implement-spec's closing call reaches compound-engineering:ce-code-review. No review logic of its own. Name-only."
   },
   "$droppedSources": {
     "$comment": "Whole upstream sources this stack once carried and no longer does, with the reason. scripts/render-docs.py lists them in MANIFEST.md.",

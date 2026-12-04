@@ -299,6 +299,11 @@ echo "== plugins"
 claude plugin marketplace add EveryInc/compound-engineering-plugin >/dev/null 2>&1 || \
   claude plugin marketplace update compound-engineering-plugin >/dev/null 2>&1 || true
 claude plugin install compound-engineering@compound-engineering-plugin --scope user -y
+# frontend-design, from Anthropic's official marketplace, installs natively and unmodified
+# like Compound: one Listed skill that owns visual design direction.
+claude plugin marketplace add anthropics/claude-plugins-official >/dev/null 2>&1 || \
+  claude plugin marketplace update claude-plugins-official >/dev/null 2>&1 || true
+claude plugin install frontend-design@claude-plugins-official --scope user -y
 
 claude plugin marketplace add "$R/build/marketplace" >/dev/null 2>&1 || \
   claude plugin marketplace update trailofbits-curated >/dev/null 2>&1 || true
