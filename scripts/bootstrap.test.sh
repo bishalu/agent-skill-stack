@@ -347,6 +347,19 @@ ok "install.sh rejects --dry-run alone and an unknown flag"
 FR="$T/full-repo"; mkdir -p "$FR"; cp -a "$R/scripts" "$R/src" "$R/build" "$R/curation.json" "$FR/"
 FB="$T/fake-bin"; mkdir -p "$FB"
 printf '#!/usr/bin/env bash\necho "$*" >> "$FAKE_CLAUDE_LOG"\nexit 0\n' > "$FB/claude"; chmod +x "$FB/claude"
+# The listing check is replaced by a stub that logs, into the same log as the fake claude,
+# whether the config merge had already run and whether the install source was recorded yet.
+# The real check-listing.py starts claude; the stub never does.
+cat > "$FR/scripts/check-listing.py" <<'PY'
+#!/usr/bin/env python3
+import os, sys
+home = os.environ["CLAUDE_HOME"]
+md = os.path.join(home, "CLAUDE.md")
+merged = os.path.exists(md) and "agent-skill-stack:start" in open(md).read()
+src = os.path.exists(os.path.join(home, ".agent-skill-stack-source"))
+open(os.environ["FAKE_CLAUDE_LOG"], "a").write(f"check-listing merged={int(merged)} source={int(src)}\n")
+sys.exit(int(os.environ.get("FAKE_LISTING_RC", "0")))
+PY
 HF="$T/home-full"; mkdir -p "$HF/skills/mc" "$HF/plugins"
 printf -- '---\nname: mc\n---\nthe owner copy\n' > "$HF/skills/mc/SKILL.md"
 OLD="$T/old-stack"; mkdir -p "$OLD/build/skills/vercel-optimize"; echo '{}' > "$OLD/curation.json"
@@ -366,6 +379,30 @@ ok "linking over a real mc directory archives it outside skills/, so only the li
 grep -q 'fp-check@trailofbits-curated uninstalled' "$T/full.out" || { cat "$T/full.out"; fail "a dropped curated plugin was not uninstalled"; }
 ! grep -q 'uninstall keep-me@elsewhere' "$T/claude.log" || fail "a plugin from another marketplace was uninstalled"
 ok "a dropped skill's link and a dropped curated plugin are retired; the owner's link and plugins stay"
+
+# ---------------------------------------------------------------- install runs the listing check last
+grep -q 'skill listing: not measured (LISTING_CHECK=skip)' "$T/full.out" || { cat "$T/full.out"; fail "LISTING_CHECK=skip was not reported"; }
+! grep -q '^check-listing' "$T/claude.log" || fail "LISTING_CHECK=skip still ran the listing check"
+ok "LISTING_CHECK=skip skips the listing check and says so"
+
+full() {   # full HOME [install.sh args]: a fresh log, the fake claude, and the listing check on
+  rm -f "$T/claude.log"
+  PATH="$FB:$PATH" FAKE_CLAUDE_LOG="$T/claude.log" LISTING_CHECK= CLAUDE_HOME="$1" "$FR/scripts/install.sh" "${@:2}" >"$T/full.out" 2>&1
+}
+HG="$T/home-guard"; mkdir -p "$HG"
+full "$HG" || { cat "$T/full.out"; fail "a full install with the listing check on exited non-zero"; }
+[ "$(tail -n 1 "$T/claude.log")" = "check-listing merged=1 source=0" ] \
+  || { cat "$T/claude.log"; fail "the listing check did not run last, after the config merge and before the source record"; }
+[ "$(cat "$HG/.agent-skill-stack-source")" = "$FR" ] || fail "a passing listing check did not let the install record its source"
+HG2="$T/home-guard2"; mkdir -p "$HG2"
+full "$HG2" --config-only || { cat "$T/full.out"; fail "--config-only with the listing check on exited non-zero"; }
+[ "$(cat "$T/claude.log")" = "check-listing merged=1 source=0" ] || { cat "$T/claude.log"; fail "--config-only did not end with the listing check"; }
+HG3="$T/home-guard3"; mkdir -p "$HG3"
+set +e; FAKE_LISTING_RC=1 full "$HG3"; rc=$?; set -e
+[ "$rc" = 1 ] || { cat "$T/full.out"; fail "a blocking listing check let the install exit $rc, want 1"; }
+grep -q 'Fix what BLOCK names' "$T/full.out" || { cat "$T/full.out"; fail "a blocking listing check did not say what to do"; }
+[ ! -e "$HG3/.agent-skill-stack-source" ] || fail "the install recorded its source although the listing check blocked"
+ok "install.sh and --config-only run the listing check last, and a blocking check fails the install"
 
 # ---------------------------------------------------------------- bootstrap.sh --dry-run
 H4="$T/home4"; mkdir -p "$H4"; echo '{"theme":"light"}' > "$H4/settings.json"
