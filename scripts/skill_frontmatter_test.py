@@ -1,4 +1,5 @@
-"""Characterization tests for the SKILL.md frontmatter reading in build.py and check-listing.py.
+"""Characterization tests for scripts/skill_frontmatter.py, the SKILL.md frontmatter reading
+that build.py and check-listing.py share.
 
 Run: uv run --with pytest pytest -q scripts/skill_frontmatter_test.py
 
@@ -29,6 +30,12 @@ build = load("build_under_test", "build.py")
 check_listing = load("check_listing_under_test", "check-listing.py")
 split = build.split_frontmatter
 flag = check_listing.frontmatter_flag
+
+
+def test_both_scripts_use_the_one_shared_reader():
+    import skill_frontmatter
+    assert split is skill_frontmatter.split_frontmatter
+    assert flag is skill_frontmatter.frontmatter_flag
 
 FOLDED = """---
 name: better-layout

@@ -165,7 +165,7 @@ ok "a Listed fork description over 400 chars blocks"
 # ---------------------------------------------------------------- mc and the code-review stub
 # These rules read the repo's own src/, so they run against a copy of the script beside a copy
 # of src/ and curation.json, and each case breaks one thing in the copy.
-C="$T/root"; mkdir -p "$C/scripts"; cp "$R/scripts/check-listing.py" "$C/scripts/"; cp -a "$R/src" "$R/curation.json" "$C/"
+C="$T/root"; mkdir -p "$C/scripts"; cp "$R/scripts/check-listing.py" "$R/scripts/skill_frontmatter.py" "$C/scripts/"; cp -a "$R/src" "$R/curation.json" "$C/"
 ccheck() { CLAUDE_HOME="$H" FAKE_BODY="$T/body.json" python3 "$C/scripts/check-listing.py" --json "$T/out.json" >"$T/out.txt" 2>&1; }
 body "$T/body.json" "claude-api:100"
 ccheck || { cat "$T/out.txt"; fail "the unbroken copy did not pass"; }

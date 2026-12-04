@@ -41,6 +41,8 @@ path.
 """
 import argparse, http.server, json, os, re, shutil, socketserver, subprocess, sys, tempfile, threading
 
+from skill_frontmatter import frontmatter_flag
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BLOCK_AT = 30000   # Claude Code's budget on this host: floor(3,000,000 x 0.01)
 WARN_AT = 24000    # headroom for a monorepo's own skills and for Compound Engineering growing
@@ -205,18 +207,6 @@ def description(entry):
     """The description part of an entry: what follows `- name: ` or `- name (alias): `."""
     m = ENTRY.match(entry)
     return entry[m.end():] if m and entry[m.end() - 2:m.end()] == ": " else ""
-
-
-def frontmatter_flag(path, key):
-    if not os.path.isfile(path):
-        return None
-    text = open(path, encoding="utf-8").read()
-    end = text.find("\n---", 3)
-    if not text.startswith("---") or end < 0:
-        return None
-    fm = text[3:end]
-    m = re.search(r"^" + re.escape(key) + r":\s*(\S+)", fm, re.M)
-    return m.group(1).strip("\"'").lower() if m else None
 
 
 def main():

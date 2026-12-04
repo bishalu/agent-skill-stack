@@ -4,7 +4,9 @@
 Never writes to upstream/. Never writes to ~/.claude/plugins/cache.
 Regenerating is always safe: build/ is deleted and rebuilt from scratch.
 """
-import hashlib, json, os, re, shutil, subprocess, sys, datetime
+import hashlib, json, os, shutil, subprocess, sys, datetime
+
+from skill_frontmatter import split_frontmatter
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 UP = os.path.join(ROOT, "upstream")
@@ -20,29 +22,6 @@ inventory = []    # rows for MANIFEST.md
 def sha(clone):
     d = os.path.join(UP, clone)
     return subprocess.check_output(["git", "-C", d, "rev-parse", "HEAD"], text=True).strip()
-
-
-def split_frontmatter(text):
-    """Return (list_of_(key, raw_block), body, had_fm). Blocks keep original bytes."""
-    if not text.startswith("---"):
-        return [], text, False
-    end = text.find("\n---", 3)
-    if end < 0:
-        return [], text, False
-    fm = text[3:end].lstrip("\n")
-    body = text[end + 4:]
-    entries, cur_key, cur = [], None, []
-    for line in fm.split("\n"):
-        m = re.match(r"^([A-Za-z0-9_-]+):(.*)$", line)
-        if m and not line[:1].isspace():
-            if cur_key is not None:
-                entries.append((cur_key, "\n".join(cur)))
-            cur_key, cur = m.group(1), [line]
-        else:
-            cur.append(line)
-    if cur_key is not None:
-        entries.append((cur_key, "\n".join(cur)))
-    return entries, body, True
 
 
 def yaml_scalar(v):
