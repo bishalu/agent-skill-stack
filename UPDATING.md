@@ -51,9 +51,19 @@ changed description next to the upstream text it replaced. If upstream has alrea
 narrowed a description this repo was narrowing, the diff is where you notice, and the
 right move is to delete the override from `curation.json` rather than keep carrying it.
 
-`install.sh` is idempotent. It relinks `~/.claude/skills`, updates all three
-marketplaces, reinstalls plugins whose fingerprint changed, and appends the routing
-block to `~/.claude/CLAUDE.md` only if it is not already there.
+`install.sh` is idempotent. It relinks `~/.claude/skills` (and removes the link of a
+skill curation dropped), updates the marketplaces, reinstalls plugins whose fingerprint
+changed and uninstalls curated plugins that were dropped, writes the routing block in
+`~/.claude/CLAUDE.md`, and merges the managed settings, including the listing tiers.
+
+Its last step is `scripts/check-listing.py`, which measures the skill listing the model
+will see. A sync can grow it: Compound Engineering adds a skill, an upstream lengthens a
+description, Claude Code ships a new bundled skill or claude.ai syncs a new one. A BLOCK
+names the entry and its lever: shorten a description in `curation.json`, tier a bundled
+or `anthropic-skills` entry in `src/settings-snippet.json` (a new one fails as untiered
+until it has a value), or drop a source. Fix it and rerun `install.sh --config-only`.
+A WARN between 24,000 and 30,000 characters is the signal to trim before the next sync
+crosses the budget.
 
 ## The stale-plugin trap
 

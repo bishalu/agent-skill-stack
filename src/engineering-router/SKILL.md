@@ -52,7 +52,8 @@ never as an owner or supporting skill for other work.
 commit and does not stand in for `ce-simplify-code`. A security review of a change goes to
 `ce-code-review` with `differential-review`, and agent instructions are edited with
 `writing-for-agents`: `security-review` and `init` run only when the user types them.
-`code-review` is hidden from the model by this stack's settings.
+`code-review` is this stack's stub that forwards to `ce-code-review` for skills that call
+it by name; a review request goes to `ce-code-review` directly.
 
 **A single request that spans phases still gets one owner at a time.** Finish the
 phase, then re-enter here for the next one.
@@ -101,6 +102,5 @@ the user names it.
 6. **A sandbox run is always CE.** A run dispatched by `dispatch-sandbox-agents`
    builds with `ce-work` and reviews with `ce-code-review`, including runs that work
    tickets from `/to-spec` and `/to-tickets`. `/implement` and `/implement-spec` are
-   at-the-keyboard skills the user types. Their closing call to `code-review` names a
-   skill this stack does not install, so their branch is reviewed with
-   `ce-code-review`.
+   at-the-keyboard skills the user types. Their closing call to `code-review` reaches
+   `ce-code-review` through this stack's forwarding stub.

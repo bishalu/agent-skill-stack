@@ -24,6 +24,12 @@ cls, source = {}, {}
 for r in REP["inventory"]:
     cls[r["name"]] = r["cls"]
     source[r["name"]] = r["vendor"]
+# A skill tiered name-only in the settings snippet is listed as a bare name: the model can
+# still call it, but nothing in the listing tells it when to.
+TIERS = json.load(open(os.path.join(ROOT, "src", "settings-snippet.json"))).get("skillOverrides", {})
+for name in cls:
+    if TIERS.get(name) == "name-only" and cls[name] != "MANUAL":
+        cls[name] = "NAME-ONLY"
 
 # coverage from the case files
 req = collections.Counter(); forb = collections.Counter(); allow = collections.Counter()
@@ -66,7 +72,7 @@ w("This records how the consolidation was checked, not what it concluded. For th
 w("")
 w("## What each invocation class can get wrong")
 w("")
-w("The four classes fail in different directions, so they are tested differently. A "
+w("The five classes fail in different directions, so they are tested differently. A "
   "single pass rate hides all of this, which is why coverage is counted per skill below.")
 w("")
 w("| Class | The failure it is prone to | What a passing test looks like |")
@@ -74,6 +80,7 @@ w("| --- | --- | --- |")
 w("| **Owner** | Two owners run the same phase | Exactly one owner in the fired set, every run |")
 w("| **Passive** | Fires instead of the owner, or not at all, or crowds a neighbour | Fires *alongside* an owner on its domain, silent on trivial work, and does not displace the specialist next to it |")
 w("| **Conditional** | Fires on the neighbour's trigger, or misses its own | Fires on the precondition, silent on the near-miss phrasing |")
+w("| **Name-only** | Picked without being named, or never reached by name | Listed as a bare name; a plain request or a typed `/name` loads it, and nothing else does |")
 w("| **Manual** | Selectable at all | Absent from the model's skill listing |")
 w("")
 w("## How consolidation was verified")
@@ -129,6 +136,7 @@ w("")
 for c, title, note in (
     ("PASSIVE", "Passive", "Wants a require, several forbids, and a neighbour case."),
     ("CONDITIONAL", "Conditional", "Wants a require on its precondition and a forbid on the near miss."),
+    ("NAME-ONLY", "Name-only", "Listed as a bare name (`skillOverrides` in `src/settings-snippet.json`): reached by delegation, a typed `/name`, or a request that names it."),
     ("MANUAL", "Manual", "Not model-selectable, so a zero fire count is the correct result."),
 ):
     w(f"### {title}")
@@ -153,7 +161,7 @@ for c, title, note in (
         w("")
 
 uncovered = [n for n in sorted(cls)
-             if cls[n] != "MANUAL" and req[n] == 0 and forb[n] == 0 and allow[n] == 0]
+             if cls[n] not in ("MANUAL", "NAME-ONLY") and req[n] == 0 and forb[n] == 0 and allow[n] == 0]
 w("## Skills with no eval coverage")
 w("")
 if uncovered:

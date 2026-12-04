@@ -6,13 +6,14 @@ This records how the consolidation was checked, not what it concluded. For the f
 
 ## What each invocation class can get wrong
 
-The four classes fail in different directions, so they are tested differently. A single pass rate hides all of this, which is why coverage is counted per skill below.
+The five classes fail in different directions, so they are tested differently. A single pass rate hides all of this, which is why coverage is counted per skill below.
 
 | Class | The failure it is prone to | What a passing test looks like |
 | --- | --- | --- |
 | **Owner** | Two owners run the same phase | Exactly one owner in the fired set, every run |
 | **Passive** | Fires instead of the owner, or not at all, or crowds a neighbour | Fires *alongside* an owner on its domain, silent on trivial work, and does not displace the specialist next to it |
 | **Conditional** | Fires on the neighbour's trigger, or misses its own | Fires on the precondition, silent on the near-miss phrasing |
+| **Name-only** | Picked without being named, or never reached by name | Listed as a bare name; a plain request or a typed `/name` loads it, and nothing else does |
 | **Manual** | Selectable at all | Absent from the model's skill listing |
 
 ## How consolidation was verified
@@ -39,7 +40,7 @@ Both passive failures found here were caught by test 1 while tests 2 and 3 staye
 
 ## Coverage by skill
 
-Counted from `eval/corpus.jsonl` and `eval/heldout.jsonl` (70 cases), with fire counts observed across the 104 sessions in the two latest sweeps.
+Counted from `eval/corpus.jsonl` and `eval/heldout.jsonl` (73 cases), with fire counts observed across the 104 sessions in the two latest sweeps.
 
 ### Passive
 
@@ -47,10 +48,12 @@ Wants a require, several forbids, and a neighbour case.
 
 | Skill | Source | Required by | Forbidden by | Allowed in | Times fired |
 | --- | --- | --- | --- | --- | --- |
-| `aws-sdk-python-usage` | aws | 1 | 3 | 4 | 4 |
-| `engineering-router` | this repo | 0 | 3 | 67 | 68 |
-| `modern-python` | trailofbits | 1 | 4 | 3 | 3 |
-| `react-best-practices` | vercel | 2 | 13 | 9 | 14 |
+| `amazon-bedrock` | aws | 0 | 0 | 2 | 2 |
+| `aws-iam` | aws | 0 | 0 | 1 | 0 |
+| `aws-sdk-python-usage` | aws | 1 | 3 | 3 | 4 |
+| `aws-storage` | aws | 0 | 0 | 0 | 0 |
+| `engineering-router` | this repo | 0 | 3 | 70 | 68 |
+| `react-best-practices` | vercel | 2 | 12 | 9 | 14 |
 | `terraform-style-guide` | hashicorp | 0 | 3 | 3 | 4 |
 
 ### Conditional
@@ -59,30 +62,35 @@ Wants a require on its precondition and a forbid on the near miss.
 
 | Skill | Source | Required by | Forbidden by | Allowed in | Times fired |
 | --- | --- | --- | --- | --- | --- |
-| `agentic-actions-auditor` | trailofbits | 1 | 0 | 0 | 2 |
 | `better-layout` | jakubkrehel | 1 | 4 | 1 | 0 |
 | `better-typography` | jakubkrehel | 1 | 5 | 0 | 0 |
 | `cli-for-agents` | cursor | 1 | 0 | 0 | 2 |
-| `codebase-design` | mattpocock | 2 | 1 | 10 | 6 |
+| `codebase-design` | mattpocock | 2 | 1 | 9 | 6 |
 | `composition-patterns` | vercel | 2 | 5 | 8 | 4 |
-| `diagnosing-bugs` | mattpocock | 2 | 15 | 0 | 4 |
-| `differential-review` | trailofbits | 2 | 12 | 8 | 4 |
+| `diagnosing-bugs` | mattpocock | 2 | 21 | 0 | 4 |
+| `differential-review` | trailofbits | 2 | 13 | 6 | 4 |
 | `domain-modeling` | mattpocock | 3 | 6 | 3 | 4 |
-| `fp-check` | trailofbits | 1 | 0 | 4 | 4 |
-| `grilling` | mattpocock | 0 | 4 | 0 | 0 |
-| `prototype` | mattpocock | 0 | 5 | 0 | 0 |
 | `react-view-transitions` | vercel | 1 | 0 | 0 | 2 |
 | `refactor-module` | hashicorp | 1 | 0 | 1 | 2 |
 | `research` | mattpocock | 1 | 4 | 0 | 0 |
-| `sarif-parsing` | trailofbits | 0 | 0 | 2 | 0 |
-| `semgrep` | trailofbits | 1 | 13 | 2 | 2 |
-| `sharp-edges` | trailofbits | 1 | 1 | 5 | 2 |
 | `supply-chain-risk-auditor` | trailofbits | 2 | 0 | 1 | 4 |
-| `tdd` | mattpocock | 2 | 0 | 8 | 4 |
+| `tdd` | mattpocock | 2 | 0 | 7 | 4 |
 | `terraform-test` | hashicorp | 1 | 0 | 1 | 2 |
-| `variant-analysis` | trailofbits | 1 | 2 | 3 | 2 |
 | `web-design-guidelines` | vercel | 2 | 8 | 6 | 4 |
 | `writing-for-agents` | mattpocock | 3 | 6 | 0 | 0 |
+
+### Name-only
+
+Listed as a bare name (`skillOverrides` in `src/settings-snippet.json`): reached by delegation, a typed `/name`, or a request that names it.
+
+| Skill | Source | Required by | Forbidden by | Allowed in | Times fired |
+| --- | --- | --- | --- | --- | --- |
+| `code-review` | this repo | 0 | 65 | 0 | 0 |
+| `design-transfer` | this repo | 0 | 0 | 0 | 0 |
+| `grilling` | mattpocock | 0 | 4 | 0 | 0 |
+| `mc` | this repo | 1 | 0 | 0 | 0 |
+| `prototype` | mattpocock | 0 | 5 | 0 | 0 |
+| `verify-site` | this repo | 0 | 0 | 0 | 0 |
 
 ### Manual
 
@@ -90,21 +98,17 @@ Not model-selectable, so a zero fire count is the correct result.
 
 | Skill | Source | Required by | Forbidden by | Allowed in | Times fired |
 | --- | --- | --- | --- | --- | --- |
-| `audit-context-building` | trailofbits | 0 | 6 | 0 | 0 |
-| `code-review` | mattpocock | 0 | 62 | 0 | 0 |
-| `codeql` | trailofbits | 0 | 8 | 0 | 0 |
+| `aws-messaging-and-streaming` | aws | 0 | 0 | 0 | 0 |
+| `aws-observability` | aws | 0 | 0 | 1 | 0 |
 | `grill-me` | mattpocock | 0 | 0 | 0 | 0 |
 | `grill-with-docs` | mattpocock | 0 | 0 | 0 | 0 |
 | `implement` | mattpocock | 0 | 3 | 0 | 0 |
 | `implement-spec` | mattpocock | 0 | 0 | 0 | 0 |
-| `improve-animations` | emilkowalski | 0 | 0 | 0 | 0 |
-| `insecure-defaults (commands only)` | trailofbits | 0 | 0 | 0 | 0 |
 | `setup-matt-pocock-skills` | mattpocock | 0 | 0 | 0 | 0 |
 | `technical-writing` | cursor | 0 | 0 | 0 | 0 |
 | `to-spec` | mattpocock | 0 | 0 | 0 | 0 |
 | `to-tickets` | mattpocock | 0 | 0 | 0 | 0 |
 | `unslop` | cursor | 0 | 0 | 0 | 2 |
-| `vercel-optimize` | vercel | 0 | 1 | 1 | 0 |
 | `wayfinder` | mattpocock | 0 | 3 | 0 | 0 |
 | `why` | cursor | 0 | 0 | 0 | 2 |
 
@@ -114,8 +118,7 @@ The latest sweep that recorded each nonzero count ran on: `unslop` 2026-08-24, `
 
 These are installed and model-selectable but no case names them either way. They are not known to be wrong; they are untested, which is a different thing and worth saying out loud.
 
-- `design-transfer` (this repo, ACTIVE)
-- `verify-site` (this repo, ACTIVE)
+- `aws-storage` (aws, PASSIVE)
 
 ## Re-verifying
 

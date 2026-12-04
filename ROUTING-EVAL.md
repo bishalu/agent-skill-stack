@@ -123,6 +123,18 @@ runs, and it was right: the prompt never says Python and the fixture holds both 
 naming Python replaced it, which passes 2/2. The other treated `diagnosing-bugs` as a
 lifecycle owner, so the intended escalation scored as a duplicate.
 
+**A listing over budget, which no description fix could reach.** By 2026-12 the installed
+skills, Claude Code's own and the claude.ai-synced set together ran to 58,389 listing
+characters against a 30,000 budget. Over budget, Claude Code keeps descriptions in order
+of recent use, so two eval-required skills with no recorded use, `aws-sdk-python-usage`
+and `refactor-module`, lost their triggers and went 0/3 on `ho-boto3-presign` and
+`ho-tf-modularise`. With the budget raised for one session both fired. The fix was a
+smaller listing, not a bigger budget (ARCHITECTURE.md, "The skill listing budget"), and
+`run-eval.py` now runs `scripts/check-listing.py` before any case and refuses to sweep a
+blocked listing: each session raises the usage counts truncation ranks by, so a sweep over
+budget measures usage history rather than routing. Each results file records the listing
+size and Claude Code version it ran against.
+
 ## Known limitations
 
 **`claude-api` still wins sometimes.** On LLM-related work Claude Code's own reference
