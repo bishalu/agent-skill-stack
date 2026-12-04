@@ -429,7 +429,7 @@ for k in compound-engineering@compound-engineering-plugin differential-review@tr
   grep -q "^   $k: install FAILED" "$T/full.out" || { cat "$T/full.out"; fail "the failure of $k was not reported where it happened"; }
   sed -n '/^FAILED: /,$p' "$T/full.out" | grep -q "^   $k\$" || { cat "$T/full.out"; fail "the closing summary does not name $k"; }
 done
-grep -q "^Retry them with: $FR/scripts/install.sh" "$T/full.out" || { cat "$T/full.out"; fail "the summary does not give the retry command"; }
+grep -q "^Retry them with: $FR/scripts/install.sh --from-dev " "$T/full.out" || { cat "$T/full.out"; fail "the summary does not give the retry command, with the --from-dev the run used"; }
 ! grep -q '^Done\.' "$T/full.out" || fail "a run with a failed plugin still said Done"
 for k in frontend-design@claude-plugins-official supply-chain-risk-auditor@trailofbits-curated aws-core@aws-curated; do
   grep -q "^plugin install $k " "$T/claude.log" || { cat "$T/claude.log"; fail "the install stopped before $k"; }

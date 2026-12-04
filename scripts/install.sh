@@ -412,7 +412,8 @@ echo
 if [ -n "$FAILED_PLUGINS" ]; then
   echo "FAILED: the rest of the install finished, but these plugins did not install:"
   for k in $FAILED_PLUGINS; do echo "   $k"; done
-  echo "Retry them with: $R/scripts/install.sh   (a rerun installs each of them again)"
+  retry="$R/scripts/install.sh"; [ "$FROM_DEV" = 1 ] && retry="$retry --from-dev"
+  echo "Retry them with: $retry   (a rerun installs each of them again)"
   exit 1
 fi
 [ "$LISTING_OK" = 1 ] || exit 1
