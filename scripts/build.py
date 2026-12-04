@@ -246,6 +246,7 @@ LOCAL_META = {
     "design-transfer":    dict(cls="ACTIVE",  domain="design"),
     "milestone-supervisor": dict(cls="ACTIVE", domain="orchestration"),
     "dispatch-sandbox-agents": dict(cls="ACTIVE", domain="orchestration"),
+    "host-ticket-runner": dict(cls="MANUAL", domain="orchestration"),
 }
 
 
