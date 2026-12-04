@@ -356,6 +356,9 @@ claude plugin marketplace add "$R/build/marketplace-aws" >/dev/null 2>&1 || \
 # neither install nor update re-copies it. Reinstall exactly the plugins whose SKILL.md
 # fingerprint changed since the last install.
 STATE="$R/.install-state.json"
+# A fork is uninstalled before its reinstall. Once one reinstall has failed, the CLI may be what
+# is broken, so the remaining changed forks keep the version they have and are retried next run.
+FORK_FAILED=0
 for entry in $(python3 -c "
 import json
 c=json.load(open('$R/curation.json'))
@@ -370,12 +373,16 @@ s='$STATE'
 print(json.load(open(s)).get('$p','') if os.path.exists(s) else '')" )
   if [ "$now" = "$was" ] && claude plugin list 2>/dev/null | grep -q "$p@$mkt"; then
     echo "   $p unchanged"
+  elif [ "$FORK_FAILED" = 1 ]; then
+    echo "   $p: changed, but not reinstalled after an earlier failure; it keeps its current version"
+    FAILED_PLUGINS="$FAILED_PLUGINS $p@$mkt"
   else
     claude plugin uninstall "$p@$mkt" >/dev/null 2>&1 || true
     if claude plugin install "$p@$mkt" --scope user -y >/dev/null; then
       echo "   $p installed"
     else
       plugin_failed "$p@$mkt"
+      FORK_FAILED=1
     fi
   fi
 done

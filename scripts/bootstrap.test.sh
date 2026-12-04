@@ -431,22 +431,28 @@ for k in compound-engineering@compound-engineering-plugin differential-review@tr
 done
 grep -q "^Retry them with: $FR/scripts/install.sh --from-dev " "$T/full.out" || { cat "$T/full.out"; fail "the summary does not give the retry command, with the --from-dev the run used"; }
 ! grep -q '^Done\.' "$T/full.out" || fail "a run with a failed plugin still said Done"
-for k in frontend-design@claude-plugins-official supply-chain-risk-auditor@trailofbits-curated aws-core@aws-curated; do
-  grep -q "^plugin install $k " "$T/claude.log" || { cat "$T/claude.log"; fail "the install stopped before $k"; }
+grep -q "^plugin install frontend-design@claude-plugins-official " "$T/claude.log" || { cat "$T/claude.log"; fail "the install stopped before frontend-design"; }
+# After the first fork fails, the remaining changed forks are neither uninstalled nor reinstalled.
+for k in supply-chain-risk-auditor@trailofbits-curated aws-core@aws-curated; do
+  ! grep -q -E "^plugin (un)?install $k( |\$)" "$T/claude.log" || { cat "$T/claude.log"; fail "$k was touched after an earlier fork failed"; }
+  grep -q "^   ${k%@*}: changed, but not reinstalled" "$T/full.out" || { cat "$T/full.out"; fail "$k was not reported as kept"; }
+  sed -n '/^FAILED: /,$p' "$T/full.out" | grep -q "^   $k\$" || { cat "$T/full.out"; fail "the closing summary does not name $k for retry"; }
 done
 [ "$(tail -n 1 "$T/claude.log")" = "check-listing merged=1 source=0" ] || { cat "$T/claude.log"; fail "the listing check did not run after a failed plugin"; }
 [ "$(cat "$HP/.agent-skill-stack-source")" = "$FR" ] || fail "the source was not recorded after a failed plugin"
 python3 - "$FR/.install-state.json" <<'PY' || fail "the install record kept the failed plugin, so the next run would skip it"
 import json, sys
 s = json.load(open(sys.argv[1]))
-assert "differential-review" not in s and "supply-chain-risk-auditor" in s, s
+assert not {"differential-review", "supply-chain-risk-auditor", "aws-core"} & set(s), s
 PY
 full "$HP" || { cat "$T/full.out"; fail "the retry exited non-zero"; }
-grep -q '^   differential-review installed' "$T/full.out" || { cat "$T/full.out"; fail "the retry did not reinstall the failed plugin"; }
+for p in differential-review supply-chain-risk-auditor aws-core; do
+  grep -q "^   $p installed" "$T/full.out" || { cat "$T/full.out"; fail "the retry did not reinstall $p"; }
+done
 python3 -c 'import json,sys; assert "differential-review" in json.load(open(sys.argv[1]))' "$FR/.install-state.json" \
   || fail "the retry did not record the reinstalled plugin"
 grep -q '^Done\.' "$T/full.out" || fail "the retry did not finish with Done"
-ok "a failed plugin install is reported, the run finishes, exits 1 naming it and the retry, and the retry installs it"
+ok "a failed plugin install is reported, later forks are left alone, the run finishes and exits 1 naming them, and the retry installs them"
 
 # ---------------------------------------------------------------- bootstrap.sh --dry-run
 H4="$T/home4"; mkdir -p "$H4"; echo '{"theme":"light"}' > "$H4/settings.json"
