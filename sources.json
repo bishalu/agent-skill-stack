@@ -77,16 +77,6 @@
       "role": "design craft \u2014 two skills of sixteen; the rest is a review suite this stack already owns",
       "pinnedSha": "672ae44ace6aaed65b86cbb1e2fd6fbea0e79578",
       "pinnedVersion": ""
-    },
-    "emilkowalski": {
-      "repo": "emilkowalski/skills",
-      "url": "https://github.com/emilkowalski/skills",
-      "license": "MIT",
-      "authors": "Emil Kowalski",
-      "install": "vendored-skill",
-      "role": "motion audit \u2014 one skill of twenty-one; the construction-side siblings collide with ce-work",
-      "pinnedSha": "f2a50de0df80919bea4a498af1c7d2b38bce5ebf",
-      "pinnedVersion": ""
     }
   }
 }

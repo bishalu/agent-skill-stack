@@ -60,10 +60,16 @@ m += ["", f"Plus the {ce_skills} skills of the Compound Engineering plugin, inst
           "`ce-*` skills own the lifecycle phases; the plugin's own descriptions already "
           "disambiguate them from each other.", "",
       "## Deliberately excluded", ""]
-for vendor in ("mattpocock", "vercel", "trailofbits"):
+for vendor in ("mattpocock", "vercel", "trailofbits", "aws"):
     m.append(f"### {vendor}")
     m.append("")
     for what, why in cur[vendor]["excluded"].items():
+        m.append(f"- **{what}** — {why}")
+    m.append("")
+dropped = {k: v for k, v in cur.get("$droppedSources", {}).items() if not k.startswith("$")}
+if dropped:
+    m += ["## Dropped sources", ""]
+    for what, why in dropped.items():
         m.append(f"- **{what}** — {why}")
     m.append("")
 open(os.path.join(ROOT, "MANIFEST.md"), "w").write("\n".join(m))

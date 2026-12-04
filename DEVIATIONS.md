@@ -16,7 +16,7 @@ _Upstream_
 
 _This stack_
 
-> AWS services used in this environment: boto3 and JS v3 SDK usage, Amazon Bedrock, Secrets Manager, S3 storage, IAM, SQS and EventBridge messaging, CloudWatch and X-Ray observability, and cost management.
+> AWS services used in this environment: boto3 and JS v3 SDK usage, Amazon Bedrock, Secrets Manager, S3 storage, IAM, SQS and EventBridge messaging, and CloudWatch and X-Ray observability.
 
 ## `aws-sdk-python-usage`  ·  aws  ·  PASSIVE
 
@@ -31,30 +31,6 @@ _Upstream_
 _This stack_
 
 > AWS operations from Python: service clients and resources, sessions and credentials, ClientError handling, paginators and waiters, S3 uploads, downloads and presigned URLs, DynamoDB table operations, and boto3 or botocore client configuration. Use for any AWS service call written in a Python codebase, including requests that name the service and the operation without naming Python, boto3, or botocore. Use whenever code imports boto3 or botocore, or the user asks about AWS from Python.
-
-## `improve-animations`  ·  emilkowalski  ·  MANUAL
-
-**Why.** Demoted to MANUAL rather than narrowed. Two reasons, both matching how vercel-optimize was handled in Phase 3. First, expense: Phase 2 of the workflow fans out up to eight read-only subagents, and Phase 4 writes plan files into the consuming repo. Side-effecting and expensive workflows are never auto-selected. Second, trigger breadth: upstream fires on 'make this app feel better', which is a claim on any frontend request. The skill itself is well behaved — its Hard Rule 1 forbids touching source and its Hard Rule 4 is a prompt-injection defence — so the only real collision is the execute invocation variant, which dispatches an executor into a worktree and renders a verdict on the diff: ce-work, ce-worktree and ce-code-review at once. The description disclaims that variant. Demoting also neutralizes the execute variant's dangling reference to ../review-animations/STANDARDS.md, which is not installed. AUDIT.md's pointer to ../choreograph/SKILL.md for group entrances dangles too, since choreograph is excluded; the 30–80ms stagger budget it elaborates stays inline in AUDIT.md. AUDIT.md and PLAN-TEMPLATE.md travel with it; SKILL.md alone is inert, since the values live in AUDIT.md.
-
-**`description`**
-
-_Upstream_
-
-> description: Survey a codebase's animation and motion code as a senior motion advisor, then produce a prioritized audit and self-contained implementation plans for other agents (or cheaper models) to execute. Read-only on source code — it plans improvements, it does not apply them. Use when the user asks to "improve the animations", "audit the motion", "make this app feel better", or wants a roadmap of animation fixes rather than a review of a single diff.
-
-_This stack_
-
-> Audit a whole surface's motion and return prioritized findings with exact target values: easing and duration budgets, purpose-and-frequency gating, interruptibility, transform-origin, reduced-motion, and token cohesion. Read-only on source. Manual invocation only; it hands findings to the planning owner. Its execute variant is not used here — implementation, worktrees and diff verdicts belong to the ce-* lifecycle. Where a repo ships a motion spec, that spec is the authority and these tables are the fallback.
-
-**`disable-model-invocation`**
-
-_Upstream_
-
-> (absent upstream)
-
-_This stack_
-
-> True
 
 ## `refactor-module`  ·  hashicorp  ·  CONDITIONAL
 
@@ -111,30 +87,6 @@ _Upstream_
 _This stack_
 
 > Web typography values: woff2 delivery, variable-font axes through CSS properties rather than raw feature tags, type-scale construction, line-height by role, letter-spacing by size, measure caps, text-wrap, tabular numbers, truncation, and the iOS 16px input rule. Use when setting or correcting type values in CSS — a font-size that bypasses the scale, a leading that will not scale, an uncapped measure, a font loading the wrong axis. Supplies values to the workflow already running: it does not own review, and its closing Block/Approve verdict does not apply. Where a repo ships its own design spec, that spec wins on typeface, casing and punctuation.
-
-## `code-review`  ·  mattpocock  ·  MANUAL
-
-**Why.** Upstream trigger ('when the user wants to review a branch, a PR, work-in-progress changes') is an owner-level collision with ce-code-review. Demoted to MANUAL so a generic review request can never reach two reviewers; still available as /code-review for an explicit second opinion.
-
-**`description`**
-
-_Upstream_
-
-> description: "Review the changes since a fixed point (commit, branch, tag, or merge-base) along two axes: Standards (does the code follow this repo's documented coding standards?) and Spec (does the code match what the originating issue/spec asked for?). Runs both reviews in parallel sub-agents and reports them side by side. Use when the user wants to review a branch, a PR, work-in-progress changes, or asks to \"review since X\"."
-
-_This stack_
-
-> Second-opinion review of changes since a fixed point, split across a Standards axis and a Spec axis run as parallel sub-agents. Manual invocation only.
-
-**`disable-model-invocation`**
-
-_Upstream_
-
-> (absent upstream)
-
-_This stack_
-
-> True
 
 ## `codebase-design`  ·  mattpocock  ·  CONDITIONAL
 
@@ -248,54 +200,6 @@ _This stack_
 
 > Write documents an agent consumes: a SKILL.md, an AGENTS.md or CLAUDE.md, a doc reached by a pointer. Covers context pointers and how their wording decides what fires, the split between context load and cognitive load, progressive disclosure, and completion criteria that stop a step ending early. Use when creating or editing a skill, when editing AGENTS.md or CLAUDE.md, or when an agent-facing doc has sprawled. Not for prose written for people.
 
-## `audit-context-building`  ·  trailofbits  ·  MANUAL
-
-**Why.** A whole-codebase pass that is expensive by design, and 'before any vulnerability-hunting pass' would let it front-run every security escalation. MANUAL, so it starts a deliberate audit rather than joining an ordinary one.
-
-**`description`**
-
-_Upstream_
-
-> description: Understand a codebase before looking for bugs in it - what each function assumes, what it guarantees, and what it depends on elsewhere. Use when starting an audit, threat model, or architecture review on unfamiliar code, and before any vulnerability-hunting pass.
-
-_This stack_
-
-> Read an unfamiliar codebase function by function before hunting for bugs in it, recording what each one assumes, guarantees, and depends on. Manual invocation only.
-
-**`disable-model-invocation`**
-
-_Upstream_
-
-> (absent upstream)
-
-_This stack_
-
-> True
-
-## `codeql`  ·  trailofbits  ·  MANUAL
-
-**Why.** Expensive (builds a CodeQL database, minutes to hours) and its upstream trigger 'find vulnerabilities in this repo' is broad. Phase 3 puts expensive workflows in MANUAL. Semgrep remains the model-invocable static-analysis path.
-
-**`description`**
-
-_Upstream_
-
-> description: >-   Scans a codebase for security vulnerabilities using CodeQL's interprocedural data flow and   taint tracking analysis. Triggers on "run codeql", "codeql scan", "build codeql database",   "SAST scan", "taint analysis", "dataflow analysis", or "find vulnerabilities in this repo".   Covers Python, JavaScript/TypeScript, Go, Java/Kotlin, C/C++, C#, Ruby, and Swift. Supports   "run all" (security-and-quality + security-experimental) and "important only"   (high-precision) scan modes, and creates data extension models for project-specific sources   and sinks. For fast single-file pattern matching, or when no build is available for a   compiled language, use the semgrep skill; to parse SARIF that already exists rather than   produce it, use the sarif-parsing skill.
-
-_This stack_
-
-> Scan a codebase with CodeQL interprocedural data-flow and taint tracking, building the database first. Manual invocation only.
-
-**`disable-model-invocation`**
-
-_Upstream_
-
-> (absent upstream)
-
-_This stack_
-
-> True
-
 ## `differential-review`  ·  trailofbits  ·  CONDITIONAL
 
 **Why.** Upstream ('Performs security-focused differential review of code changes (PRs, commits, diffs)') had no activation condition and no negative boundary, so a bare 'review this PR' could pull it in alongside ce-code-review. Rewritten with an explicit-request-or-delegation trigger, the enumerated security surfaces, and a negative boundary.
@@ -309,48 +213,6 @@ _Upstream_
 _This stack_
 
 > Security-focused differential review of a diff, commit range, or pull request: threat-model the change, compute blast radius, and hunt for security regressions the change introduces. Use when the user explicitly asks for a security review of changes, or when the active review workflow finds the diff touches a security-sensitive surface — authentication, authorization, permissions, secrets, cryptography, payments or value transfer, untrusted input, deserialization, file upload, external calls, unsafe or native boundaries, dependency changes, or security configuration. Not for a general request to review a PR with no security signal.
-
-## `modern-python`  ·  trailofbits  ·  PASSIVE
-
-**Why.** Added after profiling the environment: four Python repos, all on requirements.txt. The trigger gained an explicit non-ownership clause so it advises ce-work rather than competing with it. Originally excluded from this stack as out of scope — that call was made before the environment was profiled and was wrong. A first probe then showed the narrowed trigger never fired on 'write a standalone script' (0/2) — the model read the task as too small to need tooling advice. The trigger now names the concrete moments Python tooling is chosen, rather than the abstract activity.
-
-**`description`**
-
-_Upstream_
-
-> description: Configures Python projects with modern tooling (uv, ruff, ty). Use when creating projects, writing standalone scripts, or migrating from pip/Poetry/mypy/black.
-
-_This stack_
-
-> Modern Python project tooling — uv for environments and dependencies, ruff for lint and format, ty for type checking. Use whenever Python is being set up or run: a new project, a one-off or standalone script, adding or pinning a dependency, a requirements.txt or pyproject.toml edit, or a migration off pip, Poetry, mypy, or black. A tooling overlay; it does not own implementation or planning.
-
-## `semgrep`  ·  trailofbits  ·  CONDITIONAL
-
-**Why.** Upstream trigger included 'find bugs' and 'run a security audit', which collide with ce-debug and ce-code-review. Removed both phrases and added negative boundaries.
-
-**`description`**
-
-_Upstream_
-
-> description: >-   Runs a Semgrep security scan over a codebase: detects languages, selects   rulesets, presents the plan for explicit approval, then runs every approved   ruleset through scripts/run-scans.sh, which batches the semgrep processes and   writes scans.json, and merges the output to SARIF. Supports two scan modes,   "run all" for full ruleset coverage and "important only" for security   findings at medium-to-high confidence and impact. Uses Semgrep Pro for   cross-file taint analysis when it is available. Use when asked to scan code   for vulnerabilities, run a security audit with Semgrep, find bugs, or perform   static analysis. For the same scan without the approval gate, use the   /static-analysis:semgrep-scan workflow.
-
-_This stack_
-
-> Run a Semgrep static-analysis scan over a codebase and merge the results to SARIF, with an explicit approval gate on the ruleset plan. Use when the user asks to run Semgrep, run a SAST or static-analysis scan, or scan the codebase for known vulnerability patterns. Not a general code review, not a debugging step, and not for reading a scan that already exists.
-
-## `sharp-edges`  ·  trailofbits  ·  CONDITIONAL
-
-**Why.** Upstream 'Use when reviewing API designs, configuration schemas' reads as a review trigger. Reframed as a question about misuse-resistance, with a negative boundary against general review.
-
-**`description`**
-
-_Upstream_
-
-> description: "Identifies error-prone APIs, dangerous configurations, and footgun designs that enable security mistakes. Use when reviewing API designs, configuration schemas, cryptographic library ergonomics, or evaluating whether code follows 'secure by default' and 'pit of success' principles. Triggers: footgun, misuse-resistant, secure defaults, API usability, dangerous configuration."
-
-_This stack_
-
-> Find footguns in an API or configuration surface: error-prone signatures, unsafe defaults, and shapes that make misuse easy. Use when the user asks whether an API, config schema, or crypto wrapper is misuse-resistant or secure by default, or when a security review flags a dangerous default. Triggers: footgun, misuse-resistant, secure by default, pit of success. Not a general code review and not a vulnerability scan.
 
 ## `composition-patterns`  ·  vercel  ·  CONDITIONAL
 
@@ -393,30 +255,6 @@ _Upstream_
 _This stack_
 
 > Implement animations with React's View Transition API — <ViewTransition>, addTransitionType, and CSS view-transition pseudo-elements. Use for page or route transition animations, shared-element transitions, enter/exit or list-reorder animation, or directional back/forward navigation animation in React and Next.js, and whenever startViewTransition or ViewTransition is mentioned. React only — it does not apply to Astro's native ClientRouter, transition:name or transition:persist, which are a different API that this skill's class-keyed ::view-transition-old(.class) selectors never match.
-
-## `vercel-optimize`  ·  vercel  ·  MANUAL
-
-**Why.** Expensive and side-reaching — it pulls billing and analytics data from the connected Vercel account. Phase 3 puts that in MANUAL. Description trimmed accordingly since it is now slash-only.
-
-**`description`**
-
-_Upstream_
-
-> description: "Use for Vercel cost and performance optimization on deployed projects, especially Next.js, SvelteKit, Nuxt, and limited Astro apps. Collect Vercel metrics, usage, project config, and code scan results first; investigate only metric-backed candidates; produce ranked recommendations grounded in verified files and version-aware Vercel/framework docs. Trigger for Vercel bill reduction, slow or expensive routes, caching opportunities, Function Invocations, Build Minutes, Fast Data Transfer, Core Web Vitals, Bot Management, Fluid compute, or cost breakdown requests."
-
-_This stack_
-
-> Audit a deployed Vercel project for cost and performance: collect account metrics first, investigate only metric-backed candidates, produce ranked recommendations. Manual invocation only.
-
-**`disable-model-invocation`**
-
-_Upstream_
-
-> (absent upstream)
-
-_This stack_
-
-> True
 
 ## `web-design-guidelines`  ·  vercel  ·  CONDITIONAL
 

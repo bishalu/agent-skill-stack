@@ -311,7 +311,6 @@ def main():
     build_vendored("cursor")
     build_vendored("hashicorp")
     build_vendored("jakubkrehel")
-    build_vendored("emilkowalski")
     build_fork("trailofbits")
     build_fork("aws")
 

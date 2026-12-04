@@ -18,16 +18,6 @@
         },
         "reason": "Upstream trigger ('Use when the user says \"diagnose\"/\"debug this\", or reports something broken/throwing/failing/slow') is a direct owner-level collision with ce-debug. Rewritten as an escalation trigger: prior-attempt evidence or explicit root-cause request, plus delegation from the active debugger."
       },
-      "code-review": {
-        "path": "skills/engineering/code-review",
-        "class": "MANUAL",
-        "domain": "code review (second opinion)",
-        "frontmatter": {
-          "description": "Second-opinion review of changes since a fixed point, split across a Standards axis and a Spec axis run as parallel sub-agents. Manual invocation only.",
-          "disable-model-invocation": true
-        },
-        "reason": "Upstream trigger ('when the user wants to review a branch, a PR, work-in-progress changes') is an owner-level collision with ce-code-review. Demoted to MANUAL so a generic review request can never reach two reviewers; still available as /code-review for an explicit second opinion."
-      },
       "grilling": {
         "path": "skills/productivity/grilling",
         "class": "CONDITIONAL",
@@ -144,7 +134,8 @@
     "excluded": {
       "resolving-merge-conflicts, wizard, git-guardrails-claude-code, setup-pre-commit, migrate-to-shoehorn, scaffold-exercises, setup-ts-deep-modules": "Useful but outside the four lifecycle domains this stack curates; omitted to protect the context budget. Add with scripts/build.sh if wanted.",
       "triage, improve-codebase-architecture, ask-matt, handoff, teach, retro, writing-*": "Owner-level or near-owner-level competitors to the Compound lifecycle (planning, requirements, implementation, handoff, learning), or duplicates of a Compound skill (ce-prototype, ce-handoff, ce-explain, ce-pov). Excluded rather than demoted, to keep the skill listing small. (writing-for-agents has since been installed: it owns agent-facing documents, a domain nothing else covered. grilling and grill-me have since been installed: grilling narrowed to an explicit grill request with a non-ownership clause, grill-me unmodified because it is already manual-only. ce-brainstorm keeps sole ownership of requirements.) (wayfinder has since been installed at the owner's request, with prototype and research narrowed to wayfinder delegation so they cannot compete with ce-prototype or the planning owner; wayfinder itself is manual-only upstream.) (to-spec, to-tickets and implement have since been installed at the owner's request as wayfinder's handoff chain; all three are manual-only upstream.) (grill-with-docs has since been installed as a manual entry point of the wayfinder bundle, unmodified.)",
-      "pr, chief-of-staff, perfect-docs, software-factory, loop-me, to-questionnaire, wait-what": "New or not yet considered upstream as of 58af1d7. pr is model-invoked and shapes pull request bodies, which ce-commit-push-pr owns; the rest are in-progress or productivity skills outside the domains this stack curates."
+      "pr, chief-of-staff, perfect-docs, software-factory, loop-me, to-questionnaire, wait-what": "New or not yet considered upstream as of 58af1d7. pr is model-invoked and shapes pull request bodies, which ce-commit-push-pr owns; the rest are in-progress or productivity skills outside the domains this stack curates.",
+      "code-review": "Installed manual-only until 2026-12, then dropped. Its two-axis review is a second owner on ce-code-review's phase, it was never typed in the eval or the owner's transcripts, and Claude Code's own bundled `code-review` now holds the name (hidden from the model by this stack's skillOverrides). /implement and /implement-spec end by calling it; their branch is reviewed with ce-code-review instead."
     }
   },
   "vercel": {
@@ -186,22 +177,13 @@
           "description": "Implement animations with React's View Transition API — <ViewTransition>, addTransitionType, and CSS view-transition pseudo-elements. Use for page or route transition animations, shared-element transitions, enter/exit or list-reorder animation, or directional back/forward navigation animation in React and Next.js, and whenever startViewTransition or ViewTransition is mentioned. React only — it does not apply to Astro's native ClientRouter, transition:name or transition:persist, which are a different API that this skill's class-keyed ::view-transition-old(.class) selectors never match."
         },
         "reason": "Trigger unchanged in substance; compressed from 92 to 58 words for the context budget. Second pass, 2026-08-24: kept rather than dropped, but fenced. The stack now serves an Astro repo that ships native view transitions, and there the skill is actively misleading — it proposes <ViewTransition> wrappers and a react@canary install for a feature already working, and its class-keyed pseudo-element recipes silently never match Astro's name-based groups. Removing it outright would have cost the one React repo in this environment a valid skill, so the trigger carries an explicit Astro exclusion instead."
-      },
-      "vercel-optimize": {
-        "path": "skills/vercel-optimize",
-        "class": "MANUAL",
-        "domain": "deployment / cost & performance",
-        "frontmatter": {
-          "description": "Audit a deployed Vercel project for cost and performance: collect account metrics first, investigate only metric-backed candidates, produce ranked recommendations. Manual invocation only.",
-          "disable-model-invocation": true
-        },
-        "reason": "Expensive and side-reaching — it pulls billing and analytics data from the connected Vercel account. Phase 3 puts that in MANUAL. Description trimmed accordingly since it is now slash-only."
       }
     },
     "excluded": {
       "deploy-to-vercel, vercel-cli-with-tokens": "Deployment is already owned in this environment by the Vercel MCP server (mcp__vercel__deploy_to_vercel and friends), which is authenticated and account-aware. Installing these skills would put two owners on the deployment phase.",
       "react-native-skills": "No React Native or Expo work in this environment.",
-      "writing-guidelines": "Vercel-house-voice prose review; no owner conflict, but nothing in this stack routes to it."
+      "writing-guidelines": "Vercel-house-voice prose review; no owner conflict, but nothing in this stack routes to it.",
+      "vercel-optimize": "Installed manual-only until 2026-12, then dropped: one fire in 221 scored sessions and none typed. A Vercel performance investigation is ce-debug's phase with react-best-practices advising, and the Vercel MCP server already owns the deployment surface."
     }
   },
   "trailofbits": {
@@ -222,32 +204,6 @@
           }
         }
       },
-      "static-analysis": {
-        "class": "CONDITIONAL",
-        "domain": "static analysis",
-        "skills": {
-          "semgrep": {
-            "frontmatter": {
-              "description": "Run a Semgrep static-analysis scan over a codebase and merge the results to SARIF, with an explicit approval gate on the ruleset plan. Use when the user asks to run Semgrep, run a SAST or static-analysis scan, or scan the codebase for known vulnerability patterns. Not a general code review, not a debugging step, and not for reading a scan that already exists."
-            },
-            "reason": "Upstream trigger included 'find bugs' and 'run a security audit', which collide with ce-debug and ce-code-review. Removed both phrases and added negative boundaries.",
-            "class": "CONDITIONAL"
-          },
-          "codeql": {
-            "frontmatter": {
-              "description": "Scan a codebase with CodeQL interprocedural data-flow and taint tracking, building the database first. Manual invocation only.",
-              "disable-model-invocation": true
-            },
-            "reason": "Expensive (builds a CodeQL database, minutes to hours) and its upstream trigger 'find vulnerabilities in this repo' is broad. Phase 3 puts expensive workflows in MANUAL. Semgrep remains the model-invocable static-analysis path.",
-            "class": "MANUAL"
-          },
-          "sarif-parsing": {
-            "frontmatter": {},
-            "reason": "Unmodified — already narrow, with a negative boundary against the scanners.",
-            "class": "CONDITIONAL"
-          }
-        }
-      },
       "supply-chain-risk-auditor": {
         "class": "CONDITIONAL",
         "domain": "dependency / supply-chain analysis",
@@ -257,83 +213,6 @@
             "reason": "Unmodified — sole owner of the supply-chain domain, trigger already specific. The router carries the rule that it runs directly rather than wrapped in the Compound feature lifecycle."
           }
         }
-      },
-      "variant-analysis": {
-        "class": "CONDITIONAL",
-        "domain": "security review (spread of a known bug)",
-        "skills": {
-          "variant-analysis": {
-            "frontmatter": {},
-            "reason": "Unmodified — upstream already states the precondition (a bug in hand) and the negative boundary (not initial discovery)."
-          }
-        }
-      },
-      "fp-check": {
-        "class": "CONDITIONAL",
-        "domain": "security finding triage",
-        "skills": {
-          "fp-check": {
-            "frontmatter": {},
-            "reason": "Unmodified — upstream already bounds it to verifying a specific suspected finding, explicitly not hunting."
-          }
-        }
-      },
-      "sharp-edges": {
-        "class": "CONDITIONAL",
-        "domain": "security-sensitive API/config design",
-        "skills": {
-          "sharp-edges": {
-            "frontmatter": {
-              "description": "Find footguns in an API or configuration surface: error-prone signatures, unsafe defaults, and shapes that make misuse easy. Use when the user asks whether an API, config schema, or crypto wrapper is misuse-resistant or secure by default, or when a security review flags a dangerous default. Triggers: footgun, misuse-resistant, secure by default, pit of success. Not a general code review and not a vulnerability scan."
-            },
-            "reason": "Upstream 'Use when reviewing API designs, configuration schemas' reads as a review trigger. Reframed as a question about misuse-resistance, with a negative boundary against general review."
-          }
-        }
-      },
-      "agentic-actions-auditor": {
-        "class": "CONDITIONAL",
-        "domain": "CI security",
-        "skills": {
-          "agentic-actions-auditor": {
-            "frontmatter": {},
-            "reason": "Unmodified — trigger is already confined to workflow files that invoke AI agents."
-          }
-        }
-      },
-      "audit-context-building": {
-        "class": "MANUAL",
-        "domain": "security audit preparation",
-        "skills": {
-          "audit-context-building": {
-            "frontmatter": {
-              "description": "Read an unfamiliar codebase function by function before hunting for bugs in it, recording what each one assumes, guarantees, and depends on. Manual invocation only.",
-              "disable-model-invocation": true
-            },
-            "reason": "A whole-codebase pass that is expensive by design, and 'before any vulnerability-hunting pass' would let it front-run every security escalation. MANUAL, so it starts a deliberate audit rather than joining an ordinary one."
-          }
-        }
-      },
-      "insecure-defaults": {
-        "class": "MANUAL",
-        "domain": "secrets / security configuration",
-        "skills": {},
-        "note": "Command-only plugin — ships /insecure-defaults:audit with no SKILL.md, so it has no model-invocable surface and needs no deviation."
-      },
-      "modern-python": {
-        "class": "PASSIVE",
-        "domain": "Python tooling",
-        "excludePaths": [
-          "hooks"
-        ],
-        "skills": {
-          "modern-python": {
-            "frontmatter": {
-              "description": "Modern Python project tooling — uv for environments and dependencies, ruff for lint and format, ty for type checking. Use whenever Python is being set up or run: a new project, a one-off or standalone script, adding or pinning a dependency, a requirements.txt or pyproject.toml edit, or a migration off pip, Poetry, mypy, or black. A tooling overlay; it does not own implementation or planning."
-            },
-            "reason": "Added after profiling the environment: four Python repos, all on requirements.txt. The trigger gained an explicit non-ownership clause so it advises ce-work rather than competing with it. Originally excluded from this stack as out of scope — that call was made before the environment was profiled and was wrong. A first probe then showed the narrowed trigger never fired on 'write a standalone script' (0/2) — the model read the task as too small to need tooling advice. The trigger now names the concrete moments Python tooling is chosen, rather than the abstract activity."
-          }
-        },
-        "note": "The plugin's hooks/ directory is excluded from the fork. Upstream ships a SessionStart hook that prepends PATH shims intercepting python, pip, pipx and uv in every session. The guidance is worth having; a global PATH interception that silently activates the moment uv appears on the machine is not something to install by side effect. Restore it by removing excludePaths and rebuilding."
       }
     },
     "excluded": {
@@ -345,7 +224,15 @@
       "devcontainer-setup, open-sourcing, goal-prompt, skill-improver, testing-handbook-skills, spec-to-code-compliance, vulnerability-triage-brocards, culture-index, let-fate-decide, semgrep-rule-creator, semgrep-rule-variant-creator, chrome-mcp-troubleshooting (renamed upstream from claude-in-chrome-troubleshooting)": "Out of scope for a general engineering lifecycle, or duplicative of skills already installed.",
       "patching-bugs, regression-hunt, post-patch-validation": "Owner-level workflows on phases Compound owns. patching-bugs reproduces a bug, patches it and commits the proof (ce-debug, then ce-work); regression-hunt investigates regressions in a PR or commit (ce-code-review and ce-debug); post-patch-validation adjudicates a patch before it merges (ce-code-review, with differential-review already escalating on security surfaces).",
       "review-walkthrough": "Manual-only upstream, so it cannot race, but it renders a walkthrough of a diff under review, a phase ce-code-review owns, and nothing here routes to it.",
-      "cvss-scoring": "Scores a vulnerability as a CVSS v4.0 vector. No owner collision, but no workflow in this stack asks for CVSS vectors. Add deliberately, as CONDITIONAL, if triage starts needing them."
+      "cvss-scoring": "Scores a vulnerability as a CVSS v4.0 vector. No owner collision, but no workflow in this stack asks for CVSS vectors. Add deliberately, as CONDITIONAL, if triage starts needing them.",
+      "static-analysis": "Installed until 2026-12, then dropped. Semgrep, CodeQL and SARIF parsing. Research-grade: about one use each across the eval and the owner's sessions, and its workflows put four entries in the model's listing. One `/plugin install static-analysis@trailofbits` away when a scan is wanted.",
+      "variant-analysis": "Installed until 2026-12, then dropped. Hunting siblings of a found bug. Research-grade, about one use; one `/plugin install` away.",
+      "fp-check": "Installed until 2026-12, then dropped. Verifying a suspected finding. Research-grade, about one use; one `/plugin install` away.",
+      "sharp-edges": "Installed until 2026-12, then dropped. Misuse-resistance review of an API or config surface. Research-grade, about one use; one `/plugin install` away.",
+      "insecure-defaults": "Installed until 2026-12, then dropped. Command-only insecure-default audit. Research-grade, about one use, and its command and workflow leaked into the listing despite the MANUAL class; one `/plugin install` away.",
+      "audit-context-building": "Installed until 2026-12, then dropped. Manual whole-codebase audit preparation. Research-grade, about one use, and its workflow leaked into the listing; one `/plugin install` away.",
+      "agentic-actions-auditor": "Installed until 2026-12, then dropped. Audits GitHub Actions workflows that invoke AI agents. This environment runs no hosted CI, so there is nothing for it to audit.",
+      "modern-python": "Installed until 2026-12, then dropped. uv, ruff and ty tooling advice. Overlaps the Python rules the owner's lint and repo-template tooling already enforce, and as a passive overlay it fired on every Python prompt."
     },
     "buildDir": "marketplace"
   },
@@ -441,7 +328,7 @@
     "cloneDir": "aws_agent-toolkit-for-aws",
     "marketplaceName": "aws-curated",
     "buildDir": "marketplace-aws",
-    "note": "Forked and trimmed rather than installed whole. The upstream plugin shipped 21 skills when the fork was cut (29 at the current pin) and cost about 5,000 always-on tokens, roughly 250 per skill, and more than half of them cover services absent from this environment (Swift SDK, Keyspaces, Neptune, Timestream, DocumentDB, CDK, CloudFormation, CodePipeline). Nine are kept. The plugin's MCP server, hooks, and manifests are preserved, which is why this is a plugin fork and not a set of vendored skills.",
+    "note": "Forked and trimmed rather than installed whole. The upstream plugin shipped 21 skills when the fork was cut (29 at the current pin) and cost about 5,000 always-on tokens, roughly 250 per skill, and more than half of them cover services absent from this environment (Swift SDK, Keyspaces, Neptune, Timestream, DocumentDB, CDK, CloudFormation, CodePipeline). Eight are kept. The plugin's MCP server, hooks, and manifests are preserved, which is why this is a plugin fork and not a set of vendored skills.",
     "plugins": {
       "aws-core": {
         "class": "PASSIVE",
@@ -454,8 +341,7 @@
           "aws-storage",
           "aws-observability",
           "aws-iam",
-          "aws-messaging-and-streaming",
-          "aws-billing-and-cost-management"
+          "aws-messaging-and-streaming"
         ],
         "skills": {
           "aws-sdk-python-usage": {
@@ -465,7 +351,7 @@
             "reason": "Every clause of the upstream trigger was conditioned on the prompt naming Python, boto3, or botocore: 'when writing Python code that uses AWS services via boto3', 'whenever Python code imports boto3', 'when the user asks about AWS operations in Python'. In a mixed repo the model cannot confirm that without opening files, so 'add a function that uploads the rendered video to S3 and returns a presigned URL' fired it 1/3 even though the upstream text lists presigned URLs by name. The trigger now keys on the AWS operation in a Python codebase, the same fix react-best-practices needed."
           }
         },
-        "pluginDescription": "AWS services used in this environment: boto3 and JS v3 SDK usage, Amazon Bedrock, Secrets Manager, S3 storage, IAM, SQS and EventBridge messaging, CloudWatch and X-Ray observability, and cost management.",
+        "pluginDescription": "AWS services used in this environment: boto3 and JS v3 SDK usage, Amazon Bedrock, Secrets Manager, S3 storage, IAM, SQS and EventBridge messaging, and CloudWatch and X-Ray observability.",
         "pluginDescriptionReason": "The upstream blurb advertises CDK, CloudFormation, Aurora, DynamoDB, DocumentDB, Keyspaces, Neptune, Timestream and the Swift SDK. None of those skills survive the trim, so the manifest would have described capabilities the fork does not ship."
       }
     },
@@ -478,7 +364,8 @@
       "aws-investigation, aws-well-architected-review": "Owner-level. aws-investigation investigates what is happening in an AWS account from recorded evidence, which is ce-debug's diagnosis phase; aws-well-architected-review is a full review workflow over code and IaC, which is ce-code-review's. aws-investigation is the likelier one to return, narrowed to an escalation from ce-debug, if AWS incidents become routine work here.",
       "aws-auth": "Cognito and Amplify client auth. Its trigger also claims adding any login or sign-up page, Cognito named or not, so it would land on ordinary auth work in apps that do not use Cognito. Left out when the fork was cut and recorded here at the 2026-12 sync.",
       "aws-networking, aws-security": "Routers over AWS edge and network services (Route 53, CloudFront, Transit Gateway, Direct Connect, VPN, WAF, Shield) and over AWS security services (Network Firewall, GuardDuty, Inspector, Security Lake). Left out when the fork was cut and recorded here at the 2026-12 sync. A security question about a change belongs to differential-review, beside the review owner.",
-      "aws-app-monetization, aws-emulator": "aws-app-monetization adds pricing, metering and a paywall to an app's code, an implementation workflow on ce-work's phase that also touches payments; aws-emulator has no surface here, since nothing runs AWS service APIs locally."
+      "aws-app-monetization, aws-emulator": "aws-app-monetization adds pricing, metering and a paywall to an app's code, an implementation workflow on ce-work's phase that also touches payments; aws-emulator has no surface here, since nothing runs AWS service APIs locally.",
+      "aws-billing-and-cost-management": "Installed until 2026-12, then dropped: zero fires in 221 scored sessions, and cost reporting is not coding work. The AWS MCP server's retrieve_skill still serves it on demand."
     }
   },
   "jakubkrehel": {
@@ -514,41 +401,15 @@
       "afk, state-machine, upskill": "Manual-only upstream and owner-level. afk works a project unattended and builds on a branch (ce-work, and dispatch-sandbox-agents here), state-machine writes a throwaway states page (ce-prototype), and upskill builds skills, hooks and automations from past sessions (writing-for-agents and ce-compound)."
     }
   },
-  "emilkowalski": {
-    "install": "vendored-skill",
-    "cloneDir": "emilkowalski_skills",
-    "note": "One of twenty-one. The only motion guidance in the stack carrying real numbers — per-element duration budgets, a frequency table, interruptibility mechanics. The twenty siblings are construction-side or platform-specific and would collide with ce-work.",
-    "skills": {
-      "improve-animations": {
-        "path": "skills/improve-animations",
-        "class": "MANUAL",
-        "domain": "motion audit",
-        "frontmatter": {
-          "description": "Audit a whole surface's motion and return prioritized findings with exact target values: easing and duration budgets, purpose-and-frequency gating, interruptibility, transform-origin, reduced-motion, and token cohesion. Read-only on source. Manual invocation only; it hands findings to the planning owner. Its execute variant is not used here — implementation, worktrees and diff verdicts belong to the ce-* lifecycle. Where a repo ships a motion spec, that spec is the authority and these tables are the fallback.",
-          "disable-model-invocation": true
-        },
-        "reason": "Demoted to MANUAL rather than narrowed. Two reasons, both matching how vercel-optimize was handled in Phase 3. First, expense: Phase 2 of the workflow fans out up to eight read-only subagents, and Phase 4 writes plan files into the consuming repo. Side-effecting and expensive workflows are never auto-selected. Second, trigger breadth: upstream fires on 'make this app feel better', which is a claim on any frontend request. The skill itself is well behaved — its Hard Rule 1 forbids touching source and its Hard Rule 4 is a prompt-injection defence — so the only real collision is the execute invocation variant, which dispatches an executor into a worktree and renders a verdict on the diff: ce-work, ce-worktree and ce-code-review at once. The description disclaims that variant. Demoting also neutralizes the execute variant's dangling reference to ../review-animations/STANDARDS.md, which is not installed. AUDIT.md's pointer to ../choreograph/SKILL.md for group entrances dangles too, since choreograph is excluded; the 30–80ms stagger budget it elaborates stays inline in AUDIT.md. AUDIT.md and PLAN-TEMPLATE.md travel with it; SKILL.md alone is inert, since the values live in AUDIT.md."
-      }
-    },
-    "excluded": {
-      "animate": "Construction-side — it writes the implementation, which is ce-work's phase. Its curve table is also a near-miss of tokens already shipping in the portfolio (--ease-out: cubic-bezier(0.23, 1, 0.32, 1) against a repo's 0.22, 1, 0.36, 1), and its Hard Rule 2 'never invent, come from the tables below' is worded more forcefully than its Hard Rule 3 'extend the codebase's tokens'. It would quietly fork the system it was brought in to protect.",
-      "review-animations": "Owner-level collision with ce-code-review on the diff-review phase.",
-      "find-animation-opportunities": "Subsumed by improve-animations' own 'missed opportunities' step.",
-      "apple-design": "Ten of seventeen sections cover gesture, drag, momentum and rubber-banding for UI this environment does not build, and its competing set of principle names would be reasoned against a consuming repo's own design doc.",
-      "animation-vocabulary, emil-design-eng": "Reference material with no trigger that routes here.",
-      "prototype, pick-ui-library, ask-sonner": "ce-prototype owns prototyping; the other two are library-selection advice for stacks not in use.",
-      "animate-expo, write-swift": "No React Native, Expo, or Swift work in this environment.",
-      "animation-performance, fix-layout-shift, remove-animations": "Diagnose-and-fix workflows on motion and layout: 'find the cause when an animation drops frames', 'find and fix every layout shift' and 'feels slow' are ce-debug's trigger, and each goes on to edit code, which is ce-work's phase. The frame-budget values animation-performance carries are already in improve-animations' AUDIT.md section 5.",
-      "choreograph, gestures, mobile-native": "Construction-side: each fires on building or fixing UI (staggered entrances, drag and sheet interactions, mobile web polish), which is ce-work's phase.",
-      "break-ui": "Adds a worst-case-data toggle to the UI and reports what broke with a fix for each: implementation and review at once, ce-work and ce-code-review.",
-      "ask-emil, learn-taste": "Manual-only upstream. ask-emil routes across the upstream skills, most of which are not installed here; learn-taste turns a session's corrections into durable rules, which is ce-compound's phase."
-    }
-  },
   "$local": {
     "$comment": "Skills authored in this repo, built from src/ by scripts/build.py. Not vendored, so no pinned SHA — the git history here IS the provenance.",
     "engineering-router": "Passive routing overlay. Picks one lifecycle owner per phase.",
     "verify-site": "The verification METHOD: measure the rendered value not the declared one, machine rows against eyes rows, stop on two dry passes, and the capture failures that read as success. A project with its own verify-site overrides this and supplies its ports, routes and drills.",
     "design-transfer": "The loop for transferring a reference site's craft onto your own pages. Devices not decoration; the project's design spec outranks the reference on every disagreement.",
     "dispatch-sandbox-agents": "The judgment half of the sandbox system: which runs to make, each run's prompt, its size, model and effort under the Opus ceiling and the quota cap, and recovering, reviewing and merging the branches. agent-sandbox run --help owns the mechanics; milestone-supervisor owns a spec's numbered milestones."
+  },
+  "$droppedSources": {
+    "$comment": "Whole upstream sources this stack once carried and no longer does, with the reason. scripts/render-docs.py lists them in MANIFEST.md.",
+    "emilkowalski": "emilkowalski/skills supplied one skill, improve-animations, installed manual-only. It was never invoked in the eval or typed by the owner, motion work already has react-view-transitions and the design-craft pair from jakubkrehel, and a whole source with a sync and a licence entry for one unused manual skill is cost without use. Dropped 2026-12; restore it from git history if motion audits become routine."
   }
 }
