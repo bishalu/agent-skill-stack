@@ -11,12 +11,14 @@ G="${CLAUDE_HOME:-$HOME/.claude}"
 CONFIG_ONLY=0
 HOOKS=0
 DRY_RUN=0
-usage() { echo "usage: install.sh [--config-only] [--hooks] [--dry-run]"; exit 2; }
+FROM_DEV="${INSTALL_FROM_DEV:-0}"
+usage() { echo "usage: install.sh [--config-only] [--hooks] [--dry-run] [--from-dev]"; exit 2; }
 while [ $# -gt 0 ]; do
   case "$1" in
     --config-only) CONFIG_ONLY=1 ;;
     --hooks) HOOKS=1 ;;
     --dry-run) DRY_RUN=1 ;;
+    --from-dev) FROM_DEV=1 ;;
     *) usage ;;
   esac
   shift
@@ -27,6 +29,30 @@ if [ "$DRY_RUN" = 1 ] && [ "$CONFIG_ONLY" = 1 ]; then
   # command line says --dry-run is the worst of the three options.
   echo "--dry-run cannot be combined with --config-only"; usage
 fi
+
+# The checkout this runs from becomes live for every Claude Code session on the machine. So
+# only a clean checkout that is already the install source may write: promote a commit by
+# checking it out there. A first install records its source; --from-dev makes this checkout
+# the source on purpose.
+SOURCE_FILE="$G/.agent-skill-stack-source"
+guard_source() {
+  [ "$FROM_DEV" = 1 ] && return 0
+  if git -C "$R" rev-parse --is-inside-work-tree >/dev/null 2>&1 \
+     && [ -n "$(git -C "$R" status --porcelain)" ]; then
+    echo "refusing: $R has uncommitted changes, and installing makes this checkout live for every session."
+    echo "   Commit them, check the commit out in the install checkout, and run install.sh there; or pass --from-dev."
+    exit 1
+  fi
+  if [ -f "$SOURCE_FILE" ] && [ "$(cat "$SOURCE_FILE")" != "$R" ]; then
+    local src; src="$(cat "$SOURCE_FILE")"
+    echo "refusing: $G installs from $src, not $R."
+    echo "   Promote instead: git -C $src checkout --detach <commit>, then run install.sh from $src."
+    echo "   To make this checkout the install source on purpose, pass --from-dev."
+    exit 1
+  fi
+}
+record_source() { mkdir -p "$G"; printf '%s\n' "$R" > "$SOURCE_FILE"; }
+if [ "$DRY_RUN" = 0 ]; then guard_source; fi
 
 # The gate reads the skill through the link install.sh already makes, so there is one copy
 # of it and it is the one in this repo.
@@ -267,6 +293,7 @@ if [ "$CONFIG_ONLY" = 1 ] || [ "$HOOKS" = 1 ]; then
   if [ "$CONFIG_ONLY" = 1 ]; then merge_config; fi
   if [ "$HOOKS" = 1 ]; then register_gate || exit 1; fi
   if [ "$CONFIG_ONLY" = 1 ]; then check_listing || exit 1; fi
+  [ "$DRY_RUN" = 1 ] || record_source
   exit 0
 fi
 
@@ -363,5 +390,6 @@ json.dump(a, open('$STATE','w'), indent=2)"
 
 merge_config
 check_listing || exit 1
+record_source
 echo
 echo "Done. Restart Claude Code to pick up the new plugins."

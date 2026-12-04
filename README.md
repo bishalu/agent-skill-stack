@@ -168,6 +168,21 @@ found that reading the descriptions never would have.
 
 Restart Claude Code afterwards.
 
+### Install from one checkout, and promote into it
+
+Whichever checkout runs `install.sh` becomes live for every Claude Code session on the
+machine, so the first install records its checkout as the install source, and later runs
+refuse a checkout with uncommitted changes or one that is not that source. Develop in a
+separate worktree. To ship a reviewed commit, check it out in the install checkout and
+install there:
+
+```bash
+git -C ~/projects/agent-skill-stack-live checkout --detach <commit>
+cd ~/projects/agent-skill-stack-live && python3 scripts/build.py && ./scripts/install.sh
+```
+
+`--from-dev` installs from the current checkout on purpose and makes it the source.
+
 `sync.sh` pulls every clone in `upstream/`, rebuilds `build/` from scratch, and rewrites
 `MANIFEST.md` and `DEVIATIONS.md` so they cannot drift from what is installed. Read
 `git diff` after a sync. That is the review step, and it is the point of the whole

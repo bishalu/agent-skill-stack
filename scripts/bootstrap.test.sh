@@ -29,6 +29,8 @@ for k in sys.argv[2].split("."): s=s[k]
 print(s)' "$1" "$2"; }
 # The merge tests must never start claude: install.sh --config-only ends with the listing probe.
 export LISTING_CHECK=skip
+# Most tests install from this worktree, which may be mid-edit; the source guard has its own tests below.
+export INSTALL_FROM_DEV=1
 merge() { CLAUDE_HOME="$1" "${2:-$R}/scripts/install.sh" --config-only >"$T/merge.out" 2>&1; }
 # A copy of just what --config-only reads, so a test can change the snippet without touching src/.
 repo_copy() { mkdir -p "$1/scripts" "$1/src"; cp "$R/scripts/install.sh" "$1/scripts/";
@@ -388,6 +390,24 @@ ok "--phase selects phases"
 set +e; "$R/scripts/bootstrap.sh" --bogus >/dev/null 2>&1; rc=$?; set -e
 [ "$rc" = 2 ] || fail "unknown argument exited $rc, want 2"
 ok "unknown argument exits 2"
+
+# ---------------------------------------------------------------- install source guard
+# install.sh makes its checkout live for every session, so a dirty checkout, or one that is not
+# the recorded install source, is refused without --from-dev.
+src_repo() { repo_copy "$1"; git -C "$1" init -q; git -C "$1" add -A;
+  git -C "$1" -c user.name=t -c user.email=t@example.invalid commit -qm init; }
+HS="$T/home-source"; mkdir -p "$HS"; SA="$T/src-a"; SB="$T/src-b"; src_repo "$SA"; src_repo "$SB"
+gmerge() { INSTALL_FROM_DEV=0 CLAUDE_HOME="$1" "$2/scripts/install.sh" --config-only ${3:-} >"$T/guard.out" 2>&1; }
+gmerge "$HS" "$SA" || { cat "$T/guard.out"; fail "first install from a clean checkout refused"; }
+[ "$(cat "$HS/.agent-skill-stack-source")" = "$SA" ] || fail "first install did not record its source"
+set +e; gmerge "$HS" "$SB"; rc=$?; set -e
+[ "$rc" = 1 ] && grep -q "installs from $SA" "$T/guard.out" || fail "install from a second checkout was not refused"
+echo dirty >> "$SA/src/claude-md-snippet.md"
+set +e; gmerge "$HS" "$SA"; rc=$?; set -e
+[ "$rc" = 1 ] && grep -q "uncommitted changes" "$T/guard.out" || fail "install from a dirty checkout was not refused"
+gmerge "$HS" "$SB" --from-dev || { cat "$T/guard.out"; fail "--from-dev did not allow a deliberate switch"; }
+[ "$(cat "$HS/.agent-skill-stack-source")" = "$SB" ] || fail "--from-dev did not make the checkout the source"
+ok "install refuses a dirty or non-source checkout; --from-dev switches on purpose"
 
 echo
 echo "$PASSED passed"
