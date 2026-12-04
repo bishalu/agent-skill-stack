@@ -250,6 +250,8 @@ LOCAL_META = {
     "design-transfer":    dict(cls="ACTIVE",  domain="design"),
     "milestone-supervisor": dict(cls="ACTIVE", domain="orchestration"),
     "dispatch-sandbox-agents": dict(cls="ACTIVE", domain="orchestration"),
+    "mc":                 dict(cls="ACTIVE",  domain="decisions as multiple choice"),
+    "code-review":        dict(cls="CONDITIONAL", domain="code review (forwards to ce-code-review)"),
 }
 
 
