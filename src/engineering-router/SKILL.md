@@ -1,6 +1,6 @@
 ---
 name: engineering-router
-description: Decide which engineering skills should run before starting non-trivial engineering work — a feature, a refactor, a bug, a review, or an audit — when more than one installed skill could plausibly claim it. Picks at most one lifecycle owner, names the supporting skills that augment it, and says when to escalate to a security or diagnosis specialist. Skip for a one-line edit, a direct question, or work already inside a chosen skill.
+description: Decide which engineering skills should run before starting non-trivial engineering work — a feature, a new project, a refactor, a bug, a review, or an audit — when more than one installed skill could plausibly claim it. Picks at most one lifecycle owner, names the supporting skills that augment it, and says when to escalate to a security or diagnosis specialist. Skip for a one-line edit, a direct question, or work already inside a chosen skill.
 ---
 
 # Engineering router
@@ -34,6 +34,19 @@ the owner only when the request is a genuinely different operation — a depende
 audit, a static-analysis scan, a deployment — not a differently worded version of
 the same phase.
 
+**Starting a whole new large endeavor** — more than one session can hold, with the
+way to the destination still in fog — is the one place the Matt Pocock **wayfinder
+bundle** is the right entry. Suggest `/wayfinder`, which is manual-only, and let the
+user choose between it and scoping with `ce-brainstorm`; start no owner until they
+choose. A cleared map hands off through `/to-spec` and `/to-tickets`. For everything
+else, the table above holds.
+
+The bundle is `wayfinder`, `grill-me`, `grill-with-docs`, `to-spec`, `to-tickets`,
+`implement`, `implement-spec` and `setup-matt-pocock-skills`, which the user types,
+plus `grilling`, `domain-modeling`, `prototype` and `research`, which those skills
+call by name. Its members run on that delegation or on the user's explicit request,
+never as an owner or supporting skill for other work.
+
 **A single request that spans phases still gets one owner at a time.** Finish the
 phase, then re-enter here for the next one.
 
@@ -44,7 +57,6 @@ competing loop over the same code.
 
 - **React or Next.js is being written or refactored** → `vercel-react-best-practices`.
 - **A reusable component's prop interface is being designed** → `vercel-composition-patterns`.
-- **The work turns on what a term means, or on a CONTEXT.md or ADR** → `domain-modeling`.
 - **The work turns on where a boundary or interface belongs** → `codebase-design`.
 - **The user asked for test-first, or the change is best proven by tests** → `tdd`.
 - **An interface surface needs an accessibility or UX judgment** → `web-design-guidelines`.
@@ -84,3 +96,9 @@ opinion), and `lfg` run only when the user names them.
    unowned.
 4. Escalation needs evidence — a named surface, a failed attempt, a found bug.
 5. Trivial work gets no orchestration at all.
+6. **A sandbox run is always CE.** A run dispatched by `dispatch-sandbox-agents`
+   builds with `ce-work` and reviews with `ce-code-review`, including runs that work
+   tickets from `/to-spec` and `/to-tickets`. `/implement` and `/implement-spec` are
+   at-the-keyboard skills the user types. Their closing call to `code-review` cannot
+   reach that skill, which is manual here, so their branch is reviewed with
+   `ce-code-review`.

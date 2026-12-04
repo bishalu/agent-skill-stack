@@ -4,19 +4,13 @@ One prompt serves every ticket in a set. agent-sandbox substitutes `{{TICKET}}` 
 `--arg TICKET=NN`, so the file is written once, dispatched per ready ticket, and the
 ticket file itself carries the work and the result.
 
-## First, find the repo's lifecycle owner
+## The lifecycle owner is CE
 
-The run must work the way the repository already works, so detect the owner rather than
-assuming one:
-
-- A `.compound-engineering/` directory, a `ce-config.yaml`, or Compound Engineering
-  commits in the log: the ticket runs `ce-work`, then `ce-code-review`.
-- Pocock's skills installed and used in the log: the ticket runs `/implement`, which
-  reaches `tdd` and `code-review` itself.
-- Neither: name the steps in the prompt, in the repo's own idiom, and say which test
-  command is the gate.
-
-Write the owner's name into the prompt's "How to work" block. One owner per run.
+Every run builds the ticket with `ce-work` and reviews it with `ce-code-review`, the
+lifecycle block below, whatever produced the tickets. Tickets cut by `/to-spec` and
+`/to-tickets` from a `/wayfinder` map are dispatched the same way; `/implement` and
+`/implement-spec` are at-the-keyboard skills and never run inside a sandbox. Name the
+repo's test command in the prompt: it is the gate.
 
 ## The prompt
 
@@ -37,10 +31,11 @@ Read these first:
 - `.scratch/<slug>/spec.md`: the reference spec. Do not build beyond this ticket.
 - <the domain glossary, the tracker conventions, any ADR for the area>.
 
-Then <the lifecycle owner from above> for this ticket and follow it:
+Then run `compound-engineering:ce-work` for this ticket and follow it:
 - Work test-first at the spec's agreed seams.
 - Run single test files often and `<the full suite command>` at the end.
-- Review your own changes with <the review step> and fix what it confirms.
+- Review your own changes with `compound-engineering:ce-code-review` and fix what it
+  confirms.
 - Commit to the current branch in small, complete commits, ending every message with
   "Co-Authored-By: <the configured trailer>".
 

@@ -17,7 +17,7 @@
       "license": "MIT",
       "authors": "Matt Pocock",
       "install": "vendored-skill",
-      "pinnedSha": "3cca18b368ae95cdbdebbff572ccafa662551015",
+      "pinnedSha": "58af1d77d729302e277e034758973e42561a63f8",
       "pinnedVersion": ""
     },
     "vercel": {

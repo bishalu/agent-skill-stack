@@ -14,7 +14,7 @@ to be called.
 | Layer | Source | Role |
 |---|---|---|
 | Lifecycle | Compound Engineering | Owns brainstorming, planning, implementation, debugging, review, PR and CI, shipping, learning. The default. |
-| Methodology | Matt Pocock | Disciplines applied inside a phase: domain modeling, module design, test-first, deep diagnosis. |
+| Methodology | Matt Pocock | Disciplines applied inside a CE phase: module design, test-first, deep diagnosis. Separately, the wayfinder bundle, for starting a whole new endeavor larger than one session. |
 | Frontend | Vercel Labs | Knowledge overlays for React and Next.js, plus an explicit UI and accessibility audit. |
 | Security | Trail of Bits | Specialists that fire on a named security surface, never on "review this". |
 | Infrastructure | AWS, HashiCorp | SDK and service patterns, Terraform conventions, module structure, tests. |
@@ -38,18 +38,37 @@ listing, so it cannot be selected at all. You type `/name`. That is what makes "
 compete with the default reviewer" enforceable rather than aspirational, and it is where
 most of the context-budget saving comes from.
 
+## The wayfinder bundle
+
+Matt Pocock's `wayfinder` charts an effort too large for one session as a map of
+decision tickets, then hands a cleared map to `to-spec` and `to-tickets`. Twelve skills
+come with it: the entry points the user types (`wayfinder`, `grill-me`,
+`grill-with-docs`, `to-spec`, `to-tickets`, `implement`, `implement-spec`,
+`setup-matt-pocock-skills`, all manual-only upstream) and the techniques they call by
+name (`grilling`, `domain-modeling`, `prototype`, `research`). The techniques stay
+model-invocable because a manual skill cannot be called by another, so each carries a
+description narrowed to that delegation or an explicit request.
+
+The bundle is the entry for starting a whole new endeavor larger than one session, and
+nothing else. The router suggests `/wayfinder` there and lets the user choose it or
+`ce-brainstorm` before either runs; Compound owns everything else. Its spec and tickets
+may feed `dispatch-sandbox-agents`, and every sandbox run still builds with `ce-work` and
+reviews with `ce-code-review`. `/implement` and `/implement-spec` are for the keyboard,
+and their closing call to Pocock's `code-review` cannot reach it, because it is manual
+here, so their branch is reviewed with `ce-code-review`.
+
 ## Conflict matrix
 
 Who owns each domain, who was competing for it as shipped, and what was done.
 
 | Domain | Owner | Competing as shipped upstream | Resolution |
 |---|---|---|---|
-| Planning | `ce-plan` | Pocock `implement`, `to-spec`, `wayfinder`; Cursor `architect`, `figure-it-out` | `wayfinder` installed manual-only (upstream ships it that way) for efforts larger than one session, with its `prototype` and `research` helpers narrowed to wayfinder delegation so they cannot claim prototyping from `ce-prototype`. The rest excluded. Owner-level competitors |
-| Requirements | `ce-brainstorm` | Pocock `grill-with-docs`, `grill-me` | Excluded |
-| Implementation | `ce-work` | Pocock `implement`; MLflow `fix-agent-issue` | Pocock excluded. `fix-agent-issue` probed and never fired, then removed with mlflow |
+| Planning | `ce-plan` | Pocock `implement`, `to-spec`, `to-tickets`, `wayfinder`; Cursor `architect`, `figure-it-out` | `wayfinder`, `to-spec` and `to-tickets` installed manual-only (upstream ships them that way) as the wayfinder bundle, which the router suggests only for starting a whole new endeavor larger than one session. Its `prototype` and `research` helpers are narrowed to wayfinder delegation so they cannot claim prototyping from `ce-prototype`. Cursor's two excluded as owner-level competitors |
+| Requirements | `ce-brainstorm` | Pocock `grill-with-docs`, `grill-me`, `grilling` | `grill-me` and `grill-with-docs` installed manual-only as wayfinder bundle entry points. `grilling` narrowed to their delegation, wayfinder's, or an explicit grill request |
+| Implementation | `ce-work` | Pocock `implement`, `implement-spec`; MLflow `fix-agent-issue` | `implement` and `implement-spec` installed manual-only, for building a wayfinder spec at the keyboard. Sandbox runs always build with `ce-work`, whatever cut their tickets. `fix-agent-issue` probed and never fired, then removed with mlflow |
 | TDD and testing | `ce-work` plus `tdd` | Pocock `tdd`; Cursor `tdd`; ToB `property-based-testing`, `mutation-testing` | Pocock `tdd` narrowed to a methodology overlay with an explicit non-ownership clause. The rest excluded |
 | Architecture | `ce-plan` plus `codebase-design` | Pocock `codebase-design`, `improve-codebase-architecture`; Cursor `how` | `codebase-design` narrowed to boundary questions and delegation. The rest excluded |
-| Domain modeling | `domain-modeling` | Pocock `domain-modeling` against `ce-plan` and `ce-brainstorm` | Narrowed to "are these the same concept" and to CONTEXT.md and ADR authoring |
+| Domain modeling | the running CE owner | Pocock `domain-modeling` against `ce-plan` and `ce-brainstorm` | Narrowed to wayfinder and `grill-with-docs` delegation and an explicit request to settle terms. A term or ADR met in ordinary work stays with the CE owner; the router no longer attaches `domain-modeling` as a supporting skill |
 | Debugging | `ce-debug` | Pocock `diagnosing-bugs`, a direct collision, both triggered on "debug this" | Rewritten as an escalation trigger: failed prior attempts, or delegation from `ce-debug` |
 | Code review | `ce-code-review` | Pocock `code-review`; ToB `differential-review`, `semgrep`, `second-opinion`; Vercel `react-best-practices` and `web-design-guidelines`; Cursor `review-and-ship`, `thermo-nuclear-review`, `interrogate`. A nine-way collision | Pocock `code-review` demoted to manual. `differential-review` gated on security surfaces. `semgrep` lost "find bugs" and "security audit". The Vercel pair lost their review verbs. Everything else excluded |
 | Frontend implementation | `ce-work` plus `react-best-practices` | Vercel `react-best-practices` | Kept as a passive overlay, non-ownership stated, trigger widened after it missed unnamed-framework work |

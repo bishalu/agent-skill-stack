@@ -23,8 +23,8 @@ The runner exits non-zero the moment two lifecycle owners fire in one session.
 
 ## Corpus
 
-26 cases in `eval/corpus.jsonl`, covering clear positives, clear negatives, ambiguous
-prompts, cross-domain prompts, and cases built to force a collision. 18 more in
+39 cases in `eval/corpus.jsonl`, covering clear positives, clear negatives, ambiguous
+prompts, cross-domain prompts, and cases built to force a collision. 29 more in
 `eval/heldout.jsonl` use deliberately different wording for the same routing intents, to
 catch descriptions tuned to the corpus.
 
@@ -129,6 +129,15 @@ lifecycle owner, so the intended escalation scored as a duplicate.
 skill occasionally claims the prompt and leaves the phase unowned. It ships with the host
 and this repo cannot change its trigger, so the router invariant is the only lever. The
 worst case went from 0/2 to 1/2, which is better rather than fixed.
+
+**The wayfinder suggestion is not scored.** `/wayfinder` is manual-only, so on a whole
+new large endeavor the router suggests it in the reply rather than firing it, and the
+harness records only `Skill` calls. The four `wayfinder`-tagged cases score what is
+observable: on a new endeavor no bundle technique and no lifecycle owner fires before
+the user chooses, and a term or ADR in ordinary feature work leaves `domain-modeling`
+out. They were added on 2026-12-03
+and have not been run yet, because a run needs the branch installed into
+`~/.claude`.
 
 **Every case is scored on skill selection, not on outcome.** The harness proves the right
 skills were chosen. Whether the work that follows is any good is a different question and

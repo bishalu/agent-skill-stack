@@ -23,3 +23,10 @@ An obligation rather than advice. A run that skipped a phase it owed is refused 
 The orchestrator's own review of a run's diff, standing in for a lifecycle phase the run did not complete itself.
 
 A host review names the commit it covered, and covers that commit and its ancestors only: whatever the run commits afterwards is outside it. It is the receipt the enforcement treats as authoritative, because a run writes its own record.
+
+## Skill routing
+
+### Wayfinder bundle
+The Matt Pocock skills reached from `/wayfinder`: the manual entry points the user types and the techniques they call by name (`grilling`, `domain-modeling`, `prototype`, `research`).
+
+The entry for starting a whole new endeavor larger than one session, and for nothing else. Its techniques are never a supporting skill for Compound work, and a sandbox run fed by its spec and tickets still builds with `ce-work` and reviews with `ce-code-review`.

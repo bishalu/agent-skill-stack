@@ -31,11 +31,11 @@
       "grilling": {
         "path": "skills/productivity/grilling",
         "class": "CONDITIONAL",
-        "domain": "design interrogation (technique)",
+        "domain": "design interrogation (wayfinder bundle technique)",
         "frontmatter": {
-          "description": "Interview the user round by round to stress-test a plan, design, or decision they have already formed, mapping it as a design tree and settling one frontier of questions per round. Use when the user explicitly asks to be grilled, interrogated, or challenged on their reasoning, or when the grill-me entry point delegates here. A questioning technique applied to an existing idea; it does not own brainstorming, scoping what to build, or product framing, and it writes no plan artifact."
+          "description": "Interview the user round by round to stress-test a plan, design, or decision they have already formed, mapping it as a design tree and settling one frontier of questions per round. Use when wayfinder, grill-me or grill-with-docs delegates here, or when the user explicitly asks to be grilled on their reasoning. A technique for the wayfinder bundle; ce-brainstorm owns requirements and scoping, ce-plan owns planning, and this skill writes no plan artifact."
         },
-        "reason": "Upstream trigger ('Use when the user wants to stress-test their thinking') is a near-owner-level collision with ce-brainstorm, which owns requirements and product framing. Narrowed to an explicit grill request plus delegation from grill-me, with an explicit non-ownership clause, following the tdd pattern. Left model-invocable on purpose: grill-me's body calls this skill by name, and disable-model-invocation would withhold it from the skill listing and break that delegation."
+        "reason": "Upstream trigger ('Use when the user wants to stress-test their thinking') is a near-owner-level collision with ce-brainstorm, which owns requirements and product framing. Narrowed to an explicit grill request plus delegation from grill-me, with an explicit non-ownership clause, following the tdd pattern. Left model-invocable on purpose: grill-me's body calls this skill by name, and disable-model-invocation would withhold it from the skill listing and break that delegation. Second pass (owner decision, 2026-12-03): grilling belongs to the wayfinder bundle, reached by wayfinder, grill-me or grill-with-docs delegating by name, or by an explicit grill request. The description names all three delegators and hands requirements and planning to the CE owners by name."
       },
       "grill-me": {
         "path": "skills/productivity/grill-me",
@@ -55,11 +55,11 @@
       "domain-modeling": {
         "path": "skills/engineering/domain-modeling",
         "class": "CONDITIONAL",
-        "domain": "domain modeling",
+        "domain": "domain modeling (wayfinder bundle technique)",
         "frontmatter": {
-          "description": "Settle what the project's nouns mean and write the decision down. Use when the user asks whether two or more terms name the same concept, wants the ubiquitous language or glossary sharpened, questions a name that has drifted, or is writing or editing a CONTEXT.md or an ADR. Not for module boundaries or interface shape, and not a general planning step."
+          "description": "Settle what the project's nouns mean and record the decision in GLOSSARY.md or an ADR. Use when wayfinder or grill-with-docs delegates here, or when the user explicitly asks whether two or more terms name the same concept, wants the project's glossary sharpened, or asks for an ADR. A technique for the wayfinder bundle: a term or ADR met while planning, building, debugging or reviewing stays with the running ce-* owner, and module boundaries belong to codebase-design."
         },
-        "reason": "Upstream description is short and its 'discussing codebase terminology' clause is vague enough to catch general planning. Sharpened to the concrete trigger (are these the same concept? / CONTEXT.md / ADR) and given a negative boundary against codebase-design."
+        "reason": "Upstream description is short and its 'discussing codebase terminology' clause is vague enough to catch general planning. Sharpened to the concrete trigger (are these the same concept? / GLOSSARY.md / ADR) and given a negative boundary against codebase-design. Upstream renamed the glossary from CONTEXT.md to GLOSSARY.md (mattpocock/skills d80fa0f), and the override follows it. Second pass (owner decision, 2026-12-03): domain-modeling is a wayfinder bundle technique, no longer a supporting skill the router attaches to CE work. Narrowed to delegation from wayfinder or grill-with-docs plus an explicit request to settle terms or sharpen the glossary; the 'writing or editing a GLOSSARY.md or an ADR' trigger is gone, because it pulled the skill into ordinary work that merely touched a term or an ADR. Left model-invocable on purpose: wayfinder and grill-with-docs call it by name, and disable-model-invocation would withhold it from the listing and break that delegation."
       },
       "codebase-design": {
         "path": "skills/engineering/codebase-design",
@@ -75,7 +75,7 @@
         "class": "MANUAL",
         "domain": "setup/maintenance",
         "frontmatter": {},
-        "reason": "Unmodified — already disable-model-invocation upstream. Included because code-review's Spec axis reads docs/agents/issue-tracker.md, which only this skill writes."
+        "reason": "Unmodified — already disable-model-invocation upstream. Included because code-review's Spec axis, wayfinder, to-spec, to-tickets and implement-spec all read the issue-tracker doc (docs/agents/issue-tracker.md) that only this skill writes; wayfinder reads its 'Wayfinding operations' section."
       },
       "writing-for-agents": {
         "path": "skills/productivity/writing-for-agents",
@@ -109,11 +109,42 @@
           "description": "Build a throwaway logic or UI prototype that answers one design question, captured on a throwaway branch and linked from the ticket it settles. Use when a wayfinder prototype ticket delegates here. Not the general prototyping workflow: a standalone request to prototype something belongs to ce-prototype."
         },
         "reason": "Upstream trigger ('sanity-check whether a state model or logic feels right, or explore what a UI should look like') is an owner-level collision with ce-prototype. Narrowed to wayfinder delegation only, with an explicit hand-off to ce-prototype. Left model-invocable on purpose: wayfinder resolves prototype tickets by calling this skill by name. Replaces a hand-copied ~/.claude/skills/prototype that sat outside the stack."
+      },
+      "to-spec": {
+        "path": "skills/engineering/to-spec",
+        "class": "MANUAL",
+        "domain": "spec synthesis (wayfinder handoff)",
+        "reason": "Installed at the owner's request (2026-10-14) as the handoff chain wayfinder's own docs name for a cleared map: to-spec collapses the map's linked decisions into one spec, to-tickets slices it into tracer-bullet implementation tickets, implement builds from them. Unmodified: all three ship disable-model-invocation: true upstream, so, like wayfinder, they run only when typed and never compete with ce-plan or ce-work for a routing decision."
+      },
+      "to-tickets": {
+        "path": "skills/engineering/to-tickets",
+        "class": "MANUAL",
+        "domain": "implementation tickets (wayfinder handoff)",
+        "reason": "Installed at the owner's request (2026-10-14) as the handoff chain wayfinder's own docs name for a cleared map: to-spec collapses the map's linked decisions into one spec, to-tickets slices it into tracer-bullet implementation tickets, implement builds from them. Unmodified: all three ship disable-model-invocation: true upstream, so, like wayfinder, they run only when typed and never compete with ce-plan or ce-work for a routing decision."
+      },
+      "implement": {
+        "path": "skills/engineering/implement",
+        "class": "MANUAL",
+        "domain": "implementation from spec/tickets (wayfinder handoff)",
+        "reason": "Installed at the owner's request (2026-10-14) as the handoff chain wayfinder's own docs name for a cleared map: to-spec collapses the map's linked decisions into one spec, to-tickets slices it into tracer-bullet implementation tickets, implement builds from them. Unmodified: all three ship disable-model-invocation: true upstream, so, like wayfinder, they run only when typed and never compete with ce-plan or ce-work for a routing decision."
+      },
+      "implement-spec": {
+        "path": "skills/engineering/implement-spec",
+        "class": "MANUAL",
+        "domain": "whole-spec implementation over a ticket task graph (wayfinder handoff)",
+        "reason": "Installed at the owner's request (2026-10-14) with to-spec, to-tickets and implement: it is the orchestrator that works a spec's tickets as a task graph with parallel implementer subagents in worktrees and lands them on one integration branch. Upstream graduated it from in-progress/ to engineering/ (24f41cc), so the path moved with it. Unmodified; manual-only upstream (disable-model-invocation: true), so it never competes with ce-work for routing."
+      },
+      "grill-with-docs": {
+        "path": "skills/engineering/grill-with-docs",
+        "class": "MANUAL",
+        "domain": "design interrogation with glossary and ADRs (entry point)",
+        "reason": "Vendored as a MANUAL entry point of the wayfinder bundle, the same way grill-me is. Unmodified: upstream already ships disable-model-invocation: true, so it never competes with ce-brainstorm for a routing decision and runs only as /grill-with-docs. Its whole body calls grilling and domain-modeling by name, and both are installed. Replaces a hand-copied ~/.claude/skills/grill-with-docs that sat outside the stack and was identical to upstream 58af1d7; install.sh moves that copy aside the first time it links this one."
       }
     },
     "excluded": {
-      "implement, to-spec, to-tickets, triage, grill-with-docs, improve-codebase-architecture, ask-matt, handoff, teach, retro, writing-*": "Owner-level or near-owner-level competitors to the Compound lifecycle (planning, requirements, implementation, handoff, learning), or duplicates of a Compound skill (ce-prototype, ce-handoff, ce-explain, ce-pov). Excluded rather than demoted, to keep the skill listing small. (writing-for-agents has since been installed: it owns agent-facing documents, a domain nothing else covered. grilling and grill-me have since been installed: grilling narrowed to an explicit grill request with a non-ownership clause, grill-me unmodified because it is already manual-only. ce-brainstorm keeps sole ownership of requirements.) (wayfinder has since been installed at the owner's request, with prototype and research narrowed to wayfinder delegation so they cannot compete with ce-prototype or the planning owner; wayfinder itself is manual-only upstream.)",
-      "resolving-merge-conflicts, wizard, git-guardrails-claude-code, setup-pre-commit, migrate-to-shoehorn, scaffold-exercises, setup-ts-deep-modules": "Useful but outside the four lifecycle domains this stack curates; omitted to protect the context budget. Add with scripts/build.sh if wanted."
+      "resolving-merge-conflicts, wizard, git-guardrails-claude-code, setup-pre-commit, migrate-to-shoehorn, scaffold-exercises, setup-ts-deep-modules": "Useful but outside the four lifecycle domains this stack curates; omitted to protect the context budget. Add with scripts/build.sh if wanted.",
+      "triage, improve-codebase-architecture, ask-matt, handoff, teach, retro, writing-*": "Owner-level or near-owner-level competitors to the Compound lifecycle (planning, requirements, implementation, handoff, learning), or duplicates of a Compound skill (ce-prototype, ce-handoff, ce-explain, ce-pov). Excluded rather than demoted, to keep the skill listing small. (writing-for-agents has since been installed: it owns agent-facing documents, a domain nothing else covered. grilling and grill-me have since been installed: grilling narrowed to an explicit grill request with a non-ownership clause, grill-me unmodified because it is already manual-only. ce-brainstorm keeps sole ownership of requirements.) (wayfinder has since been installed at the owner's request, with prototype and research narrowed to wayfinder delegation so they cannot compete with ce-prototype or the planning owner; wayfinder itself is manual-only upstream.) (to-spec, to-tickets and implement have since been installed at the owner's request as wayfinder's handoff chain; all three are manual-only upstream.) (grill-with-docs has since been installed as a manual entry point of the wayfinder bundle, unmodified.)",
+      "pr, chief-of-staff, perfect-docs, software-factory, loop-me, to-questionnaire, wait-what": "New or not yet considered upstream as of 58af1d7. pr is model-invoked and shapes pull request bodies, which ce-commit-push-pr owns; the rest are in-progress or productivity skills outside the domains this stack curates."
     }
   },
   "vercel": {

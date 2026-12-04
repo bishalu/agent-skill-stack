@@ -194,21 +194,21 @@ _This stack_
 
 ## `domain-modeling`  ·  mattpocock  ·  CONDITIONAL
 
-**Why.** Upstream description is short and its 'discussing codebase terminology' clause is vague enough to catch general planning. Sharpened to the concrete trigger (are these the same concept? / CONTEXT.md / ADR) and given a negative boundary against codebase-design.
+**Why.** Upstream description is short and its 'discussing codebase terminology' clause is vague enough to catch general planning. Sharpened to the concrete trigger (are these the same concept? / GLOSSARY.md / ADR) and given a negative boundary against codebase-design. Upstream renamed the glossary from CONTEXT.md to GLOSSARY.md (mattpocock/skills d80fa0f), and the override follows it. Second pass (owner decision, 2026-12-03): domain-modeling is a wayfinder bundle technique, no longer a supporting skill the router attaches to CE work. Narrowed to delegation from wayfinder or grill-with-docs plus an explicit request to settle terms or sharpen the glossary; the 'writing or editing a GLOSSARY.md or an ADR' trigger is gone, because it pulled the skill into ordinary work that merely touched a term or an ADR. Left model-invocable on purpose: wayfinder and grill-with-docs call it by name, and disable-model-invocation would withhold it from the listing and break that delegation.
 
 **`description`**
 
 _Upstream_
 
-> description: Build and sharpen a project's domain model. Use when discussing codebase terminology, writing or editing a CONTEXT.md, or recording or editing an ADR.
+> description: Build and sharpen a project's domain model. Use when discussing codebase terminology, writing or editing a GLOSSARY.md, or recording or editing an ADR.
 
 _This stack_
 
-> Settle what the project's nouns mean and write the decision down. Use when the user asks whether two or more terms name the same concept, wants the ubiquitous language or glossary sharpened, questions a name that has drifted, or is writing or editing a CONTEXT.md or an ADR. Not for module boundaries or interface shape, and not a general planning step.
+> Settle what the project's nouns mean and record the decision in GLOSSARY.md or an ADR. Use when wayfinder or grill-with-docs delegates here, or when the user explicitly asks whether two or more terms name the same concept, wants the project's glossary sharpened, or asks for an ADR. A technique for the wayfinder bundle: a term or ADR met while planning, building, debugging or reviewing stays with the running ce-* owner, and module boundaries belong to codebase-design.
 
 ## `grilling`  ·  mattpocock  ·  CONDITIONAL
 
-**Why.** Upstream trigger ('Use when the user wants to stress-test their thinking') is a near-owner-level collision with ce-brainstorm, which owns requirements and product framing. Narrowed to an explicit grill request plus delegation from grill-me, with an explicit non-ownership clause, following the tdd pattern. Left model-invocable on purpose: grill-me's body calls this skill by name, and disable-model-invocation would withhold it from the skill listing and break that delegation.
+**Why.** Upstream trigger ('Use when the user wants to stress-test their thinking') is a near-owner-level collision with ce-brainstorm, which owns requirements and product framing. Narrowed to an explicit grill request plus delegation from grill-me, with an explicit non-ownership clause, following the tdd pattern. Left model-invocable on purpose: grill-me's body calls this skill by name, and disable-model-invocation would withhold it from the skill listing and break that delegation. Second pass (owner decision, 2026-12-03): grilling belongs to the wayfinder bundle, reached by wayfinder, grill-me or grill-with-docs delegating by name, or by an explicit grill request. The description names all three delegators and hands requirements and planning to the CE owners by name.
 
 **`description`**
 
@@ -218,7 +218,7 @@ _Upstream_
 
 _This stack_
 
-> Interview the user round by round to stress-test a plan, design, or decision they have already formed, mapping it as a design tree and settling one frontier of questions per round. Use when the user explicitly asks to be grilled, interrogated, or challenged on their reasoning, or when the grill-me entry point delegates here. A questioning technique applied to an existing idea; it does not own brainstorming, scoping what to build, or product framing, and it writes no plan artifact.
+> Interview the user round by round to stress-test a plan, design, or decision they have already formed, mapping it as a design tree and settling one frontier of questions per round. Use when wayfinder, grill-me or grill-with-docs delegates here, or when the user explicitly asks to be grilled on their reasoning. A technique for the wayfinder bundle; ce-brainstorm owns requirements and scoping, ce-plan owns planning, and this skill writes no plan artifact.
 
 ## `prototype`  ·  mattpocock  ·  CONDITIONAL
 

@@ -18,13 +18,13 @@ time from one file, and every one of them is listed with the upstream text it re
 | Layer | Source | What it owns |
 |---|---|---|
 | Lifecycle | [Compound Engineering](https://github.com/EveryInc/compound-engineering-plugin) | Brainstorm, plan, implement, debug, review, PR, ship, capture the learning |
-| Methodology | [Matt Pocock](https://github.com/mattpocock/skills) | Domain modeling, module design, test-first, deep diagnosis |
+| Methodology | [Matt Pocock](https://github.com/mattpocock/skills) | Module design, test-first, deep diagnosis inside a CE phase; the wayfinder bundle for starting a whole new large endeavor |
 | Frontend | [Vercel Labs](https://github.com/vercel-labs/agent-skills) | React and Next.js performance, component API shape, accessibility audit |
 | Security | [Trail of Bits](https://github.com/trailofbits/skills) | Security diffs, supply chain, static analysis, variant hunting, Python tooling |
 | Infrastructure | [AWS](https://github.com/aws/agent-toolkit-for-aws), [HashiCorp](https://github.com/hashicorp/agent-skills) | boto3, Bedrock, IAM, CloudWatch, Terraform authoring and tests |
 | Tooling | [Cursor](https://github.com/cursor/plugins) | CLI design, design-rationale archaeology, prose editing, documentation style |
 
-40 curated skills carry routing metadata from this repo. Compound Engineering's 33
+45 curated skills carry routing metadata from this repo. Compound Engineering's 33
 install unmodified, because it is the default owner and its triggers are meant to be
 broad.
 
@@ -106,6 +106,12 @@ coverage matrix naming which cases exercise which skill.
 Compound Engineering owns every phase by default. A non-Compound workflow becomes the
 owner only when the request is a different operation, not a differently worded version of
 the same one. When two candidates fit, Compound wins.
+
+One entry sits outside that. Starting a whole new endeavor larger than one session is
+where the router suggests Matt Pocock's `/wayfinder`, which charts the effort as a map of
+decision tickets and hands off to `/to-spec` and `/to-tickets`. The bundle runs only when
+you type it or one of its skills delegates by name, and sandbox runs fed by its tickets
+still build and review with Compound.
 
 Five lines go in `~/.claude/CLAUDE.md`, where they are always in context. Everything else
 lives in the `engineering-router` skill. Where the rule lives decides whether it holds. A rule
