@@ -146,7 +146,8 @@ The six name-only cases each loaded their skill from a plain request (`dataviz`,
   and did so again on three targeted re-runs (4/4). The case forbids `init` because the
   router gives it a lane only when typed, but `init` is Listed, and its description ("a
   new CLAUDE.md with codebase documentation") matches the prompt. The owner made `init`
-  name-only; the case is unchanged, and its re-runs after that change are recorded below.
+  name-only; the case is unchanged, and three re-runs after that change passed 3/3, each firing
+  `writing-for-agents` alone.
 - `mc-typed-midsentence` loaded `mc` but also `ce-pov`, which the case did not list as an
   owner. The prompt is a choice between two supplied approaches, which is what `ce-pov`
   judges, so `ce-pov` joined `owner_any`; three re-runs then passed 3/3. Under the old
