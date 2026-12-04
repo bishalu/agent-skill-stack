@@ -231,6 +231,7 @@ LOCAL_META = {
     "dispatch-sandbox-agents": dict(cls="ACTIVE", domain="orchestration"),
     "mc":                 dict(cls="ACTIVE",  domain="decisions as multiple choice"),
     "code-review":        dict(cls="CONDITIONAL", domain="code review (forwards to ce-code-review)"),
+    "host-ticket-runner": dict(cls="MANUAL", domain="orchestration"),
 }
 
 
