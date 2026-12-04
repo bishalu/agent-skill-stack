@@ -329,14 +329,24 @@ for t in "$G"/skills/*; do
 done
 
 echo "== plugins"
+# One plugin that fails to (re)install must not stop the run: the config merge, the listing
+# check and the source record still matter. Each failure is named, the run finishes, and it
+# exits non-zero at the end with the plugins to retry.
+FAILED_PLUGINS=""
+plugin_failed() {
+  echo "   $1: install FAILED; continuing, and retried by the next install.sh run"
+  FAILED_PLUGINS="$FAILED_PLUGINS $1"
+}
 claude plugin marketplace add EveryInc/compound-engineering-plugin >/dev/null 2>&1 || \
   claude plugin marketplace update compound-engineering-plugin >/dev/null 2>&1 || true
-claude plugin install compound-engineering@compound-engineering-plugin --scope user -y
+claude plugin install compound-engineering@compound-engineering-plugin --scope user -y \
+  || plugin_failed compound-engineering@compound-engineering-plugin
 # frontend-design, from Anthropic's official marketplace, installs natively and unmodified
 # like Compound: one Listed skill that owns visual design direction.
 claude plugin marketplace add anthropics/claude-plugins-official >/dev/null 2>&1 || \
   claude plugin marketplace update claude-plugins-official >/dev/null 2>&1 || true
-claude plugin install frontend-design@claude-plugins-official --scope user -y
+claude plugin install frontend-design@claude-plugins-official --scope user -y \
+  || plugin_failed frontend-design@claude-plugins-official
 
 claude plugin marketplace add "$R/build/marketplace" >/dev/null 2>&1 || \
   claude plugin marketplace update trailofbits-curated >/dev/null 2>&1 || true
@@ -362,8 +372,11 @@ print(json.load(open(s)).get('$p','') if os.path.exists(s) else '')" )
     echo "   $p unchanged"
   else
     claude plugin uninstall "$p@$mkt" >/dev/null 2>&1 || true
-    claude plugin install "$p@$mkt" --scope user -y >/dev/null
-    echo "   $p installed"
+    if claude plugin install "$p@$mkt" --scope user -y >/dev/null; then
+      echo "   $p installed"
+    else
+      plugin_failed "$p@$mkt"
+    fi
   fi
 done
 # A plugin dropped from curation.json stays installed until something uninstalls it. Only the
@@ -382,14 +395,25 @@ PY
   claude plugin uninstall "$gone" >/dev/null 2>&1 && echo "   $gone uninstalled (dropped from curation.json)" \
     || echo "   $gone: uninstall failed; remove it with: claude plugin uninstall $gone"
 done
-python3 -c "
-import json
-a=json.load(open('$R/build/marketplace/fingerprints.json'))
-a.update(json.load(open('$R/build/marketplace-aws/fingerprints.json')))
-json.dump(a, open('$STATE','w'), indent=2)"
+# A plugin that failed is left out of the record, so the next run reinstalls it.
+python3 - "$R" "$STATE" $FAILED_PLUGINS <<'PY'
+import json, sys
+root, state, failed = sys.argv[1], sys.argv[2], {k.partition("@")[0] for k in sys.argv[3:]}
+a = json.load(open(f"{root}/build/marketplace/fingerprints.json"))
+a.update(json.load(open(f"{root}/build/marketplace-aws/fingerprints.json")))
+json.dump({p: fp for p, fp in a.items() if p not in failed}, open(state, "w"), indent=2)
+PY
 
 merge_config
-check_listing || exit 1
-record_source
+LISTING_OK=1
+check_listing || LISTING_OK=0
+if [ "$LISTING_OK" = 1 ]; then record_source; fi
 echo
+if [ -n "$FAILED_PLUGINS" ]; then
+  echo "FAILED: the rest of the install finished, but these plugins did not install:"
+  for k in $FAILED_PLUGINS; do echo "   $k"; done
+  echo "Retry them with: $R/scripts/install.sh   (a rerun installs each of them again)"
+  exit 1
+fi
+[ "$LISTING_OK" = 1 ] || exit 1
 echo "Done. Restart Claude Code to pick up the new plugins."

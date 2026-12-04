@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Tests for the managed config merge in install.sh, its --hooks registration of the CE
-# gate, and bootstrap.sh --dry-run.
+# gate, a full offline install (the listing check last, a failed plugin), and
+# bootstrap.sh --dry-run.
 # Everything runs against a temporary CLAUDE_HOME; the real ~/.claude is never read or
 # written. Exits non-zero at the first failing assertion.
 #
@@ -346,7 +347,18 @@ ok "install.sh rejects --dry-run alone and an unknown flag"
 [ -d "$R/build/skills" ] || fail "build/ missing; run scripts/build.py before this test"
 FR="$T/full-repo"; mkdir -p "$FR"; cp -a "$R/scripts" "$R/src" "$R/build" "$R/curation.json" "$FR/"
 FB="$T/fake-bin"; mkdir -p "$FB"
-printf '#!/usr/bin/env bash\necho "$*" >> "$FAKE_CLAUDE_LOG"\nexit 0\n' > "$FB/claude"; chmod +x "$FB/claude"
+# FAKE_CLAUDE_FAIL names plugin keys whose `claude plugin install` fails.
+cat > "$FB/claude" <<'SH'
+#!/usr/bin/env bash
+echo "$*" >> "$FAKE_CLAUDE_LOG"
+if [ "${1:-}" = plugin ] && [ "${2:-}" = install ]; then
+  for k in ${FAKE_CLAUDE_FAIL:-}; do
+    if [ "${3:-}" = "$k" ]; then echo "fake: $k failed to install" >&2; exit 1; fi
+  done
+fi
+exit 0
+SH
+chmod +x "$FB/claude"
 # The listing check is replaced by a stub that logs, into the same log as the fake claude,
 # whether the config merge had already run and whether the install source was recorded yet.
 # The real check-listing.py starts claude; the stub never does.
@@ -403,6 +415,38 @@ set +e; FAKE_LISTING_RC=1 full "$HG3"; rc=$?; set -e
 grep -q 'Fix what BLOCK names' "$T/full.out" || { cat "$T/full.out"; fail "a blocking listing check did not say what to do"; }
 [ ! -e "$HG3/.agent-skill-stack-source" ] || fail "the install recorded its source although the listing check blocked"
 ok "install.sh and --config-only run the listing check last, and a blocking check fails the install"
+
+# ---------------------------------------------------------------- a plugin that fails to install
+# One failed plugin must not stop the run: the rest of the plugins, the config merge, the
+# listing check and the source record all still happen, and the run exits 1 at the end naming
+# what failed and how to retry.
+HP="$T/home-plugin-fail"; mkdir -p "$HP"
+set +e
+FAKE_CLAUDE_FAIL="compound-engineering@compound-engineering-plugin differential-review@trailofbits-curated" full "$HP"; rc=$?
+set -e
+[ "$rc" = 1 ] || { cat "$T/full.out"; fail "a failed plugin install exited $rc, want 1"; }
+for k in compound-engineering@compound-engineering-plugin differential-review@trailofbits-curated; do
+  grep -q "^   $k: install FAILED" "$T/full.out" || { cat "$T/full.out"; fail "the failure of $k was not reported where it happened"; }
+  sed -n '/^FAILED: /,$p' "$T/full.out" | grep -q "^   $k\$" || { cat "$T/full.out"; fail "the closing summary does not name $k"; }
+done
+grep -q "^Retry them with: $FR/scripts/install.sh" "$T/full.out" || { cat "$T/full.out"; fail "the summary does not give the retry command"; }
+! grep -q '^Done\.' "$T/full.out" || fail "a run with a failed plugin still said Done"
+for k in frontend-design@claude-plugins-official supply-chain-risk-auditor@trailofbits-curated aws-core@aws-curated; do
+  grep -q "^plugin install $k " "$T/claude.log" || { cat "$T/claude.log"; fail "the install stopped before $k"; }
+done
+[ "$(tail -n 1 "$T/claude.log")" = "check-listing merged=1 source=0" ] || { cat "$T/claude.log"; fail "the listing check did not run after a failed plugin"; }
+[ "$(cat "$HP/.agent-skill-stack-source")" = "$FR" ] || fail "the source was not recorded after a failed plugin"
+python3 - "$FR/.install-state.json" <<'PY' || fail "the install record kept the failed plugin, so the next run would skip it"
+import json, sys
+s = json.load(open(sys.argv[1]))
+assert "differential-review" not in s and "supply-chain-risk-auditor" in s, s
+PY
+full "$HP" || { cat "$T/full.out"; fail "the retry exited non-zero"; }
+grep -q '^   differential-review installed' "$T/full.out" || { cat "$T/full.out"; fail "the retry did not reinstall the failed plugin"; }
+python3 -c 'import json,sys; assert "differential-review" in json.load(open(sys.argv[1]))' "$FR/.install-state.json" \
+  || fail "the retry did not record the reinstalled plugin"
+grep -q '^Done\.' "$T/full.out" || fail "the retry did not finish with Done"
+ok "a failed plugin install is reported, the run finishes, exits 1 naming it and the retry, and the retry installs it"
 
 # ---------------------------------------------------------------- bootstrap.sh --dry-run
 H4="$T/home4"; mkdir -p "$H4"; echo '{"theme":"light"}' > "$H4/settings.json"

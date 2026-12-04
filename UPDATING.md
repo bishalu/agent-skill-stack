@@ -55,6 +55,9 @@ right move is to delete the override from `curation.json` rather than keep carry
 skill curation dropped), updates the marketplaces, reinstalls plugins whose fingerprint
 changed and uninstalls curated plugins that were dropped, writes the routing block in
 `~/.claude/CLAUDE.md`, and merges the managed settings, including the listing tiers.
+A plugin that fails to install is named and skipped, and the rest of the run still
+happens. The run then exits non-zero with a list of the failed plugins, and rerunning
+`install.sh` retries each of them.
 
 Its last step is `scripts/check-listing.py`, which measures the skill listing the model
 will see. A sync can grow it: Compound Engineering adds a skill, an upstream lengthens a
