@@ -276,8 +276,11 @@ for d in "$R"/build/skills/*/; do
   t="$G/skills/$n"
   if [ -L "$t" ]; then rm "$t"
   elif [ -e "$t" ]; then
-    mv "$t" "$t.pre-stack.$(date +%Y%m%d%H%M%S)"
-    echo "   moved aside existing $n"
+    # Out of skills/, not beside the link: a moved-aside copy left there still has its
+    # SKILL.md and would load as a second skill of the same name.
+    mkdir -p "$G/skills-archive"
+    mv "$t" "$G/skills-archive/$n.pre-stack.$(date +%Y%m%d%H%M%S)"
+    echo "   moved your existing $n to $G/skills-archive/"
   fi
   ln -s "${d%/}" "$t"
   echo "   $n"

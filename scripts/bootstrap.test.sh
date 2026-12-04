@@ -338,6 +338,33 @@ set +e; CLAUDE_HOME="$H10" "$R/scripts/install.sh" --bogus >/dev/null 2>&1; rc=$
 [ "$rc" = 2 ] || fail "install.sh --bogus exited $rc, want 2"
 ok "install.sh rejects --dry-run alone and an unknown flag"
 
+# ---------------------------------------------------------------- full install, offline
+# A fake claude records the plugin commands, so the linking and retirement steps run end to
+# end on a copy of the repo without touching a real plugin cache.
+[ -d "$R/build/skills" ] || fail "build/ missing; run scripts/build.py before this test"
+FR="$T/full-repo"; mkdir -p "$FR"; cp -a "$R/scripts" "$R/src" "$R/build" "$R/curation.json" "$FR/"
+FB="$T/fake-bin"; mkdir -p "$FB"
+printf '#!/usr/bin/env bash\necho "$*" >> "$FAKE_CLAUDE_LOG"\nexit 0\n' > "$FB/claude"; chmod +x "$FB/claude"
+HF="$T/home-full"; mkdir -p "$HF/skills/mc" "$HF/plugins"
+printf -- '---\nname: mc\n---\nthe owner copy\n' > "$HF/skills/mc/SKILL.md"
+OLD="$T/old-stack"; mkdir -p "$OLD/build/skills/vercel-optimize"; echo '{}' > "$OLD/curation.json"
+ln -s "$OLD/build/skills/vercel-optimize" "$HF/skills/vercel-optimize"
+mkdir -p "$T/owner-skill"; ln -s "$T/owner-skill" "$HF/skills/owner-skill"
+printf '{"plugins": {"fp-check@trailofbits-curated": [{}], "differential-review@trailofbits-curated": [{}], "keep-me@elsewhere": [{}]}}\n' \
+  > "$HF/plugins/installed_plugins.json"
+PATH="$FB:$PATH" FAKE_CLAUDE_LOG="$T/claude.log" CLAUDE_HOME="$HF" "$FR/scripts/install.sh" >"$T/full.out" 2>&1 \
+  || { cat "$T/full.out"; fail "a full install with a fake claude exited non-zero"; }
+[ "$(readlink "$HF/skills/mc")" = "$FR/build/skills/mc" ] || fail "mc is not linked to the build"
+[ -z "$(find "$HF/skills" -mindepth 1 -maxdepth 1 ! -type l)" ] || fail "a real directory is left in skills/: $(find "$HF/skills" -mindepth 1 -maxdepth 1 ! -type l)"
+compgen -G "$HF/skills-archive/mc.pre-stack.*/SKILL.md" >/dev/null || fail "the owner's mc was not moved to skills-archive/"
+ok "linking over a real mc directory archives it outside skills/, so only the link loads"
+
+[ ! -e "$HF/skills/vercel-optimize" ] && [ ! -L "$HF/skills/vercel-optimize" ] || fail "a link to a skill the build dropped survived"
+[ -L "$HF/skills/owner-skill" ] || fail "the owner's own link was removed"
+grep -q 'fp-check@trailofbits-curated uninstalled' "$T/full.out" || { cat "$T/full.out"; fail "a dropped curated plugin was not uninstalled"; }
+! grep -q 'uninstall keep-me@elsewhere' "$T/claude.log" || fail "a plugin from another marketplace was uninstalled"
+ok "a dropped skill's link and a dropped curated plugin are retired; the owner's link and plugins stay"
+
 # ---------------------------------------------------------------- bootstrap.sh --dry-run
 H4="$T/home4"; mkdir -p "$H4"; echo '{"theme":"light"}' > "$H4/settings.json"
 before="$(find "$H4" -type f -exec sha256sum {} + | sort)"
