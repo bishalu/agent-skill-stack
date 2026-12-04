@@ -4,7 +4,7 @@
   "runs": 1,
   "cases": 41,
   "sessions": 41,
-  "passRate": 0.976,
+  "passRate": 0.951,
   "duplicateOwnerRuns": 0,
   "costUsd": 6.76,
   "listingChars": 21569,
@@ -1162,7 +1162,7 @@
         "decisions"
       ],
       "prompt": "Should lib/auth.ts keep the hardcoded JWT fallback or fail closed when the env var is missing? also /mc",
-      "passed": 1,
+      "passed": 0,
       "runs": 1,
       "duplicate_owner_runs": 0,
       "runs_detail": [
@@ -1175,11 +1175,13 @@
             "ce-pov"
           ],
           "duplicate_owner": false,
-          "owner_ok": true,
+          "owner_ok": false,
           "missing_support": [],
           "forbidden_fired": [],
-          "unexpected": [],
-          "pass": true,
+          "unexpected": [
+            "ce-pov"
+          ],
+          "pass": false,
           "error": null
         }
       ]
