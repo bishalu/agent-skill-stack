@@ -112,10 +112,6 @@ checks() {
   local refs
   refs="$(python3 "$WT/scripts/check-doc-refs.py" "$WT" 2>&1)" \
     || { printf '%s\n' "$refs"; fail "A doc cites a path that does not exist (listed above as dead). Fix the reference or restore the file."; }
-  if printf '%s\n' "$@" | grep -q '^\.claude/hooks/'; then
-    step "agent guard (refuses commands that skip the gate)"
-    python3 -I "$WT/.claude/hooks/test_guard_bash.py"
-  fi
 }
 
 [ -f "$L/baseline_guard.py" ] || fail "lintel is missing. Run: git submodule update --init" hooks
@@ -141,6 +137,10 @@ if [ "${1:-}" != "--pre-push" ]; then
     || fail "gitleaks found a secret in the staged changes. Unstage it and keep it out of git. A deliberate test fixture line ends with a gitleaks:allow comment."
   worktree "$snapshot"
   checks HEAD "$snapshot" "${staged[@]}"
+  if printf '%s\n' "${staged[@]}" | grep -q '^\.claude/hooks/'; then
+    step "agent guard (refuses commands that skip the gate)"
+    python3 -I "$WT/.claude/hooks/test_guard_bash.py"
+  fi
   printf '\nAll checks passed.\n'
   exit 0
 fi
