@@ -458,3 +458,29 @@ def test_the_pre_push_hook_passes_a_clean_merge_of_main_to_the_suites(repo: Path
     done = push(repo, "HEAD")
     assert refused(done, "build/ is missing"), done.stdout + done.stderr
     assert "merges in the push" in done.stdout + done.stderr
+
+
+def dated(repo: Path, of: str, parents: list[str], when: int) -> str:
+    """A commit with of's tree and these parents, committed at unix time when (a skewed clock, as git allows)."""
+    tree = git(repo, "rev-parse", f"{of}^{{tree}}").stdout.strip()
+    stamp = f"test <test@example.com> {when} +0000"
+    text = f"tree {tree}\n" + "".join(f"parent {p}\n" for p in parents) + f"author {stamp}\ncommitter {stamp}\n\n{of}\n"
+    return feed(repo, text, "hash-object", "-t", "commit", "-w", "--stdin")
+
+
+def test_the_pre_push_hook_judges_from_the_oldest_pushed_commit_whatever_the_dates(repo: Path, remote: Path) -> None:
+    """A gate edit with a later date than a child of it must not become the base the push is judged from."""
+    start = head(repo)
+    publish(repo, remote, start)
+    commit_on(repo, "p", start, {GATE: tightened(repo, GATE)}, owner=True)
+    commit_on(repo, "q", "p", {"UPDATING.md": (repo / "UPDATING.md").read_text() + "\nMore words.\n"})
+    commit_on(repo, "s", "p", {"CONCEPTS.md": (repo / "CONCEPTS.md").read_text() + "\nMore words.\n"})
+    git(repo, "checkout", "-q", "-B", "m", "q")
+    assert git(repo, "merge", "-q", "--no-edit", "s").returncode == 0
+    gate_edit = dated(repo, "p", [start], 1_900_000_000)
+    after = dated(repo, "q", [gate_edit], 1_900_000_100)
+    long_ago = dated(repo, "s", [gate_edit], 946_684_800)
+    tip = dated(repo, "m", [after, long_ago], 1_900_000_200)
+    done = push(repo, tip)
+    assert f"pushed commits {gate_edit[:7]}.." in done.stdout + done.stderr, done.stdout + done.stderr
+    assert refused(done, "scripts/gate changed"), done.stdout + done.stderr
