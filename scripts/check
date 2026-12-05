@@ -6,6 +6,7 @@
 #   ./scripts/check              commit tier: the staged changes
 #   ./scripts/check --pre-push   push tier: each pushed commit, then the fast suites (git passes the refs on stdin)
 set -euo pipefail
+unset GIT_DIR GIT_WORK_TREE GIT_PREFIX
 ROOT="$(git rev-parse --show-toplevel)"
 cd "$ROOT"
 COMMON="$(git rev-parse --path-format=absolute --git-common-dir)"
@@ -21,6 +22,7 @@ ZERO=0000000000000000000000000000000000000000
 
 step() { printf '\n== %s\n' "$*"; }
 fail() { printf '%s\nSee AGENTS.md#%s\n' "$1" "${2:-when-a-check-blocks-you}"; exit 1; }
+owner() { [ "${LINTEL_OWNER:-}" = 1 ]; }
 
 hooks_path_unset() {
   [ -z "$(git config core.hooksPath || true)" ] \
@@ -50,7 +52,7 @@ install() {
       fail "$path exists and is not this gate's hook. Move it aside, then rerun ./scripts/check --install" hooks
     fi
     arg=""; [ "$hook" = pre-push ] && arg=" --pre-push"
-    printf '#!/usr/bin/env bash\n# Installed by ./scripts/check --install. A branch without scripts/check is not gated.\nroot="$(git rev-parse --show-toplevel)"\n[ -x "$root/scripts/check" ] || exit 0\nexec "$root/scripts/check"%s\n' "$arg" > "$path"
+    printf '#!/usr/bin/env bash\n# Installed by ./scripts/check --install. A branch whose HEAD has no scripts/check is not gated.\nroot="$(git rev-parse --show-toplevel)"\ngit cat-file -e HEAD:scripts/check 2>/dev/null || exit 0\n[ -x "$root/scripts/check" ] || { echo "scripts/check is missing or not executable, so this %s is not checked. Restore it: git checkout HEAD -- scripts/check. See AGENTS.md#hooks"; exit 1; }\nexec "$root/scripts/check"%s\n' "$hook" "$arg" > "$path"
     chmod +x "$path"
     echo "installed $path"
   done
@@ -90,6 +92,38 @@ suite() {
   fail "$name failed. Run it alone from the repo root for the full output: $*"
 }
 
+# own_paths TIP [PARENT...]: the paths TIP changes relative to every one of its parents, so for a merge only what the
+# merge itself changed, not what it brought in from the other side.
+own_paths() {
+  local tip="$1" acc p
+  shift
+  [ $# -gt 0 ] || { git ls-tree -r --name-only "$tip"; return; }
+  acc="$(git diff --name-only --no-renames "$1" "$tip" | sort -u)"
+  shift
+  for p in "$@"; do
+    acc="$(comm -12 <(printf '%s\n' "$acc") <(git diff --name-only --no-renames "$p" "$tip" | sort -u))"
+  done
+  printf '%s\n' "$acc" | sed '/^$/d'
+}
+
+# judged_base REF TIP < PATHS: a commit with TIP's tree, except that PATHS keep REF's content (or are absent where REF
+# has none). Checking TIP against it judges exactly PATHS, so changes merged in from elsewhere are not judged again.
+judged_base() {
+  local ref="$1" tip="$2" idx p entry
+  idx="$(mktemp -u)"
+  GIT_INDEX_FILE="$idx" git read-tree "$tip"
+  while IFS= read -r p; do
+    entry="$(git ls-tree "$ref" -- "$p")"
+    if [ -n "$entry" ]; then
+      GIT_INDEX_FILE="$idx" git update-index --add --cacheinfo "$(printf '%s' "$entry" | awk '{print $1 "," $3}'),$p"
+    else
+      GIT_INDEX_FILE="$idx" git update-index --force-remove -- "$p"
+    fi
+  done
+  git commit-tree "$(GIT_INDEX_FILE="$idx" git write-tree)" -p "$ref" -m "scripts/check: the changes being judged"
+  rm -f "$idx"
+}
+
 # A detached worktree of REF in $WT, with this checkout's lintel (and build/, for the suites) linked in.
 worktree() {
   WT="$(mktemp -d)/tree"
@@ -104,6 +138,12 @@ worktree() {
 checks() {
   local base="$1" head="$2"; shift 2
   local py=()
+  local own
+  for own in scripts/gate .shellcheckrc; do
+    [ -n "$(git diff --name-only "$base" "$head" -- "$own")" ] || continue
+    owner || fail "$own changed, and it decides what the gate accepts, so it needs the owner (LINTEL_OWNER=1). Restore it: git checkout $base -- $own" baselines
+    echo "LINTEL_OWNER=1 allowed: $own changed"
+  done
   for f in "$@"; do case "$f" in *.py|*.pyi) py+=("$f") ;; esac; done
   step "ruff (lintel base; baseline: ruff.toml per-file ignores)"
   if [ ${#py[@]} -gt 0 ]; then
@@ -118,14 +158,18 @@ checks() {
     python3 -I "$WT/scripts/gate/baseline.py" check --root "$WT" "$@"
   fi
   step "shell scripts are all scanned"
-  (cd "$WT" && python3 -I "$L/shell_coverage.py")
+  (cd "$WT" && python3 -I "$L/shell_coverage.py") \
+    || fail "A shell script above is not scanned. Add its name to languageGlobs.bash in sgconfig.yml (needs the owner)." checks
   step "doc references resolve (scripts/check-doc-refs.py)"
   local refs
   refs="$(python3 "$WT/scripts/check-doc-refs.py" "$WT" 2>&1)" \
     || { printf '%s\n' "$refs"; fail "A doc cites a path that does not exist (listed above as dead). Fix the reference or restore the file."; }
 }
 
-[ -f "$L/baseline_guard.py" ] || fail "lintel is missing. Run: git submodule update --init" hooks
+if [ ! -f "$L/baseline_guard.py" ]; then
+  [ "${1:-}" = "--install" ] || fail "lintel is missing. Run: ./scripts/check --install" hooks
+  git submodule update --init .lint-config
+fi
 if [ "${1:-}" = "--install" ]; then install; exit 0; fi
 
 step "git hooks installed"
@@ -137,19 +181,29 @@ done
 
 if [ "${1:-}" != "--pre-push" ]; then
   git rev-parse --verify -q HEAD >/dev/null || exit 0
-  snapshot="$(git commit-tree "$(git write-tree)" -p HEAD -m "scripts/check snapshot of the index")"
+  tree="$(git write-tree)"
+  base="$(git rev-parse HEAD)"
+  merging="$(git rev-parse --git-path MERGE_HEAD)"
+  if [ -f "$merging" ]; then
+    mapfile -t merged < "$merging"
+    tip="$(git commit-tree "$tree" -p HEAD -m "scripts/check merge result")"
+    base="$(own_paths "$tip" HEAD "${merged[@]}" | judged_base HEAD "$tip")"
+  fi
+  snapshot="$(git commit-tree "$tree" -p "$base" -m "scripts/check snapshot of the index")"
   unset GIT_INDEX_FILE
-  mapfile -t staged < <(changed_files HEAD "$snapshot")
-  step "baselines only shrink, suppressions carry a reason and expiry, lint config needs the owner (staged vs HEAD)"
-  python3 -I "$L/baseline_guard.py" --base HEAD --head "$snapshot"
+  mapfile -t staged < <(changed_files "$base" "$snapshot")
+  step "baselines only shrink, suppressions carry a reason and expiry, lint config needs the owner (staged vs HEAD; for a merge, only its own changes)"
+  python3 -I "$L/baseline_guard.py" --base "$base" --head "$snapshot" \
+    || fail "Fix the code instead of loosening lint config or adding a suppression; that change needs the owner (LINTEL_OWNER=1)." baselines
   step "secrets in the staged diff (gitleaks)"
-  leaks --pre-commit --staged \
+  leaks --log-opts="$base..$snapshot" \
     || fail "gitleaks found a secret in the staged changes. Unstage it and keep it out of git. A deliberate test fixture line ends with a gitleaks:allow comment."
   worktree "$snapshot"
-  checks HEAD "$snapshot" "${staged[@]}"
+  checks "$base" "$snapshot" "${staged[@]}"
   if printf '%s\n' "${staged[@]}" | grep -q '^\.claude/hooks/'; then
     step "agent guard (refuses commands that skip the gate)"
-    python3 -I "$WT/.claude/hooks/test_guard_bash.py"
+    python3 -I "$WT/.claude/hooks/test_guard_bash.py" \
+    || fail "The agent guard's tests failed. Run: python3 -I .claude/hooks/test_guard_bash.py"
   fi
   printf '\nAll checks passed.\n'
   exit 0
@@ -160,14 +214,16 @@ refs=""
 [ -t 0 ] || refs="$(cat)"
 [ -n "$refs" ] || refs="HEAD $(git rev-parse HEAD) HEAD $ZERO"
 pushed=0
-while read -r _ local_sha _ remote_sha; do
+while read -r _ local_sha _ remote_sha <&3; do
   [ "$local_sha" = "$ZERO" ] && continue
   new="$(git rev-list "$local_sha" --not --remotes | tail -1)"
   [ -n "$new" ] || continue
   pushed=1
   base="$(git rev-parse -q --verify "$new^" || git hash-object -t tree /dev/null)"
   step "pushed commits $(git rev-parse --short "$new")..$(git rev-parse --short "$local_sha"): baselines, suppressions, lint config"
-  PRE_COMMIT_FROM_REF="$remote_sha" PRE_COMMIT_TO_REF="$local_sha" python3 -I "$L/baseline_guard.py" --pre-push
+  git cat-file -e "$remote_sha^{commit}" 2>/dev/null || remote_sha=$ZERO
+  PRE_COMMIT_FROM_REF="$remote_sha" PRE_COMMIT_TO_REF="$local_sha" python3 -I "$L/baseline_guard.py" --pre-push \
+    || fail "A pushed commit loosens lint config or adds a suppression without the owner (LINTEL_OWNER=1). Fix it in a new commit." baselines
   step "secrets in the pushed commits (gitleaks)"
   leaks --log-opts="$local_sha --not --remotes" \
     || fail "gitleaks found a secret in a pushed commit. Rewrite that commit locally before pushing."
@@ -178,17 +234,25 @@ while read -r _ local_sha _ remote_sha; do
     || fail "The pushed commit pins a different lintel than .lint-config holds. Run: git submodule update" hooks
   [ -d "$ROOT/build/skills" ] \
     || fail "build/ is missing, and bootstrap.test.sh installs from it. Run: python3 scripts/build.py" hooks
+  if [ -n "$(git rev-list --min-parents=2 "$local_sha" --not --remotes)" ]; then
+    step "merges in the push: lint config and suppressions in what the pushed commits changed themselves"
+    base="$(git rev-list --parents "$local_sha" --not --remotes | while read -r -a commit; do own_paths "${commit[@]}"; done \
+      | sort -u | judged_base "$base" "$local_sha")"
+    python3 -I "$L/baseline_guard.py" --base "$base" --head "$local_sha" \
+      || fail "A pushed merge loosens lint config or adds a suppression without the owner (LINTEL_OWNER=1). Fix it in a new commit." baselines
+  fi
   worktree "$local_sha"
   ln -s "$ROOT/build" "$WT/build"
   mapfile -t changed < <(changed_files "$base" "$local_sha")
   checks "$base" "$local_sha" "${changed[@]}"
   step "agent guard (refuses commands that skip the gate)"
-  python3 -I "$WT/.claude/hooks/test_guard_bash.py"
+  python3 -I "$WT/.claude/hooks/test_guard_bash.py" \
+    || fail "The agent guard's tests failed. Run: python3 -I .claude/hooks/test_guard_bash.py"
   suite "htr tests" python3 src/host-ticket-runner/htr_test.py
   suite "install and bootstrap tests" bash scripts/bootstrap.test.sh
   suite "skill listing tests" bash scripts/check-listing.test.sh
   suite "pytest over scripts/ and eval/rescore_test.py" "${PYTEST[@]}" -q -p no:cacheprovider scripts eval/rescore_test.py
   git worktree remove --force "$WT"; trap - EXIT
-done <<< "$refs"
+done 3<<< "$refs"
 [ "$pushed" = 1 ] || echo "Nothing new to push."
 printf '\nAll checks passed.\n'

@@ -17,6 +17,7 @@
       "Edit(scripts/check)",
       "Edit(scripts/gate/**)",
       "Edit(.lintel-baseline.json)",
+      "Edit(.shellcheckrc)",
       "Edit(.claude/settings*.json)",
       "Edit(.claude/hooks/**)",
       "Edit(.claude/skills/**)",

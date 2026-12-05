@@ -124,3 +124,10 @@ def test_a_malformed_baseline_says_how_to_restore_it(repo: Path) -> None:
     out = gate(repo, "check", "run.sh")
     assert out.returncode != 0
     assert f"git checkout HEAD -- {BASELINE}" in out.stderr + out.stdout
+
+
+def test_an_extensionless_script_with_a_shell_shebang_is_shellchecked(repo: Path) -> None:
+    (repo / "tool").write_text(UNUSED_VAR)
+    out = gate(repo, "check", "tool")
+    assert out.returncode == 1
+    assert "tool: SC2034 0 -> 1" in out.stdout

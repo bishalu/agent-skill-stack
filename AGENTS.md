@@ -8,7 +8,7 @@ what.
 ## Commands
 | Do | Run |
 |---|---|
-| Set up (once per clone) | `git submodule update --init && ./scripts/check --install` |
+| Set up (once per clone) | `./scripts/check --install` (also fetches lintel into `.lint-config`) |
 | **Before saying "done"** | `./scripts/check` (the commit hook runs the same), then `./scripts/check --pre-push` |
 | Build `build/` | `python3 scripts/build.py` (needs `upstream/`, which `./scripts/sync.sh` fetches) |
 | Upstream update | [UPDATING.md](UPDATING.md) |
@@ -39,14 +39,17 @@ Findings that existed when lintel was adopted are recorded in config, never in t
 - `eval/fixture/` is bait code for the routing eval and is never linted.
 
 ## Hooks
-`./scripts/check --install` writes plain `pre-commit` and `pre-push` hooks into `.git/hooks` and fetches the
-pinned tools (Ruff, ast-grep, shellcheck, pytest through `uvx`; gitleaks into git's common dir). They are not the
-pre-commit framework, which stashes unstaged changes while it runs. A branch without `scripts/check` is not gated.
+`./scripts/check --install` writes plain `pre-commit` and `pre-push` hooks into `.git/hooks` and fetches the pinned
+tools (Ruff, ast-grep, shellcheck, pytest through `uvx`; gitleaks into git's common dir). They are not the
+pre-commit framework, which stashes unstaged changes while it runs. A branch whose HEAD has no `scripts/check` is
+not gated; on one that has it, a missing or non-executable `scripts/check` blocks the commit. A merge is judged only
+on what it changes itself: content equal to either parent's was already checked on that side, so merging `main` in
+needs no owner, while a conflict resolution is checked like any edit.
 
 ## When a check blocks you
 Read the error: it says what to do and links back here. Fix the code. A deliberate secret-shaped test fixture line
-ends with a `gitleaks:allow` comment. Baseline entries, suppressions, lint config, `scripts/check`,
-`scripts/gate/` and anything under `.claude/` need the owner, who approves with `LINTEL_OWNER=1`; agents never set
+ends with a `gitleaks:allow` comment. Baseline entries, suppressions, lint config, `scripts/check`, `scripts/gate/`,
+`.shellcheckrc` and anything under `.claude/` need the owner, who approves with `LINTEL_OWNER=1`; agents never set
 it or skip hooks (`.claude/hooks/guard_bash.py` refuses `--no-verify`, `SKIP=` and the rest). If a rule is wrong,
 say so, so it gets fixed in [lintel](https://github.com/bishalu/lintel/blob/v0.2.1/python/README.md).
 
