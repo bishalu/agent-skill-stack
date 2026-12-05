@@ -499,3 +499,22 @@ def test_the_pre_push_hook_refuses_a_stale_copy_restored_after_a_clean_merge_of_
     publish(repo, remote, "trunk")
     done = push(repo, tip)
     assert refused(done, "scripts/gate changed"), done.stdout + done.stderr
+
+
+@pytest.mark.parametrize("renamer", ["trunk", "feature"])
+def test_merging_main_where_one_side_renamed_a_gate_file_the_other_edited_needs_no_owner(
+        repo: Path, renamer: str) -> None:
+    start = head(repo)
+    old, new = "scripts/gate/rename_probe.py", "scripts/gate/renamed_probe.py"
+    lines = [f"VALUE_{i} = {i}\n" for i in range(30)]
+    commit_on(repo, "rename-base", start, {old: "".join(lines)}, owner=True)
+    edited = {old: "VALUE_ZERO = 0\n" + "".join(lines[1:])}
+    git(repo, "checkout", "-q", "-B", renamer, "rename-base")
+    git(repo, "mv", old, new)
+    assert git(repo, "commit", "-qm", "rename", owner=True).returncode == 0
+    commit_on(repo, "feature" if renamer == "trunk" else "trunk", "rename-base", edited, owner=True)
+    git(repo, "checkout", "-q", "-f", "feature")
+    merge_in(repo, "trunk")
+    assert (repo / new).read_text().startswith("VALUE_ZERO = 0\n") and not (repo / old).exists()
+    done = git(repo, "commit", "-q", "--no-edit")
+    assert done.returncode == 0, done.stdout + done.stderr

@@ -25,6 +25,7 @@ unchecked. Exits non-zero, printing nothing on stdout, when git cannot answer.
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -60,10 +61,12 @@ def own(commit: str, parents: list[str], ref: str) -> dict[bytes, list[str]]:
     if len(parents) == 2 and base != EMPTY_TREE:
         out = git("merge-tree", "--write-tree", "--name-only", "--no-messages", "-z", *parents, ok=(0, 1))
         tree, *conflicted = out.split(b"\0")
-        # Only what git's merge holds: a file it moved aside (a directory in its way) is absent there under its name,
-        # and a clean deletion needs no help, as the commit equals the one parent that moved it.
-        kept = paths("ls-tree", "-r", "--name-only", tree.decode())
-        clean = ((moved[0] | moved[1]) & kept) - set(conflicted) - differences(tree.decode(), commit)
+        # A file git moved aside to NAME~PARENT (a directory in its way) is absent from its merge under NAME, as if
+        # cleanly deleted, so NAME is no clean change. A file it renamed is absent under its old name, and is one.
+        aside = re.compile(rb"(.+)~(?:" + b"|".join(re.escape(p.encode()) for p in parents) + rb")(?:_\d+)?")
+        names = set(conflicted) | paths("ls-tree", "-r", "--name-only", tree.decode())
+        moved_aside = {found[1] for name in names if (found := aside.fullmatch(name))}
+        clean = (moved[0] | moved[1]) - set(conflicted) - moved_aside - differences(tree.decode(), commit)
     changed: dict[bytes, list[str]] = {}
     for path in set().union(*diffs) - clean:
         movers = [i for i, m in enumerate(moved) if path in m] or range(len(parents))
