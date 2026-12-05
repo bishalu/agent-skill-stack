@@ -65,7 +65,7 @@
  "src/milestone-supervisor/run-milestones.sh": {
   "SC1010": 3,
   "SC2034": 5,
-  "SC2218": 1
+  "SC2218": 0
  },
  "src/milestone-supervisor/run-milestones.test.sh": {
   "SC2115": 1
