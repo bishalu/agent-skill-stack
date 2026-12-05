@@ -10,8 +10,10 @@ ROOT="$(git rev-parse --show-toplevel)"
 cd "$ROOT"
 COMMON="$(git rev-parse --path-format=absolute --git-common-dir)"
 L=.lint-config/python
-RUFF=(uvx --offline -q ruff@0.17.6)
-PYTEST=(uvx --offline -q pytest@8.4.2)
+RUFF_PIN=ruff@0.17.6
+PYTEST_PIN=pytest@8.4.2
+RUFF=(uvx --offline -q "$RUFF_PIN")
+PYTEST=(uvx --offline -q "$PYTEST_PIN")
 GITLEAKS_VERSION=8.30.1
 GITLEAKS_SHA256=551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
 TOOLS="$COMMON/lintel-tools"
@@ -19,6 +21,16 @@ ZERO=0000000000000000000000000000000000000000
 
 step() { printf '\n== %s\n' "$*"; }
 fail() { printf '%s\nSee AGENTS.md#%s\n' "$1" "${2:-when-a-check-blocks-you}"; exit 1; }
+
+hooks_path_unset() {
+  [ -z "$(git config core.hooksPath || true)" ] \
+    || fail "core.hooksPath is set, so hooks in .git/hooks never run. Ask the owner to run: git config --unset core.hooksPath" hooks
+}
+
+# The files that differ between two commits, as checked: added, copied, modified or renamed, without the lintel pin.
+changed_files() {
+  git diff --name-only --no-renames --diff-filter=ACMR "$1" "$2" | grep -vx '.lint-config' || true
+}
 
 gitleaks_bin() {
   if command -v gitleaks >/dev/null && gitleaks version 2>/dev/null | grep -q "$GITLEAKS_VERSION"; then
@@ -31,8 +43,7 @@ gitleaks_bin() {
 }
 
 install() {
-  [ -z "$(git config core.hooksPath || true)" ] \
-    || fail "core.hooksPath is set, so hooks in .git/hooks never run. Ask the owner to run: git config --unset core.hooksPath" hooks
+  hooks_path_unset
   for hook in pre-commit pre-push; do
     path="$(git rev-parse --path-format=absolute --git-path "hooks/$hook")"
     if [ -e "$path" ] && ! grep -qs "scripts/check" "$path"; then
@@ -43,10 +54,10 @@ install() {
     chmod +x "$path"
     echo "installed $path"
   done
-  uvx -q ruff@0.17.6 --version
+  uvx -q "$RUFF_PIN" --version
   uvx -q --from ast-grep-cli==0.51.3 ast-grep --version
   uvx -q --from shellcheck-py==0.11.0.1 shellcheck --version | sed -n 2p
-  uvx -q pytest@8.4.2 --version
+  uvx -q "$PYTEST_PIN" --version
   if ! (gitleaks_bin) >/dev/null 2>&1; then
     case "$(uname -s)-$(uname -m)" in
       Linux-x86_64) asset="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz" ;;
@@ -118,8 +129,7 @@ checks() {
 if [ "${1:-}" = "--install" ]; then install; exit 0; fi
 
 step "git hooks installed"
-[ -z "$(git config core.hooksPath || true)" ] \
-  || fail "core.hooksPath is set, so the hooks never run. Ask the owner to run: git config --unset core.hooksPath" hooks
+hooks_path_unset
 for hook in pre-commit pre-push; do
   grep -qs "scripts/check" "$(git rev-parse --git-path "hooks/$hook")" \
     || fail "The $hook hook is not installed, so nothing stops a bad commit or push. Run: ./scripts/check --install" hooks
@@ -129,7 +139,7 @@ if [ "${1:-}" != "--pre-push" ]; then
   git rev-parse --verify -q HEAD >/dev/null || exit 0
   snapshot="$(git commit-tree "$(git write-tree)" -p HEAD -m "scripts/check snapshot of the index")"
   unset GIT_INDEX_FILE
-  mapfile -t staged < <(git diff --name-only --no-renames --diff-filter=ACMR HEAD "$snapshot" | grep -vx '.lint-config' || true)
+  mapfile -t staged < <(changed_files HEAD "$snapshot")
   step "baselines only shrink, suppressions carry a reason and expiry, lint config needs the owner (staged vs HEAD)"
   python3 -I "$L/baseline_guard.py" --base HEAD --head "$snapshot"
   step "secrets in the staged diff (gitleaks)"
@@ -170,7 +180,7 @@ while read -r _ local_sha _ remote_sha; do
     || fail "build/ is missing, and bootstrap.test.sh installs from it. Run: python3 scripts/build.py" hooks
   worktree "$local_sha"
   ln -s "$ROOT/build" "$WT/build"
-  mapfile -t changed < <(git diff --name-only --no-renames --diff-filter=ACMR "$base" "$local_sha" | grep -vx '.lint-config' || true)
+  mapfile -t changed < <(changed_files "$base" "$local_sha")
   checks "$base" "$local_sha" "${changed[@]}"
   step "agent guard (refuses commands that skip the gate)"
   python3 -I "$WT/.claude/hooks/test_guard_bash.py"

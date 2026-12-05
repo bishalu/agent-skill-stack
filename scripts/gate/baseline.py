@@ -27,13 +27,14 @@ import os
 import re
 import subprocess
 import sys
-from collections import Counter
 from pathlib import Path
 from typing import NamedTuple
 
 BASELINE = ".lintel-baseline.json"
-AST_GREP = ["uvx", "--offline", "-q", "--from", "ast-grep-cli==0.51.3", "ast-grep"]
-SHELLCHECK = ["uvx", "--offline", "-q", "--from", "shellcheck-py==0.11.0.1", "shellcheck", "-S", "warning"]
+AST_GREP_PIN = "ast-grep-cli==0.51.3"
+SHELLCHECK_PIN = "shellcheck-py==0.11.0.1"
+AST_GREP = ["uvx", "--offline", "-q", "--from", AST_GREP_PIN, "ast-grep"]
+SHELLCHECK = ["uvx", "--offline", "-q", "--from", SHELLCHECK_PIN, "shellcheck", "-S", "warning"]
 SKIP = ("eval/fixture/", ".lint-config/")
 SHELL_SHEBANG = re.compile(rb"#!.*\b(?:ba|da|k|z)?sh\b")
 HELP = "See AGENTS.md#baselines"
@@ -54,7 +55,7 @@ class Finding(NamedTuple):
         start = rng.get("start") if isinstance(rng, dict) else None
         if not (isinstance(raw, dict) and isinstance(start, dict) and isinstance(start.get("line"), int)
                 and isinstance(raw.get("file"), str) and isinstance(raw.get("ruleId"), str)):
-            raise ValueError(f"unexpected ast-grep output; is ast-grep-cli 0.51.3 installed? {INSTALL}")
+            raise ValueError(f"unexpected ast-grep output; is {AST_GREP_PIN} installed? {INSTALL}")
         if raw.get("severity") != "error":
             return None
         return cls(raw["file"].removeprefix("./"), raw["ruleId"], start["line"] + 1)
@@ -68,7 +69,7 @@ class ShellcheckReport:
         if not isinstance(comments, list) or not all(
                 isinstance(c, dict) and isinstance(c.get("file"), str) and isinstance(c.get("line"), int)
                 and isinstance(c.get("code"), int) for c in comments):
-            raise ValueError(f"unexpected shellcheck output; is shellcheck-py 0.11.0.1 installed? {INSTALL}")
+            raise ValueError(f"unexpected shellcheck output; is {SHELLCHECK_PIN} installed? {INSTALL}")
         return [Finding(c["file"].removeprefix("./"), f"SC{c['code']}", c["line"]) for c in comments]
 
 
@@ -100,9 +101,13 @@ def is_shell(root: Path, path: str) -> bool:
         return bool(SHELL_SHEBANG.match(f.readline()))
 
 
+def scannable(root: Path, paths: list[str]) -> list[str]:
+    return [p for p in paths if not p.startswith(SKIP) and (root / p).is_file()]
+
+
 def scan(root: Path, paths: list[str]) -> Found:
     """The line numbers of each (file, rule) finding under root."""
-    paths = [p for p in paths if not p.startswith(SKIP) and (root / p).is_file()]
+    paths = scannable(root, paths)
     found: Found = {}
     if not paths:
         return found
@@ -126,8 +131,10 @@ def parse(text: str) -> Counts:
 
 
 def load(root: Path) -> Counts:
-    path = root / BASELINE
-    return parse(path.read_text()) if path.exists() else {}
+    try:
+        return parse((root / BASELINE).read_text())
+    except FileNotFoundError:
+        return {}
 
 
 def save(root: Path, baseline: Counts) -> None:
@@ -138,23 +145,25 @@ def save(root: Path, baseline: Counts) -> None:
 def check(root: Path, files: list[str]) -> int:
     baseline = load(root)
     found = scan(root, files)
-    grew, shrank = [], []
-    for file in files:
-        if file.startswith(SKIP) or not (root / file).is_file():
-            continue
+    rules_found: dict[str, set[str]] = {}
+    for file, rule in found:
+        rules_found.setdefault(file, set()).add(rule)
+    grew: list[str] = []
+    shrank: set[str] = set()
+    for file in scannable(root, files):
         allowed = baseline.get(file, {})
-        for rule in sorted(set(allowed) | {r for f, r in found if f == file}):
+        for rule in sorted(set(allowed) | rules_found.get(file, set())):
             lines, before = found.get((file, rule), []), allowed.get(rule, 0)
             if len(lines) > before:
                 grew.append(f"{file}: {rule} {before} -> {len(lines)} (lines {', '.join(map(str, lines))})")
             elif len(lines) < before:
-                shrank.append(file)
+                shrank.add(file)
     if grew:
         sys.stdout.write("lintel and shellcheck findings above the baseline:\n  " + "\n  ".join(grew) + "\n"
                          "Fix the code: an ast-grep rule's message links its README; for an SCxxxx rule see "
                          f"https://www.shellcheck.net/wiki/<rule>. {HELP}\n")
     if shrank:
-        names = " ".join(sorted(set(shrank)))
+        names = " ".join(sorted(shrank))
         sys.stdout.write(f"Findings went down in {names}, so the baseline shrinks with them. Run:\n"
                          f"  python3 -I scripts/gate/baseline.py prune {names} && git add {BASELINE}\n{HELP}\n")
     return 1 if grew or shrank else 0
@@ -206,12 +215,13 @@ def write(root: Path) -> int:
         sys.stdout.write(f"Rewriting {BASELINE} needs the owner (LINTEL_OWNER=1). {HELP}\n")
         return 1
     out = subprocess.run(["git", "ls-files", "-z"], cwd=root, capture_output=True, check=True).stdout.decode()
-    counts = Counter({key: len(lines) for key, lines in scan(root, [p for p in out.split("\0") if p]).items()})
     baseline: Counts = {}
-    for (file, rule), n in counts.items():
-        baseline.setdefault(file, {})[rule] = n
+    total = 0
+    for (file, rule), lines in scan(root, [p for p in out.split("\0") if p]).items():
+        baseline.setdefault(file, {})[rule] = len(lines)
+        total += len(lines)
     save(root, baseline)
-    sys.stdout.write(f"{BASELINE}: {sum(counts.values())} findings in {len(baseline)} files\n")
+    sys.stdout.write(f"{BASELINE}: {total} findings in {len(baseline)} files\n")
     return 0
 
 
