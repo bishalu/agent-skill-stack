@@ -54,7 +54,7 @@ Read the error: it says what to do and links back here. Fix the code. A delibera
 ends with a `gitleaks:allow` comment. Baseline entries, suppressions, lint config, `scripts/check`, `scripts/gate/`,
 `.shellcheckrc` and anything under `.claude/` need the owner, who approves with `LINTEL_OWNER=1`; agents never set
 it or skip hooks (`.claude/hooks/guard_bash.py` refuses `--no-verify`, `SKIP=` and the rest). If a rule is wrong,
-say so, so it gets fixed in [lintel](https://github.com/bishalu/lintel/blob/v0.2.1/python/README.md).
+say so, so it gets fixed in [lintel](https://github.com/bishalu/lintel/blob/v0.2.2/python/README.md).
 
 ## Where things live
 - `src/<skill>/`: the skills this repo authors. `build.py` copies each directory into `build/skills/` byte for byte,
