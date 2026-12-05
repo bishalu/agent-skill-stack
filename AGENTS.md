@@ -43,10 +43,11 @@ Findings that existed when lintel was adopted are recorded in config, never in t
 tools (Ruff, ast-grep, shellcheck, pytest through `uvx`; gitleaks into git's common dir). They are not the
 pre-commit framework, which stashes unstaged changes while it runs. A branch whose HEAD has no `scripts/check` is
 not gated; on one that has it, a missing or non-executable `scripts/check` blocks the commit. A merge is judged only
-on what it changes itself: content equal to either parent's was already checked on that side, so merging `main` in
-needs no owner, while a conflict resolution is checked like any edit.
-Linked worktrees share these hooks; one whose `.lint-config` is not initialised uses the main worktree's when it holds
-the pinned commit, and otherwise is told to run `git submodule update --init .lint-config`.
+on what it changes itself (`scripts/gate/judged.py`): a file equal to what a parent brought in since the merge base, or
+to git's own merge of both sides, was checked on that side, so merging `main` in needs no owner. A conflict resolution,
+or taking back a copy the other side never changed, is checked like any edit.
+Linked worktrees share these hooks; one whose `.lint-config` is not initialised uses the main worktree's when that is a
+clean checkout of the pinned commit, and otherwise is told to run `git submodule update --init .lint-config`.
 
 ## When a check blocks you
 Read the error: it says what to do and links back here. Fix the code. A deliberate secret-shaped test fixture line

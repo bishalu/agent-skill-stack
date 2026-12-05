@@ -91,37 +91,10 @@ suite() {
   fail "$name failed. Run it alone from the repo root for the full output: $*"
 }
 
-# own_paths TIP [PARENT...]: the paths TIP changes relative to every one of its parents, so for a merge only what the
-# merge itself changed, not what it brought in from the other side.
-own_paths() {
-  local tip="$1" acc p
-  shift
-  [ $# -gt 0 ] || { git ls-tree -r --name-only "$tip"; return; }
-  acc="$(git diff --name-only --no-renames "$1" "$tip" | sort -u)"
-  shift
-  for p in "$@"; do
-    acc="$(comm -12 <(printf '%s\n' "$acc") <(git diff --name-only --no-renames "$p" "$tip" | sort -u))"
-  done
-  printf '%s\n' "$acc" | sed '/^$/d'
-}
-
-# judged_base REF TIP < PATHS: a commit with TIP's tree, except that PATHS keep REF's content (or are absent where REF
-# has none). Checking TIP against it judges exactly PATHS, so changes merged in from elsewhere are not judged again.
-judged_base() {
-  local ref="$1" tip="$2" idx p entry
-  idx="$(mktemp -u)"
-  GIT_INDEX_FILE="$idx" git read-tree "$tip"
-  while IFS= read -r p; do
-    entry="$(git ls-tree "$ref" -- "$p")"
-    if [ -n "$entry" ]; then
-      GIT_INDEX_FILE="$idx" git update-index --add --cacheinfo "$(printf '%s' "$entry" | awk '{print $1 "," $3}'),$p"
-    else
-      GIT_INDEX_FILE="$idx" git update-index --force-remove -- "$p"
-    fi
-  done
-  git commit-tree "$(GIT_INDEX_FILE="$idx" git write-tree)" -p "$ref" -m "scripts/check: the changes being judged"
-  rm -f "$idx"
-}
+# judged REF TIP 'COMMIT PARENT...'...: a commit with TIP's tree, except that what the listed commits changed themselves
+# keeps REF's content. Checking TIP against it judges a merge only on its own edits (scripts/gate/judged.py).
+judged() { python3 -I "$ROOT/scripts/gate/judged.py" "$@"; }
+not_judged() { fail "Could not work out what this merge changes itself (the git error is above)." checks; }
 
 # A detached worktree of REF in $WT, with this checkout's lintel (and build/, for the suites) linked in.
 worktree() {
@@ -167,14 +140,23 @@ checks() {
 
 # lintel: this checkout's .lint-config, or the main worktree's when this linked worktree has not initialised its own
 # and the main one holds the commit this worktree pins.
+# The main one counts only as its own clean checkout of that commit: a dirty copy, or a plain directory that git would
+# read as the main worktree itself, is not the pinned lintel.
+pinned_lintel() {
+  local dir="$1" pin="$2"
+  [ -n "$pin" ] && [ -f "$dir/python/baseline_guard.py" ] || return 1
+  [ "$(git -C "$dir" rev-parse --show-toplevel 2>/dev/null)" = "$(cd "$dir" && pwd -P)" ] || return 1
+  [ "$(git -C "$dir" rev-parse HEAD 2>/dev/null)" = "$pin" ] || return 1
+  local status
+  status="$(env -u GIT_INDEX_FILE git -C "$dir" status --porcelain 2>/dev/null)" && [ -z "$status" ]
+}
 LINTEL="$ROOT/.lint-config"
 if [ ! -f "$LINTEL/python/baseline_guard.py" ]; then
   main_lintel="$(dirname "$COMMON")/.lint-config"
   pin="$(git ls-files -s .lint-config | awk '{print $2}')"
   if [ "${1:-}" = "--install" ]; then
     git submodule update --init .lint-config
-  elif [ -n "$pin" ] && [ -f "$main_lintel/python/baseline_guard.py" ] \
-      && [ "$(git -C "$main_lintel" rev-parse HEAD 2>/dev/null)" = "$pin" ]; then
+  elif pinned_lintel "$main_lintel" "$pin"; then
     LINTEL="$main_lintel"
   else
     fail "lintel is missing in this checkout. Run: git submodule update --init .lint-config" hooks
@@ -198,7 +180,7 @@ if [ "${1:-}" != "--pre-push" ]; then
   if [ -f "$merging" ]; then
     mapfile -t merged < "$merging"
     tip="$(git commit-tree "$tree" -p HEAD -m "scripts/check merge result")"
-    base="$(own_paths "$tip" HEAD "${merged[@]}" | judged_base HEAD "$tip")"
+    base="$(judged HEAD "$tip" "$tip $(git rev-parse HEAD) ${merged[*]}")" || not_judged
   fi
   snapshot="$(git commit-tree "$tree" -p "$base" -m "scripts/check snapshot of the index")"
   unset GIT_INDEX_FILE
@@ -247,8 +229,8 @@ while read -r _ local_sha _ remote_sha <&3; do
     || fail "build/ is missing, and bootstrap.test.sh installs from it. Run: python3 scripts/build.py" hooks
   if [ -n "$(git rev-list --min-parents=2 "$local_sha" --not --remotes)" ]; then
     step "merges in the push: lint config and suppressions in what the pushed commits changed themselves"
-    base="$(git rev-list --parents "$local_sha" --not --remotes | while read -r -a commit; do own_paths "${commit[@]}"; done \
-      | sort -u | judged_base "$base" "$local_sha")"
+    mapfile -t pushed_commits < <(git rev-list --parents "$local_sha" --not --remotes)
+    base="$(judged "$base" "$local_sha" "${pushed_commits[@]}")" || not_judged
     python3 -I "$L/baseline_guard.py" --base "$base" --head "$local_sha" \
       || fail "A pushed merge loosens lint config or adds a suppression without the owner (LINTEL_OWNER=1). Fix it in a new commit." baselines
   fi

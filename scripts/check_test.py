@@ -6,7 +6,9 @@
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
@@ -174,3 +176,122 @@ def test_merging_main_in_judges_only_what_the_merge_changes(repo: Path) -> None:
     (repo / "scripts" / "merge_probe.py").write_text('VALUE = 1\nprint("x")  ' + SUPPRESS_PRINT + "\n")
     git(repo, "add", "scripts/merge_probe.py")
     assert refused(git(repo, "commit", "-q", "--no-edit", owner=True), "lacks `reason=")
+
+
+def merge_in(repo: Path, branch: str) -> None:
+    """Start a merge of branch and stop before committing it, as `git merge --no-commit` does."""
+    git(repo, "merge", "-q", "--no-ff", "--no-commit", branch)
+    link_lintel(repo)
+
+
+def test_a_merge_that_takes_back_a_stale_copy_is_judged(repo: Path) -> None:
+    start = head(repo)
+    gate = "scripts/gate/baseline.py"
+    commit_on(repo, "trunk", start, {gate: (repo / gate).read_text() + "\n"}, owner=True)
+    commit_on(repo, "stale", start, {"UPDATING.md": (repo / "UPDATING.md").read_text() + "\nMore words.\n"})
+    git(repo, "checkout", "-q", "-B", "feature", "trunk")
+    merge_in(repo, "stale")
+    git(repo, "checkout", "stale", "--", gate)
+    assert refused(git(repo, "commit", "-q", "--no-edit"), "scripts/gate changed")
+
+
+def before_the_claude_settings(repo: Path) -> str:
+    """The last commit before .claude/settings.json existed: older history a merge can take a copy back from."""
+    added = git(repo, "log", "--diff-filter=A", "--format=%H", "-1", "--", ".claude/settings.json").stdout.strip()
+    return added + "^"
+
+
+def test_a_forged_merge_with_an_ancestor_is_judged(repo: Path) -> None:
+    git(repo, "rm", "-q", "--cached", ".claude/settings.json")
+    ancestor = before_the_claude_settings(repo)
+    merge_head = Path(git(repo, "rev-parse", "--git-path", "MERGE_HEAD").stdout.strip())
+    (repo / merge_head).write_text(git(repo, "rev-parse", ancestor).stdout)
+    done = git(repo, "commit", "-qm", "forged")
+    assert done.returncode != 0, done.stdout + done.stderr
+    assert ".claude/settings.json" in done.stdout + done.stderr
+
+
+def test_merging_main_into_a_file_both_sides_edited_needs_no_owner(repo: Path) -> None:
+    start = head(repo)
+    lines = [f"VALUE_{i} = {i}\n" for i in range(30)]
+    commit_on(repo, "both-base", start, {"scripts/merge_both.py": "".join(lines)})
+    commit_on(repo, "trunk", "both-base", {"scripts/merge_both.py": "".join(lines) + 'print("x")  ' + SUPPRESS_PRINT
+              + " reason=demo; until=2099-01-01\n"}, owner=True)
+    commit_on(repo, "feature", "both-base", {"scripts/merge_both.py": "VALUE_ZERO = 0\n" + "".join(lines[1:])})
+    merge_in(repo, "trunk")
+    done = git(repo, "commit", "-q", "--no-edit")
+    assert done.returncode == 0, done.stdout + done.stderr
+
+
+def test_a_conflict_resolution_in_a_non_ascii_file_is_judged(repo: Path) -> None:
+    start = head(repo)
+    name = "scripts/naïve.py"
+    commit_on(repo, "trunk", start, {name: "VALUE = 2\n"})
+    commit_on(repo, "feature", start, {name: "VALUE = 1\n"})
+    git(repo, "merge", "-q", "--no-edit", "trunk")
+    link_lintel(repo)
+    (repo / name).write_text('VALUE = 1\nprint("x")  ' + SUPPRESS_PRINT + "\n")
+    git(repo, "add", name)
+    assert refused(git(repo, "commit", "-q", "--no-edit", owner=True), "lacks `reason=")
+
+
+def test_the_push_tier_judges_a_merge_with_older_history(repo: Path) -> None:
+    ancestor = before_the_claude_settings(repo)
+    git(repo, "rm", "-q", "--cached", ".claude/settings.json")
+    tree = git(repo, "write-tree").stdout.strip()
+    git(repo, "reset", "-q")
+    tip = git(repo, "commit-tree", tree, "-p", "HEAD", "-p", ancestor, "-m", "forged").stdout.strip()
+    base = run(repo, "python3", "-I", "scripts/gate/judged.py", "HEAD", tip, f"{tip} {head(repo)} "
+               + git(repo, "rev-parse", ancestor).stdout.strip())
+    assert base.returncode == 0, base.stderr
+    judged = git(repo, "diff", "--name-only", base.stdout.strip(), tip).stdout.split()
+    assert judged == [".claude/settings.json"]
+
+
+def lintel_copy(tmp_path: Path) -> Path:
+    """A clone of the pinned lintel, so a test can dirty it without touching this checkout's."""
+    copy = tmp_path / "lintel"
+    git(ROOT, "clone", "-q", "--no-hardlinks", str((ROOT / ".lint-config").resolve()), str(copy))
+    git(copy, "checkout", "-q", "--detach", git(ROOT, "rev-parse", "HEAD:.lint-config").stdout.strip())
+    return copy
+
+
+@pytest.fixture
+def main_lintel(repo: Path, tmp_path: Path) -> Iterator[Path]:
+    """Point the main worktree's .lint-config at a clone of the pinned lintel, and back afterwards."""
+    copy = lintel_copy(tmp_path)
+    link = repo / ".lint-config"
+    link.unlink()
+    link.symlink_to(copy)
+    yield copy
+    link.unlink()
+    link.symlink_to((ROOT / ".lint-config").resolve())
+
+
+def test_a_linked_worktree_refuses_a_dirty_main_lintel(repo: Path, tmp_path: Path, main_lintel: Path) -> None:
+    lintel = main_lintel
+    wt = tmp_path / "wt"
+    git(repo, "worktree", "add", "-q", "-b", "dirty-lintel", str(wt))
+    append(lintel / "python" / "baseline_guard.py", "\n# edited\n")
+    append(wt / "UPDATING.md", "\nMore words.\n")
+    assert refused(git(wt, "commit", "-qam", "doc"), "git submodule update --init .lint-config")
+    git(repo, "worktree", "remove", "--force", str(wt))
+    git(repo, "branch", "-q", "-D", "dirty-lintel")
+
+
+def test_a_linked_worktree_refuses_a_main_lintel_that_is_not_a_repository(
+        repo: Path, tmp_path: Path, main_lintel: Path) -> None:
+    plain = repo / "plain-lintel"
+    shutil.copytree(main_lintel, plain, ignore=shutil.ignore_patterns(".git"))
+    link = repo / ".lint-config"
+    link.unlink()
+    link.symlink_to(plain)
+    wt = tmp_path / "wt"
+    git(repo, "worktree", "add", "-q", "-b", "plain-lintel", str(wt))
+    git(wt, "update-index", "--cacheinfo", "160000," + head(repo) + ",.lint-config")
+    append(wt / "UPDATING.md", "\nMore words.\n")
+    git(wt, "add", "UPDATING.md")
+    assert refused(git(wt, "commit", "-qm", "doc", owner=True), "git submodule update --init .lint-config")
+    git(repo, "worktree", "remove", "--force", str(wt))
+    git(repo, "branch", "-q", "-D", "plain-lintel")
+    shutil.rmtree(plain)
