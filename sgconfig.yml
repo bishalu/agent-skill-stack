@@ -1,0 +1,4 @@
+ruleDirs:
+  - .lint-config/rules
+languageGlobs:
+  bash: [check, pre-commit]
