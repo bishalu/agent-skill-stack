@@ -449,7 +449,7 @@
       "better-writing": "ce-noslop owns prose that ships; technical-writing owns the docs.",
       "break, variant": "Adversarial stress-testing and variant generation — useful, but outside the domains this stack curates, and break overlaps the security plugins already installed.",
       "better-motion, build-design": "Construction-side: better-motion decides what animates and builds it, and build-design implements UI from a Figma file or image. Both are ce-work's phase; build-design's design-match loop is what ce-work's Figma sync already does.",
-      "afk, state-machine, upskill": "Manual-only upstream and owner-level. afk works a project unattended and builds on a branch (ce-work, and dispatch-sandbox-agents here), state-machine writes a throwaway states page (ce-prototype), and upskill builds skills, hooks and automations from past sessions (writing-for-agents and ce-compound)."
+      "afk, state-machine, upskill": "Manual-only upstream and owner-level. afk works a project unattended and builds on a branch (ce-work, and skills-rnd's opt-in dispatch-sandbox-agents), state-machine writes a throwaway states page (ce-prototype), and upskill builds skills, hooks and automations from past sessions (writing-for-agents and ce-compound)."
     }
   },
   "$local": {
@@ -457,7 +457,6 @@
     "engineering-router": "Passive routing overlay. Picks one lifecycle owner per phase.",
     "verify-site": "The verification METHOD: measure the rendered value not the declared one, machine rows against eyes rows, stop on two dry passes, and the capture failures that read as success. A project with its own verify-site overrides this and supplies its ports, routes and drills.",
     "design-transfer": "The loop for transferring a reference site's craft onto your own pages. Devices not decoration; the project's design spec outranks the reference on every disagreement.",
-    "dispatch-sandbox-agents": "The judgment half of the sandbox system: which runs to make, each run's prompt, its size, model and effort under the Opus ceiling and the quota cap, and recovering, reviewing and merging the branches. agent-sandbox run --help owns the mechanics; milestone-supervisor owns a spec's numbered milestones.",
     "mc": "Decisions as multiple choice: turns the open decisions and permissions in a conversation into AskUserQuestion rounds. Name-only, and never disable-model-invocation, because the owner types /mc mid-sentence.",
     "code-review": "A stub holding the code-review name so /implement and /implement-spec's closing call reaches compound-engineering:ce-code-review. No review logic of its own. Name-only."
   },

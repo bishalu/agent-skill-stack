@@ -62,8 +62,8 @@ the user asks for them in plain words.
 The bundle is the entry for starting a whole new endeavor larger than one session, and
 nothing else. The router suggests `/wayfinder` there and lets the user choose it or
 `ce-brainstorm` before either runs; Compound owns everything else. Its spec and tickets
-may feed `dispatch-sandbox-agents`, and every sandbox run still builds with `ce-work` and
-reviews with `ce-code-review`. `/implement` and `/implement-spec` are for the keyboard.
+may feed sandboxed runs (skills-rnd's opt-in `dispatch-sandbox-agents`), and every sandbox
+run still builds with `ce-work` and reviews with `ce-code-review`. `/implement` and `/implement-spec` are for the keyboard.
 Each ends by calling the Skill tool with `code-review`, and this stack's `code-review` is a
 stub that forwards to `compound-engineering:ce-code-review`, so that closing review is
 Compound's.
@@ -182,12 +182,17 @@ outside the plugin. So the selected plugins are rebuilt into `build/marketplace/
 `build/marketplace-aws/` and installed from there. Claude's plugin cache is never
 hand-edited.
 
-**The CE gate is a hook, registered on request.** `dispatch-sandbox-agents` ships
-`src/dispatch-sandbox-agents/hooks/sandbox_ce_gate.py`, a `PreToolUse` hook on Bash that holds sandboxed runs to the
-lifecycle at launch, during the run, and at merge. A skill advises; this refuses, so it
-cannot arrive as a side effect of installing skills. `install.sh --hooks` registers it in
-`settings.json` beside whatever hooks are already there, pointing at the skill through the
-link rather than at a copy, and `--hooks --dry-run` prints the change first.
+**No hook ships, and unattended work is opt-in.** The milestone driver
+(`milestone-supervisor`), sandbox dispatch (`dispatch-sandbox-agents`) and its CE gate, a
+`PreToolUse` hook on Bash that holds sandboxed runs to the lifecycle at launch, during the
+run and at merge, are R&D: they live in [skills-rnd](https://github.com/bishalu/skills-rnd)
+and a project links them, and registers the gate in its own `.claude/settings.local.json`,
+when it wants them. A skill advises; a hook refuses, so neither arrives as a side effect of
+installing this stack. `scripts/retire-settings.py` takes back the gate hook, the driver
+rule, the `.milestones/` edit rules, the `agent-sandbox` launch verbs and the auto-mode line
+earlier releases wrote globally (`src/settings-retired.json`), only while they are still what
+the stack wrote, and before the gate's script can go: `build.py` runs it before it deletes
+the install's `build/`, `install.sh` before it removes a link.
 
 Nothing under `upstream/` is ever modified. Every edit is a frontmatter key in
 `curation.json`, applied at build time, and listed in [DEVIATIONS.md](DEVIATIONS.md).

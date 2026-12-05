@@ -30,14 +30,12 @@ because it is the default owner and its triggers are meant to be broad. Two of t
 first-party: `mc`, and a `code-review` stub that forwards to `ce-code-review`, so a step
 that calls `code-review` by name lands on the one review owner.
 
-One hook ships too, and it is the only thing here that can refuse a command, so it is
-opt-in: `src/dispatch-sandbox-agents/hooks/sandbox_ce_gate.py` is a `PreToolUse` hook on
-Bash that holds sandboxed runs to the lifecycle. It refuses a run whose prompt lacks the
-CE block or whose mounts carry the whole `~/.aws`, refuses to exec a command into a run
-that is still working, and refuses to land a run's branch until its record shows the
-implementation owner and `ce-code-review`, or until you write the commit you reviewed
-yourself into `~/agent-sandbox/runs/<id>/host-reviewed`. Register it with
-`./scripts/install.sh --hooks`.
+No hook ships. Unattended sandbox work is opt-in per project: `milestone-supervisor`,
+`dispatch-sandbox-agents` and its CE gate hook (`sandbox_ce_gate.py`, which refuses a
+sandbox launch or landing that skips the lifecycle) live in
+[skills-rnd](https://github.com/bishalu/skills-rnd), which links them into one project
+at a time. An install here takes back the gate hook and the milestone rules that earlier
+releases wrote into `~/.claude/settings.json`.
 
 ## What it does for a working day
 
@@ -163,7 +161,6 @@ found that reading the descriptions never would have.
 ```bash
 ./scripts/sync.sh                  # clone or update upstreams, rebuild, regenerate the docs
 ./scripts/install.sh               # symlink skills, install plugins, append the CLAUDE.md rule
-./scripts/install.sh --hooks       # opt in to the CE gate hook (--dry-run shows the change)
 ```
 
 Restart Claude Code afterwards.

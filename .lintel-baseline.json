@@ -27,22 +27,6 @@
  "scripts/render-verification.py": {
   "validate-external-data": 5
  },
- "src/dispatch-sandbox-agents/hooks/ce_lifecycle_guard.py": {
-  "no-hardcoded-data-paths": 1,
-  "validate-external-data": 3
- },
- "src/dispatch-sandbox-agents/hooks/ce_lifecycle_guard_test.py": {
-  "validate-external-data": 1
- },
- "src/dispatch-sandbox-agents/hooks/sandbox_ce_gate.py": {
-  "validate-external-data": 5
- },
- "src/dispatch-sandbox-agents/hooks/sandbox_ce_gate_test.py": {
-  "validate-external-data": 2
- },
- "src/dispatch-sandbox-agents/scripts/frontier_test.py": {
-  "validate-external-data": 1
- },
  "src/host-ticket-runner/htr.py": {
   "validate-external-data": 2
  },
@@ -52,28 +36,5 @@
  "src/host-ticket-runner/htr_test.py": {
   "no-hardcoded-data-paths": 3,
   "validate-external-data": 12
- },
- "src/milestone-supervisor/grade.py": {
-  "validate-external-data": 19
- },
- "src/milestone-supervisor/grade_test.py": {
-  "validate-external-data": 6
- },
- "src/milestone-supervisor/report_test.py": {
-  "validate-external-data": 2
- },
- "src/milestone-supervisor/run-milestones.sh": {
-  "SC1010": 3,
-  "SC2034": 5,
-  "SC2218": 0
- },
- "src/milestone-supervisor/run-milestones.test.sh": {
-  "SC2115": 1
- },
- "src/milestone-supervisor/views.py": {
-  "validate-external-data": 3
- },
- "src/milestone-supervisor/views_test.py": {
-  "validate-external-data": 4
  }
 }

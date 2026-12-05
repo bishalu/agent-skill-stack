@@ -12,7 +12,6 @@ what.
 | **Before saying "done"** | `./scripts/check` (the commit hook runs the same), then `./scripts/check --pre-push` |
 | Build `build/` | `python3 scripts/build.py` (needs `upstream/`, which `./scripts/sync.sh` fetches) |
 | Upstream update | [UPDATING.md](UPDATING.md) |
-| Milestone driver tests (manual, about 20 min) | `bash src/milestone-supervisor/run-milestones.test.sh`, before any change to `src/milestone-supervisor/` merges |
 | Routing eval (paid) | `eval/run-eval.py` spends real sessions: only when the owner asks; [ROUTING-EVAL.md](ROUTING-EVAL.md) |
 
 Never run `scripts/install.sh` against your own `~/.claude` to test something: the suites install into a
@@ -26,9 +25,8 @@ temporary `CLAUDE_HOME`.
 | Commit (staged files) | lintel's `baseline_guard` (lint config, suppressions), `scripts/gate/baseline.py guard`, gitleaks on the staged diff, then on changed files Ruff, lintel's ast-grep rules and shellcheck (`baseline.py check`), shell coverage, and `scripts/check-doc-refs.py` |
 | Push (each pushed commit) | the same over the pushed range, then the agent-guard tests, `htr_test.py`, `bootstrap.test.sh`, `check-listing.test.sh`, and pytest over `scripts/` and `eval/rescore_test.py` |
 
-The push tier needs `build/` in the checkout (`bootstrap.test.sh` installs from it). Suites not in either tier
-are run by hand when you touch their area: the milestone driver tests above, and pytest over
-`src/milestone-supervisor/` and `src/dispatch-sandbox-agents/`.
+The push tier needs `build/` in the checkout (`bootstrap.test.sh` installs from it). The milestone and sandbox
+dispatch skills, and their tests, live in [skills-rnd](https://github.com/bishalu/skills-rnd).
 
 ## Baselines
 Findings that existed when lintel was adopted are recorded in config, never in the source:
