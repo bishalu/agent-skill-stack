@@ -1,16 +1,24 @@
 #!/usr/bin/env python3
-"""The commit scripts/check judges a change against, so a merge is judged only on its own edits.
+"""The commits scripts/check judges a change against, so a merge is judged only on its own edits.
 
     python3 -I scripts/gate/judged.py REF TIP 'COMMIT PARENT...' ['COMMIT PARENT...' ...]
 
-Prints a commit whose parent is REF (a commit, or the empty tree) and whose tree is TIP's, except that every path one of the listed commits changed
-itself keeps REF's content (or is absent where REF has none). Checking TIP against it judges exactly those paths.
+Prints one or more commits, one per line, each with parent REF (a commit, or the empty tree) and TIP's tree, except
+that every path one of the listed commits changed itself takes the copy it must be compared with (or is absent where
+that copy has none). Checking TIP against each of them judges exactly those paths.
 
 What a commit changed itself: with one parent, every path that differs from it. A merge brings in what its parents
 moved since their merge base (the empty tree for unrelated histories), so a path is not its change when it equals the
 copy of every parent that moved it, or the copy git's own conflict-free merge of two parents gives. Any other path is
 its change, so taking back a parent's copy that parent never moved (a stale branch's, or unrelated history's) is
-judged like an edit. Exits non-zero, printing nothing on stdout, when git cannot answer.
+judged like an edit.
+
+The copy a path is compared with: for a merge, each parent that moved it and whose copy the merge does not keep
+(every parent when none moved it), never REF, which can be the very copy a merge took back over the other side's
+change. For a single-parent or root commit, REF's. A path with several such copies (a conflict resolution that differs
+from both sides, an octopus, or a path more than one pushed commit changed) is judged against every one: the first
+commit printed takes each path's first copy, the next its second, and so on, so no copy goes unchecked. Exits
+non-zero, printing nothing on stdout, when git cannot answer.
 """
 
 from __future__ import annotations
@@ -38,45 +46,47 @@ def differences(a: str, b: str) -> set[bytes]:
     return paths("diff", "--name-only", "--no-renames", a, b)
 
 
-def own(commit: str, parents: list[str]) -> set[bytes]:
+def own(commit: str, parents: list[str]) -> dict[bytes, list[str]]:
+    """Each path commit changed itself, with the parents whose copies it is compared with ([]: REF's copy)."""
     if not parents:
-        return paths("ls-tree", "-r", "--name-only", commit)
+        return {path: [] for path in paths("ls-tree", "-r", "--name-only", commit)}
     diffs = [differences(parent, commit) for parent in parents]
     if len(parents) == 1:
-        return diffs[0]
+        return {path: [] for path in diffs[0]}
     base = git("merge-base", "--octopus", *parents, ok=(0, 1)).decode().strip() or EMPTY_TREE
     moved = [differences(base, parent) for parent in parents]
     clean: set[bytes] = set()
     if len(parents) == 2 and base != EMPTY_TREE:
         out = git("merge-tree", "--write-tree", "--name-only", "--no-messages", "-z", *parents, ok=(0, 1))
         tree, *conflicted = out.split(b"\0")
-        clean = (moved[0] | moved[1]) - set(conflicted) - differences(tree.decode(), commit)
-    changed = set()
+        # Only what git's merge holds: a file it moved aside (a directory in its way) is absent there under its name,
+        # and a clean deletion needs no help, as the commit equals the one parent that moved it.
+        kept = paths("ls-tree", "-r", "--name-only", tree.decode())
+        clean = ((moved[0] | moved[1]) & kept) - set(conflicted) - differences(tree.decode(), commit)
+    changed: dict[bytes, list[str]] = {}
     for path in set().union(*diffs) - clean:
         movers = [i for i, m in enumerate(moved) if path in m] or range(len(parents))
-        if any(path in diffs[i] for i in movers):
-            changed.add(path)
+        if against := [parents[i] for i in movers if path in diffs[i]]:
+            changed[path] = against
     return changed
 
 
-def main(argv: list[str]) -> None:
-    if len(argv) < 3:
-        sys.exit(__doc__)
-    ref, tip, *specs = argv
-    judged: set[bytes] = set()
-    for spec in specs:
-        commit, *parents = spec.split()
-        judged |= own(commit, parents)
+def entry(treeish: str, path: bytes) -> bytes:
+    """path's index line at treeish, or the line that removes it where treeish has no such file."""
+    found = git("ls-tree", "-z", "--full-tree", treeish, "--", path.decode("utf-8", "surrogateescape")).rstrip(b"\0")
+    if found.endswith(b"\t" + path) and not found.startswith(b"040000 "):  # a directory there is no copy of the file
+        return found
+    return b"0 " + b"0" * 40 + b"\t" + path
+
+
+def judged_commit(ref: str, tip: str, entries: list[bytes]) -> str:
+    """A commit with parent ref and tip's tree, with entries written over it."""
     fd, index = tempfile.mkstemp(prefix="judged-index-")
     os.close(fd)
     os.unlink(index)
     env = {**os.environ, "GIT_INDEX_FILE": index}
     try:
         git("read-tree", tip, env=env)
-        entries = []
-        for path in sorted(judged):
-            entry = git("ls-tree", "-z", "--full-tree", ref, "--", path.decode("utf-8", "surrogateescape")).rstrip(b"\0")
-            entries.append(entry if entry.endswith(b"\t" + path) else b"0 " + b"0" * 40 + b"\t" + path)
         if entries:
             git("update-index", "-z", "--index-info", env=env, data=b"\0".join(entries) + b"\0")
         tree = git("write-tree", env=env).decode().strip()
@@ -84,7 +94,23 @@ def main(argv: list[str]) -> None:
         if os.path.exists(index):
             os.unlink(index)
     parent = ["-p", ref] if git("cat-file", "-t", ref).strip() == b"commit" else []  # the empty tree: a first push
-    sys.stdout.write(git("commit-tree", tree, *parent, "-m", "scripts/check: the changes being judged").decode())
+    return git("commit-tree", tree, *parent, "-m", "scripts/check: the changes being judged").decode().strip()
+
+
+def main(argv: list[str]) -> None:
+    if len(argv) < 3:
+        sys.exit(__doc__)
+    ref, tip, *specs = argv
+    against: dict[bytes, list[str]] = {}
+    for spec in specs:
+        commit, *parents = spec.split()
+        for path, copies in own(commit, parents).items():
+            against.setdefault(path, []).extend(copies or [ref])
+    copies = {path: list(dict.fromkeys(entry(treeish, path) for treeish in treeishes))
+              for path, treeishes in sorted(against.items())}
+    rounds = max((len(c) for c in copies.values()), default=1)
+    commits = [judged_commit(ref, tip, [c[min(i, len(c) - 1)] for c in copies.values()]) for i in range(rounds)]
+    sys.stdout.write("".join(f"{commit}\n" for commit in commits))
 
 
 if __name__ == "__main__":

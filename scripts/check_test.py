@@ -18,12 +18,12 @@ FAKE_KEY = "AKIA" + "Z4OQPLM3XNVXY7HA"
 SUPPRESS_PRINT = "# no" + "qa: T201"
 
 
-def run(cwd: Path, *args: str, owner: bool = False) -> subprocess.CompletedProcess[str]:
+def run(cwd: Path, *args: str, owner: bool = False, data: str | None = None) -> subprocess.CompletedProcess[str]:
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_") and k != "LINTEL_OWNER"}
     env["UV_OFFLINE"] = "1"
     if owner:
         env["LINTEL_OWNER"] = "1"
-    return subprocess.run(list(args), cwd=cwd, env=env, capture_output=True, text=True, check=False)
+    return subprocess.run(list(args), cwd=cwd, env=env, input=data, capture_output=True, text=True, check=False)
 
 
 def git(cwd: Path, *args: str, owner: bool = False) -> subprocess.CompletedProcess[str]:
@@ -295,3 +295,166 @@ def test_a_linked_worktree_refuses_a_main_lintel_that_is_not_a_repository(
     git(repo, "worktree", "remove", "--force", str(wt))
     git(repo, "branch", "-q", "-D", "plain-lintel")
     shutil.rmtree(plain)
+
+
+def judged_names(repo: Path, ref: str, tip: str, specs: list[str]) -> set[str]:
+    """Every path judged.py judges TIP on: what differs from any commit it prints."""
+    done = run(repo, "python3", "-I", "scripts/gate/judged.py", ref, tip, *specs)
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.split(), "judged.py printed no commit"
+    return {name for base in done.stdout.split() for name in git(repo, "diff", "--name-only", base, tip).stdout.split()}
+
+
+def pushed_specs(repo: Path, tip: str) -> list[str]:
+    """The pre-push hook's own list: each commit no remote has yet, with its parents."""
+    return git(repo, "rev-list", "--parents", tip, "--not", "--remotes").stdout.splitlines()
+
+
+GATE = "scripts/gate/baseline.py"
+SETTINGS = ".claude/settings.json"
+
+
+def tightened(repo: Path, path: str) -> str:
+    """path with an owner's change on it: a new deny rule for the settings, a trailing line for gate code."""
+    text = (repo / path).read_text()
+    if path == SETTINGS:
+        return text.replace('"Edit(.git/config)"', '"Edit(.git/config)",\n      "Edit(.env)"')
+    return text + "\n"
+
+
+def stale_branch_keeps_its_copy(repo: Path, path: str) -> None:
+    """trunk changes path with the owner; feature, cut before that, merges trunk and keeps its own copy of path."""
+    start = head(repo)
+    commit_on(repo, "trunk", start, {path: tightened(repo, path)}, owner=True)
+    commit_on(repo, "feature", start, {"UPDATING.md": (repo / "UPDATING.md").read_text() + "\nMore words.\n"})
+    merge_in(repo, "trunk")
+    git(repo, "checkout", "feature", "--", path)
+
+
+@pytest.mark.parametrize(("path", "message"), [(GATE, "scripts/gate changed"), (SETTINGS, "needs the owner")])
+def test_a_stale_branch_that_keeps_its_copy_over_main_s_change_is_judged(repo: Path, path: str, message: str) -> None:
+    stale_branch_keeps_its_copy(repo, path)
+    assert refused(git(repo, "commit", "-q", "--no-edit"), message)
+
+
+def test_a_resolution_that_keeps_what_main_removed_is_judged_against_main_s_copy(repo: Path) -> None:
+    start = head(repo)
+    name = "scripts/merge_kept.py"
+    suppressed = 'print("x")  ' + SUPPRESS_PRINT + " reason=demo; until=2099-01-01\n"
+    commit_on(repo, "kept-base", start, {name: "VALUE = 0\n" + suppressed}, owner=True)
+    commit_on(repo, "trunk", "kept-base", {name: "VALUE = 2\n"})
+    commit_on(repo, "feature", "kept-base", {name: "VALUE = 1\n" + suppressed})
+    assert git(repo, "merge", "-q", "--no-edit", "trunk").returncode != 0
+    link_lintel(repo)
+    (repo / name).write_text("VALUE = 3\n" + suppressed)
+    git(repo, "add", name)
+    assert refused(git(repo, "commit", "-q", "--no-edit"), "needs the owner")
+
+
+@pytest.fixture
+def remote(repo: Path, tmp_path: Path) -> Iterator[Path]:
+    """A bare remote named gate, so a test can push to it through the installed pre-push hook."""
+    bare = tmp_path / "remote.git"
+    git(repo, "init", "-q", "--bare", str(bare))
+    git(repo, "remote", "add", "gate", str(bare))
+    yield bare
+    git(repo, "remote", "remove", "gate")
+
+
+def publish(repo: Path, remote: Path, ref: str) -> None:
+    """Put ref on the remote's main without a push from repo, so no hook runs, and fetch it back."""
+    git(remote, "fetch", "-q", str(repo), f"{ref}:refs/heads/main")
+    git(repo, "fetch", "-q", "gate")
+
+
+def forged_merge(repo: Path, *parents: str) -> str:
+    """The merge the index holds, committed with these parents without the commit hook, as a push can carry it."""
+    tree = git(repo, "write-tree").stdout.strip()
+    git(repo, "reset", "-q")
+    return git(repo, "commit-tree", tree, *(arg for p in parents for arg in ("-p", p)), "-m", "forged").stdout.strip()
+
+
+def test_the_push_tier_judges_a_stale_copy_kept_over_main_s_change(repo: Path, remote: Path) -> None:
+    stale_branch_keeps_its_copy(repo, GATE)
+    tip = forged_merge(repo, "feature", "trunk")
+    publish(repo, remote, "trunk")
+    assert GATE in judged_names(repo, git(repo, "rev-parse", "feature^").stdout.strip(), tip, pushed_specs(repo, tip))
+
+
+def feed(repo: Path, data: str, *args: str) -> str:
+    """git with data on stdin; its output, stripped."""
+    done = run(repo, "git", *args, data=data)
+    assert done.returncode == 0, done.stderr
+    return done.stdout.strip()
+
+
+def test_a_merge_that_puts_a_directory_where_main_changed_a_file_is_judged(repo: Path) -> None:
+    start = head(repo)
+    path = "scripts/gate/baseline_test.py"
+    commit_on(repo, "trunk", start, {path: (repo / path).read_text() + "\n"}, owner=True)
+    trunk = head(repo)
+    git(repo, "checkout", "-q", "-f", start)
+    link_lintel(repo)
+    git(repo, "rm", "-q", path)
+    (repo / path).mkdir()
+    (repo / path / "notes.md").write_text("A directory in the gate file's place.\n")
+    git(repo, "add", path)
+    feature = forged_merge(repo, start)
+    tree = git(repo, "rev-parse", f"{feature}^{{tree}}").stdout.strip()
+    tip = git(repo, "commit-tree", tree, "-p", feature, "-p", trunk, "-m", "forged").stdout.strip()
+    assert path in judged_names(repo, feature, tip, [f"{tip} {feature} {trunk}"])
+
+
+def orphan_merge(repo: Path, path: str) -> str:
+    """An unrelated root commit holding one file, merged with this branch, deleting path."""
+    notes = feed(repo, "Notes kept apart from the code.\n", "hash-object", "-w", "--stdin")
+    root_tree = feed(repo, f"100644 blob {notes}\tNOTES.md\n", "mktree")
+    root = git(repo, "commit-tree", root_tree, "-m", "notes").stdout.strip()
+    git(repo, "rm", "-q", "--cached", path)
+    git(repo, "update-index", "--add", "--cacheinfo", f"100644,{notes},NOTES.md")
+    return forged_merge(repo, root, "HEAD")
+
+
+ORPHAN_DELETES = [("scripts/gate/baseline_test.py", "scripts/gate changed"), (SETTINGS, "needs the owner"),
+                  (".lintel-baseline.json", "was deleted")]
+
+
+@pytest.mark.parametrize(("path", "message"), ORPHAN_DELETES)
+def test_the_push_tier_judges_a_deletion_in_a_merge_with_an_unrelated_root(
+        repo: Path, remote: Path, path: str, message: str) -> None:
+    publish(repo, remote, "HEAD")
+    tip = orphan_merge(repo, path)
+    assert path in judged_names(repo, "4b825dc642cb6eb9a060e54bf8d69288fbee4904", tip, pushed_specs(repo, tip))
+
+
+def push(repo: Path, commit: str) -> subprocess.CompletedProcess[str]:
+    """Push commit as a new branch through the pre-push hook. This clone has no build/, so a push every check before
+    the suites accepts stops at 'build/ is missing'."""
+    return git(repo, "push", "gate", f"{commit}:refs/heads/feature")
+
+
+def test_the_pre_push_hook_refuses_a_stale_copy_kept_over_main_s_change(repo: Path, remote: Path) -> None:
+    stale_branch_keeps_its_copy(repo, GATE)
+    tip = forged_merge(repo, "feature", "trunk")
+    publish(repo, remote, "trunk")
+    assert refused(push(repo, tip), "scripts/gate changed")
+
+
+@pytest.mark.parametrize(("path", "message"), ORPHAN_DELETES)
+def test_the_pre_push_hook_refuses_a_deletion_in_a_merge_with_an_unrelated_root(
+        repo: Path, remote: Path, path: str, message: str) -> None:
+    publish(repo, remote, "HEAD")
+    assert refused(push(repo, orphan_merge(repo, path)), message)
+
+
+def test_the_pre_push_hook_passes_a_clean_merge_of_main_to_the_suites(repo: Path, remote: Path) -> None:
+    start = head(repo)
+    commit_on(repo, "trunk", start, {GATE: tightened(repo, GATE)}, owner=True)
+    commit_on(repo, "feature", start, {"UPDATING.md": (repo / "UPDATING.md").read_text() + "\nMore words.\n"})
+    merge_in(repo, "trunk")
+    merged = git(repo, "commit", "-q", "--no-edit")
+    assert merged.returncode == 0, merged.stdout + merged.stderr
+    publish(repo, remote, "trunk")
+    done = push(repo, "HEAD")
+    assert refused(done, "build/ is missing"), done.stdout + done.stderr
+    assert "merges in the push" in done.stdout + done.stderr
