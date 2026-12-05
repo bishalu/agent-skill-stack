@@ -109,8 +109,9 @@ checks() {
   step "shell scripts are all scanned"
   (cd "$WT" && python3 -I "$L/shell_coverage.py")
   step "doc references resolve (scripts/check-doc-refs.py)"
-  python3 "$WT/scripts/check-doc-refs.py" "$WT" \
-    || fail "A doc cites a path that does not exist (listed above). Fix the reference or restore the file."
+  local refs
+  refs="$(python3 "$WT/scripts/check-doc-refs.py" "$WT" 2>&1)" \
+    || { printf '%s\n' "$refs"; fail "A doc cites a path that does not exist (listed above as dead). Fix the reference or restore the file."; }
   if printf '%s\n' "$@" | grep -q '^\.claude/hooks/'; then
     step "agent guard (refuses commands that skip the gate)"
     python3 -I "$WT/.claude/hooks/test_guard_bash.py"
@@ -131,6 +132,7 @@ done
 if [ "${1:-}" != "--pre-push" ]; then
   git rev-parse --verify -q HEAD >/dev/null || exit 0
   snapshot="$(git commit-tree "$(git write-tree)" -p HEAD -m "scripts/check snapshot of the index")"
+  unset GIT_INDEX_FILE
   mapfile -t staged < <(git diff --name-only --no-renames --diff-filter=ACMR HEAD "$snapshot" | grep -vx '.lint-config' || true)
   step "baselines only shrink, suppressions carry a reason and expiry, lint config needs the owner (staged vs HEAD)"
   python3 -I "$L/baseline_guard.py" --base HEAD --head "$snapshot"
