@@ -117,6 +117,20 @@ def test_a_commit_in_a_linked_worktree_is_gated_there(repo: Path, tmp_path: Path
     git(repo, "branch", "-q", "-D", "side")
 
 
+def test_a_linked_worktree_without_lintel_uses_the_main_worktree_s_copy(repo: Path, tmp_path: Path) -> None:
+    wt = tmp_path / "wt"
+    git(repo, "worktree", "add", "-q", "-b", "no-lintel", str(wt))
+    append(wt / "UPDATING.md", "\nMore words.\n")
+    done = git(wt, "commit", "-qam", "doc")
+    assert done.returncode == 0, done.stdout + done.stderr
+    git(wt, "update-index", "--cacheinfo", "160000," + "1" * 40 + ",.lint-config")
+    append(wt / "UPDATING.md", "\nEven more words.\n")
+    git(wt, "add", "UPDATING.md")
+    assert refused(git(wt, "commit", "-qm", "doc"), "git submodule update --init .lint-config")
+    git(repo, "worktree", "remove", "--force", str(wt))
+    git(repo, "branch", "-q", "-D", "no-lintel")
+
+
 def test_a_change_to_the_gate_needs_the_owner(repo: Path) -> None:
     append(repo / "scripts" / "gate" / "baseline.py", "\n")
     git(repo, "add", "scripts/gate/baseline.py")

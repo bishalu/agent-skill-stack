@@ -10,7 +10,6 @@ unset GIT_DIR GIT_WORK_TREE GIT_PREFIX
 ROOT="$(git rev-parse --show-toplevel)"
 cd "$ROOT"
 COMMON="$(git rev-parse --path-format=absolute --git-common-dir)"
-L=.lint-config/python
 RUFF_PIN=ruff@0.17.6
 PYTEST_PIN=pytest@8.4.2
 RUFF=(uvx --offline -q "$RUFF_PIN")
@@ -130,7 +129,7 @@ worktree() {
   trap 'git worktree remove --force "$WT" >/dev/null 2>&1 || true; rm -rf "$(dirname "$WT")"' EXIT
   git worktree add -q --detach "$WT" "$1"
   rmdir "$WT/.lint-config" 2>/dev/null || rm -rf "$WT/.lint-config"
-  ln -s "$ROOT/.lint-config" "$WT/.lint-config"
+  ln -s "$LINTEL" "$WT/.lint-config"
 }
 
 # Baselines, lint config and secrets between BASE and HEAD_REF, then Ruff, lintel's ast-grep rules, shellcheck and
@@ -166,10 +165,22 @@ checks() {
     || { printf '%s\n' "$refs"; fail "A doc cites a path that does not exist (listed above as dead). Fix the reference or restore the file."; }
 }
 
-if [ ! -f "$L/baseline_guard.py" ]; then
-  [ "${1:-}" = "--install" ] || fail "lintel is missing. Run: ./scripts/check --install" hooks
-  git submodule update --init .lint-config
+# lintel: this checkout's .lint-config, or the main worktree's when this linked worktree has not initialised its own
+# and the main one holds the commit this worktree pins.
+LINTEL="$ROOT/.lint-config"
+if [ ! -f "$LINTEL/python/baseline_guard.py" ]; then
+  main_lintel="$(dirname "$COMMON")/.lint-config"
+  pin="$(git ls-files -s .lint-config | awk '{print $2}')"
+  if [ "${1:-}" = "--install" ]; then
+    git submodule update --init .lint-config
+  elif [ -n "$pin" ] && [ -f "$main_lintel/python/baseline_guard.py" ] \
+      && [ "$(git -C "$main_lintel" rev-parse HEAD 2>/dev/null)" = "$pin" ]; then
+    LINTEL="$main_lintel"
+  else
+    fail "lintel is missing in this checkout. Run: git submodule update --init .lint-config" hooks
+  fi
 fi
+L="$LINTEL/python"
 if [ "${1:-}" = "--install" ]; then install; exit 0; fi
 
 step "git hooks installed"
@@ -230,7 +241,7 @@ while read -r _ local_sha _ remote_sha <&3; do
   if ! git rev-parse -q --verify "$local_sha:scripts/check" >/dev/null; then
     echo "$(git rev-parse --short "$local_sha") has no scripts/check, so it is not gated."; continue
   fi
-  [ "$(git rev-parse "$local_sha:.lint-config")" = "$(git -C .lint-config rev-parse HEAD)" ] \
+  [ "$(git rev-parse "$local_sha:.lint-config")" = "$(git -C "$LINTEL" rev-parse HEAD)" ] \
     || fail "The pushed commit pins a different lintel than .lint-config holds. Run: git submodule update" hooks
   [ -d "$ROOT/build/skills" ] \
     || fail "build/ is missing, and bootstrap.test.sh installs from it. Run: python3 scripts/build.py" hooks
