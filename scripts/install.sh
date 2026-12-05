@@ -49,83 +49,12 @@ guard_source
 
 # Earlier releases registered the CE gate hook and wrote the milestone rules and auto-mode line
 # globally (src/settings-retired.json). Those skills now live in skills-rnd, opted in per project.
-# Taken back before any link is removed: a hook whose script is gone makes Claude Code refuse
-# every Bash call. Only entries still equal to what the stack wrote go; the rest are named.
+# A hook whose script is gone makes Claude Code refuse every Bash call, so the full install takes
+# them back before it removes a link, and --config-only (no link removed, maybe mid-run) only once
+# the skills are gone. build.py also runs it before it deletes the install's build/.
 retire_settings() {
-echo "== retired settings (milestone-supervisor, dispatch-sandbox-agents: now in skills-rnd)"
-python3 - "$G/settings.json" "$R/src/settings-retired.json" "$G" <<'PY'
-import json, os, pathlib, shlex, sys, tempfile
-
-target, source, given = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2]), sys.argv[3]
-if not target.exists() or not target.read_text().strip():
-    print("   nothing to retire")
-    sys.exit(0)
-raw = target.read_text()
-try:
-    settings = json.loads(raw)
-except ValueError:
-    sys.exit(f"   {target}: not valid JSON; leaving the file untouched")
-if not isinstance(settings, dict):
-    sys.exit(f"   {target}: the top level is not an object; leaving the file untouched")
-# --hooks wrote $G as given; the managed merge writes it absolute. Either spelling is the stack's.
-homes = {given, os.path.abspath(given)}
-expand = lambda s: [s.replace("{{CLAUDE_HOME}}", h) for h in homes]
-retired = json.loads(source.read_text())
-gone, kept = [], []
-
-for event, by_matcher in retired.get("hooks", {}).items():
-    matchers = {m: {f"{exe} {shlex.quote(p)}" for exe, paths in by_exe.items() for x in paths for p in expand(x)}
-                for m, by_exe in by_matcher.items()}
-    have = settings.get("hooks", {}).get(event, []) if isinstance(settings.get("hooks"), dict) else []
-    if not isinstance(have, list):
-        continue
-    for m in list(have):
-        if not isinstance(m, dict) or not isinstance(m.get("hooks"), list):
-            continue
-        commands = matchers.get(m.get("matcher"), [])
-        keep = []
-        for h in m["hooks"]:
-            cmd = str(h.get("command", "")) if isinstance(h, dict) else ""
-            if cmd in commands:
-                gone.append(f"hooks.{event} {cmd}")
-            else:
-                if "sandbox_ce_gate.py" in cmd:
-                    kept.append(f"hooks.{event} {cmd} (not what the stack wrote; if its script is gone, "
-                                "every Bash call is refused until you remove it)")
-                keep.append(h)
-        if len(keep) != len(m["hooks"]):
-            m["hooks"] = keep
-            if not keep:
-                have.remove(m)
-
-for section in ("permissions", "autoMode"):
-    for key, items in retired.get(section, {}).items():
-        have = settings.get(section, {}).get(key) if isinstance(settings.get(section), dict) else None
-        if not isinstance(have, list):
-            continue
-        for item in {e for x in items for e in expand(x)}:
-            while item in have:
-                have.remove(item)
-                gone.append(f"{section}.{key} {item[:90]}")
-
-for line in gone:
-    print(f"   removed {line}")
-for line in kept:
-    print(f"   kept {line}")
-if not gone:
-    print("   nothing to retire")
-    sys.exit(0)
-fd, tmp = tempfile.mkstemp(dir=target.parent, prefix=".settings.", suffix=".json")
-try:
-    with os.fdopen(fd, "w") as f:
-        json.dump(settings, f, indent=2, ensure_ascii=False)
-        f.write("\n")
-    os.chmod(tmp, target.stat().st_mode & 0o777)
-    os.replace(tmp, target)
-finally:
-    if os.path.exists(tmp):
-        os.unlink(tmp)
-PY
+  echo "== retired settings (milestone-supervisor, dispatch-sandbox-agents: now in skills-rnd)"
+  python3 "$R/scripts/retire-settings.py" "$G" "$R/src/settings-retired.json" "$@"
 }
 
 merge_config() {
@@ -276,8 +205,8 @@ check_listing() {
   fi
 }
 
-retire_settings
 if [ "$CONFIG_ONLY" = 1 ]; then
+  retire_settings --if-gone
   merge_config
   check_listing || exit 1
   record_source
@@ -285,6 +214,7 @@ if [ "$CONFIG_ONLY" = 1 ]; then
 fi
 
 [ -d "$R/build" ] || { echo "build/ missing — run scripts/build.py first"; exit 1; }
+retire_settings
 
 mkdir -p "$G/skills"
 echo "== linking standalone skills into $G/skills"

@@ -1,10 +1,10 @@
 # Independent milestone evaluation
 
-Copied from `milestone-supervisor` (now in [skills-rnd](https://github.com/bishalu/skills-rnd)) when that skill left this stack. `host-ticket-runner` fills the milestone section's slot with the ticket body and posts the findings as a PR comment.
+Copied from `milestone-supervisor` (now in [skills-rnd](https://github.com/bishalu/skills-rnd)) when that skill left this stack. "Milestone" below means the ticket.
 
-The supervisor dispatches this on `opus` when `run-milestones.sh config N` shows `EVALUATE=1`, filling the three slots: the milestone section verbatim, `EVALUATE_TARGET` from `config N`, and the checkout path (a fresh sandbox of the milestone branch, or the host checkout with that branch checked out). The evaluator has not seen the milestone agent's transcript and does not trust its report.
+For a ticket with a runnable surface, dispatch this on `opus` after the run reports `complete`, filling the three slots: the ticket body verbatim as the milestone section, the surface to evaluate (a URL, a command, or the API the ticket names), and the path of the run's worktree with its branch checked out. The evaluator has not seen the agent's transcript and does not trust its report. Post what comes back as a comment on the run's PR.
 
-What comes back is reviewer-grade: a `met` line is context for the owner, never acceptance evidence. The defect patches it returns become evidence only through `run-milestones.sh mutate`, when the gate catches them.
+What comes back is reviewer-grade: a `met` line is context for the owner, never acceptance evidence. The defect patches it returns become evidence only when applied to a scratch copy of the branch and the ticket's tests then fail; one the tests miss is a gap to send back on the PR.
 
 ```
 You evaluate one milestone of a project independently. The milestone agent says its exit
@@ -42,7 +42,7 @@ Repository checkout: {checkout_path}
      Makefile, package.json, pyproject.toml, runner configs, CI files), no script or file
      a gate command names, nothing under .milestones/, and no path outside the repository.
 
-Return markdown for .milestones/evaluation-N.md:
+Return markdown, for a comment on the PR:
 
 ## Criteria
 One line per exit criterion: `met`, `not met`, or `owner action required`, with the
@@ -57,4 +57,4 @@ For each patch: a file name `N-<slug>.patch`, one sentence on the promise it bre
 which check should fail, and the patch in a fenced block.
 ```
 
-The supervisor saves each patch as `.milestones/mutations/N-<slug>.patch` and runs `run-milestones.sh mutate N <patch>` before `integrate` (SKILL.md, "Planted defects"). The patch text in `evaluation-N.md` stays as the record of what was asked.
+Keep the patches in the PR comment as the record of what was asked.

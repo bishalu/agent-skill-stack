@@ -188,9 +188,11 @@ hand-edited.
 run and at merge, are R&D: they live in [skills-rnd](https://github.com/bishalu/skills-rnd)
 and a project links them, and registers the gate in its own `.claude/settings.local.json`,
 when it wants them. A skill advises; a hook refuses, so neither arrives as a side effect of
-installing this stack. `install.sh` takes back the gate hook, the driver rule, the
-`.milestones/` edit rules and the auto-mode line earlier releases wrote globally
-(`src/settings-retired.json`), and only while they are still what the stack wrote.
+installing this stack. `scripts/retire-settings.py` takes back the gate hook, the driver
+rule, the `.milestones/` edit rules, the `agent-sandbox` launch verbs and the auto-mode line
+earlier releases wrote globally (`src/settings-retired.json`), only while they are still what
+the stack wrote, and before the gate's script can go: `build.py` runs it before it deletes
+the install's `build/`, `install.sh` before it removes a link.
 
 Nothing under `upstream/` is ever modified. Every edit is a frontmatter key in
 `curation.json`, applied at build time, and listed in [DEVIATIONS.md](DEVIATIONS.md).

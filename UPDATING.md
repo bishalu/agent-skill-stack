@@ -12,11 +12,15 @@ Then restart Claude Code.
 
 This repo ships none. The CE gate hook moved with `dispatch-sandbox-agents` and
 `milestone-supervisor` to [skills-rnd](https://github.com/bishalu/skills-rnd), where a
-project opts in (`scripts/link.sh link` and `scripts/project-settings.py apply`). Every
-`install.sh` run, `--config-only` included, takes back the gate hook and milestone rules an
-earlier release wrote into `settings.json`, while they are still what it wrote, and names
-any it leaves. Do not run it while a milestone run is active in a project that still relies
-on the global gate.
+project opts in (`scripts/link.sh link` and `scripts/project-settings.py apply`).
+`scripts/retire-settings.py` takes back the gate hook, the milestone rules and the
+`agent-sandbox` launch verbs an earlier release wrote into `settings.json`, while they are
+still what it wrote, and names any it leaves. A hook whose script is gone makes Claude Code
+refuse every Bash call, so it runs before that script can go: `build.py` (and so `sync.sh`)
+runs it before it deletes `build/` in the checkout the install comes from, and `install.sh`
+before it removes a link. `install.sh --config-only` removes no link, so it defers whatever
+is still linked and names it. Do not rebuild or install while a milestone run is active in
+a project that still relies on the global skills.
 
 ## A new machine
 

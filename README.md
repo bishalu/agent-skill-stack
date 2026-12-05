@@ -161,7 +161,6 @@ found that reading the descriptions never would have.
 ```bash
 ./scripts/sync.sh                  # clone or update upstreams, rebuild, regenerate the docs
 ./scripts/install.sh               # symlink skills, install plugins, append the CLAUDE.md rule
-./scripts/install.sh --hooks       # opt in to the CE gate hook (--dry-run shows the change)
 ```
 
 Restart Claude Code afterwards.
