@@ -1,0 +1,45 @@
+{
+  "permissions": {
+    "deny": [
+      "Edit(ruff.toml)",
+      "Edit(.ruff.toml)",
+      "Edit(eslint.config.*)",
+      "Edit(pyrightconfig.json)",
+      "Edit(tsconfig*.json)",
+      "Edit(.dependency-cruiser.*)",
+      "Edit(.importlinter)",
+      "Edit(knip.json)",
+      "Edit(sgconfig.yml)",
+      "Edit(.pre-commit-config.yaml)",
+      "Edit(eslint-suppressions.json)",
+      "Edit(.gitmodules)",
+      "Edit(.lint-config/**)",
+      "Edit(scripts/check)",
+      "Edit(scripts/gate/**)",
+      "Edit(.lintel-baseline.json)",
+      "Edit(.claude/settings*.json)",
+      "Edit(.claude/hooks/**)",
+      "Edit(.claude/skills/**)",
+      "Edit(.git/hooks/**)",
+      "Edit(.git/config)"
+    ]
+  },
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3",
+            "args": [
+              "-I",
+              "${CLAUDE_PROJECT_DIR}/.claude/hooks/guard_bash.py"
+            ],
+            "onFailure": "block"
+          }
+        ]
+      }
+    ]
+  }
+}
