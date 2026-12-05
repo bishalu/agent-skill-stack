@@ -92,8 +92,9 @@ suite() {
 }
 
 # judged REF TIP 'COMMIT PARENT...'...: one or more commits, one per line, each with TIP's tree, except that what the
-# listed commits changed themselves takes the copy it is compared with (REF's, or for a merge each parent's whose change
-# it did not keep). Checking TIP against each judges a merge only on its own edits (scripts/gate/judged.py).
+# listed commits changed themselves takes the copy it is compared with (REF's and its parent's for a plain commit, or for
+# a merge each parent's whose change it did not keep). Checking TIP against each judges a merge only on its own edits,
+# and every other commit on its own edits too (scripts/gate/judged.py).
 judged() { python3 -I "$ROOT/scripts/gate/judged.py" "$@"; }
 not_judged() { fail "Could not work out what this merge changes itself (the git error is above)." checks; }
 

@@ -15,10 +15,11 @@ judged like an edit.
 
 The copy a path is compared with: for a merge, each parent that moved it and whose copy the merge does not keep
 (every parent when none moved it), never REF, which can be the very copy a merge took back over the other side's
-change. For a single-parent or root commit, REF's. A path with several such copies (a conflict resolution that differs
-from both sides, an octopus, or a path more than one pushed commit changed) is judged against every one: the first
-commit printed takes each path's first copy, the next its second, and so on, so no copy goes unchecked. Exits
-non-zero, printing nothing on stdout, when git cannot answer.
+change. For a single-parent commit, REF's and its parent's: REF can be a stale branch's copy that a clean merge of
+main replaced and a later commit put back. For a root commit, REF's. A path with several such copies (a conflict
+resolution that differs from both sides, an octopus, or a path more than one pushed commit changed) is judged against
+every one: the first commit printed takes each path's first copy, the next its second, and so on, so no copy goes
+unchecked. Exits non-zero, printing nothing on stdout, when git cannot answer.
 """
 
 from __future__ import annotations
@@ -46,13 +47,13 @@ def differences(a: str, b: str) -> set[bytes]:
     return paths("diff", "--name-only", "--no-renames", a, b)
 
 
-def own(commit: str, parents: list[str]) -> dict[bytes, list[str]]:
-    """Each path commit changed itself, with the parents whose copies it is compared with ([]: REF's copy)."""
+def own(commit: str, parents: list[str], ref: str) -> dict[bytes, list[str]]:
+    """Each path commit changed itself, with the commits (or REF, maybe the empty tree) whose copies it is judged on."""
     if not parents:
-        return {path: [] for path in paths("ls-tree", "-r", "--name-only", commit)}
+        return {path: [ref] for path in paths("ls-tree", "-r", "--name-only", commit)}
     diffs = [differences(parent, commit) for parent in parents]
     if len(parents) == 1:
-        return {path: [] for path in diffs[0]}
+        return {path: [ref, parents[0]] for path in diffs[0]}
     base = git("merge-base", "--octopus", *parents, ok=(0, 1)).decode().strip() or EMPTY_TREE
     moved = [differences(base, parent) for parent in parents]
     clean: set[bytes] = set()
@@ -104,8 +105,8 @@ def main(argv: list[str]) -> None:
     against: dict[bytes, list[str]] = {}
     for spec in specs:
         commit, *parents = spec.split()
-        for path, copies in own(commit, parents).items():
-            against.setdefault(path, []).extend(copies or [ref])
+        for path, copies in own(commit, parents, ref).items():
+            against.setdefault(path, []).extend(copies)
     copies = {path: list(dict.fromkeys(entry(treeish, path) for treeish in treeishes))
               for path, treeishes in sorted(against.items())}
     rounds = max((len(c) for c in copies.values()), default=1)

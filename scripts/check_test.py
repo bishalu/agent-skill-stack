@@ -484,3 +484,18 @@ def test_the_pre_push_hook_judges_from_the_oldest_pushed_commit_whatever_the_dat
     done = push(repo, tip)
     assert f"pushed commits {gate_edit[:7]}.." in done.stdout + done.stderr, done.stdout + done.stderr
     assert refused(done, "scripts/gate changed"), done.stdout + done.stderr
+
+
+def test_the_pre_push_hook_refuses_a_stale_copy_restored_after_a_clean_merge_of_main(repo: Path, remote: Path) -> None:
+    """The stale branch merges main cleanly, then a plain commit puts its old gate file back over main's change."""
+    start = head(repo)
+    commit_on(repo, "trunk", start, {GATE: tightened(repo, GATE)}, owner=True)
+    commit_on(repo, "feature", start, {"UPDATING.md": (repo / "UPDATING.md").read_text() + "\nMore words.\n"})
+    merge_in(repo, "trunk")
+    merged = git(repo, "commit", "-q", "--no-edit")
+    assert merged.returncode == 0, merged.stdout + merged.stderr
+    git(repo, "checkout", start, "--", GATE)
+    tip = forged_merge(repo, "HEAD")
+    publish(repo, remote, "trunk")
+    done = push(repo, tip)
+    assert refused(done, "scripts/gate changed"), done.stdout + done.stderr
