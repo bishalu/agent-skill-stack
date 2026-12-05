@@ -1,0 +1,3 @@
+[submodule ".lint-config"]
+	path = .lint-config
+	url = https://github.com/bishalu/lintel.git
