@@ -34,8 +34,8 @@ export LISTING_CHECK=skip
 export INSTALL_FROM_DEV=1
 merge() { CLAUDE_HOME="$1" "${2:-$R}/scripts/install.sh" --config-only >"$T/merge.out" 2>&1; }
 # A copy of just what --config-only reads, so a test can change the snippet without touching src/.
-repo_copy() { mkdir -p "$1/scripts" "$1/src"; cp "$R/scripts/install.sh" "$1/scripts/";
-  cp "$R/src/settings-snippet.json" "$R/src/claude-md-snippet.md" "$1/src/"; }
+repo_copy() { mkdir -p "$1/scripts" "$1/src"; cp "$R/scripts/install.sh" "$R/scripts/retire-settings.py" "$1/scripts/";
+  cp "$R/src/settings-snippet.json" "$R/src/settings-retired.json" "$R/src/claude-md-snippet.md" "$1/src/"; }
 snippet_set() { python3 - "$1/src/settings-snippet.json" "$2" "$3" <<'PY'
 import json, sys
 p, key, val = sys.argv[1:]
@@ -48,7 +48,6 @@ json.dump(s, open(p, "w"), indent=2)
 PY
 }
 
-MILESTONE_LINE="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["autoMode"]["environment"][0])' "$R/src/settings-snippet.json")"
 
 # ---------------------------------------------------------------- existing settings.json
 H="$T/home1"; mkdir -p "$H"
@@ -76,15 +75,8 @@ ok "unrelated keys kept"
 [ "$(count "$H/settings.json" permissions.allow 'Bash(ls:*)')" = 1 ] || fail "owner rule dropped"
 [ "$(count "$H/settings.json" permissions.allow 'Bash(agent-sandbox status:*)')" = 1 ] || fail "pre-existing snippet rule duplicated"
 [ "$(count "$H/settings.json" autoMode.environment 'an owner line')" = 1 ] || fail "owner environment line dropped"
-[ "$(count "$H/settings.json" autoMode.environment "$MILESTONE_LINE")" = 1 ] || fail "milestone environment line not appended once"
-[ "$(python3 -c 'import json,sys; e=json.load(open(sys.argv[1]))["autoMode"]["environment"]; print(e.index(sys.argv[2]) == len(e)-1)' "$H/settings.json" "$MILESTONE_LINE")" = True ] \
-  || fail "milestone environment line not appended at the end"
 ok "owner rules and lines kept, snippet entries present once"
 
-HABS="$(cd "$H" && pwd)"
-[ "$(count "$H/settings.json" permissions.allow "Bash($HABS/skills/milestone-supervisor/run-milestones.sh:*)")" = 1 ] \
-  || fail "run-milestones.sh rule not expanded to CLAUDE_HOME"
-[ "$(count "$H/settings.json" permissions.allow 'Edit(**/.milestones/STATUS.md)')" = 1 ] || fail "Edit STATUS.md rule missing"
 ! grep -q '"Write(' "$R/src/settings-snippet.json" || fail "the snippet carries a Write rule; Claude Code matches file writes against Edit rules only"
 ! grep -q '{{' "$H/settings.json" || fail "a placeholder survived the merge"
 ! grep -q '_comment' "$H/settings.json" || fail "the snippet's _comment leaked into settings.json"
@@ -167,7 +159,7 @@ ok "second merge is a no-op"
 # an allowed command then runs, must never enter the snippet.
 python3 - "$R/src/settings-snippet.json" <<'PY' || fail "the snippet grants an exec-capable rule"
 import json, re, sys
-allow = json.load(open(sys.argv[1]))["permissions"]["allow"]
+allow = json.load(open(sys.argv[1])).get("permissions", {}).get("allow", [])
 bad = [
     (r"^Bash\(systemd-run", "systemd-run runs any command as a unit"),
     (r"^Bash\(systemctl --user:\*\)$", "bare systemctl --user can start and edit units"),
@@ -187,7 +179,7 @@ ok "snippet grants no exec-capable prefix and no edit over driver code or gate c
 H2="$T/home2"
 merge "$H2" || { cat "$T/merge.out"; fail "merge into an absent CLAUDE_HOME exited non-zero"; }
 [ -s "$H2/settings.json" ] || fail "settings.json not created"
-[ "$(count "$H2/settings.json" autoMode.environment "$MILESTONE_LINE")" = 1 ] || fail "created file lacks the environment line"
+python3 -c 'import json,sys; assert json.load(open(sys.argv[1]))["skillOverrides"]' "$H2/settings.json" || fail "created file lacks the skill tiers"
 ok "settings.json created when absent"
 
 # ---------------------------------------------------------------- unreadable settings.json
@@ -197,7 +189,7 @@ if merge "$H3"; then fail "merge over invalid JSON succeeded"; fi
 ok "invalid settings.json left untouched and the merge fails"
 
 # ---------------------------------------------------------------- wrong-shaped settings.json
-for shape in '{"permissions": []}' '{"permissions": {"allow": "not-a-list"}}'; do
+for shape in '{"skillOverrides": []}' '{"skillOverrides": "not-an-object"}'; do
   H5="$T/home5"; rm -rf "$H5"; mkdir -p "$H5"; printf '%s\n' "$shape" > "$H5/settings.json"
   cp "$H5/settings.json" "$T/shape.json"
   if merge "$H5"; then fail "merge over $shape succeeded"; fi
@@ -205,17 +197,14 @@ for shape in '{"permissions": []}' '{"permissions": {"allow": "not-a-list"}}'; d
   ! compgen -G "$H5/.settings.*" >/dev/null || fail "merge over $shape left a temp file"
   grep -q 'leaving the file untouched' "$T/merge.out" || { cat "$T/merge.out"; fail "merge over $shape did not name the shape"; }
 done
-ok "wrong-shaped permissions left byte-identical and the merge fails"
+ok "wrong-shaped skillOverrides left byte-identical and the merge fails"
 
-# ---------------------------------------------------------------- install.sh --hooks
-# The CE gate is opt-in and merges into whatever PreToolUse hooks the owner already has.
-# It must never replace one, never register twice, and never be acquired as a side effect
-# of an ordinary install: it is a hook that can refuse a command.
-hooks() { CLAUDE_HOME="$1" "$R/scripts/install.sh" --hooks ${2:-} >"$T/hooks.out" 2>&1; }
-# install.sh links the skills into $CLAUDE_HOME/skills, and the gate is registered through
-# that link, so a home that has not been linked has no gate to register. The tests link it
-# the way install.sh does; one case below deliberately does not.
-link_skill() { mkdir -p "$1/skills"; ln -sfn "$R/src/dispatch-sandbox-agents" "$1/skills/dispatch-sandbox-agents"; }
+# ---------------------------------------------------------------- retired settings
+# milestone-supervisor and dispatch-sandbox-agents moved to skills-rnd. Earlier releases
+# registered the CE gate hook and wrote the driver rule, the .milestones edit rules and an
+# auto-mode line globally. Every install takes back exactly those entries (the hook first: once
+# the skill's link is gone it would make Claude Code refuse every Bash call), and leaves the
+# owner's own hooks and rules, and any gate command the owner changed, in place.
 gate_cmds() { python3 - "$1" <<'PY'
 import json, sys
 s = json.load(open(sys.argv[1]))
@@ -224,123 +213,158 @@ print(sum(1 for m in pre if m.get("matcher") == "Bash"
           for h in m.get("hooks", []) if "sandbox_ce_gate.py" in h.get("command", "")))
 PY
 }
-matchers() { python3 -c 'import json,sys
-pre = json.load(open(sys.argv[1])).get("hooks", {}).get("PreToolUse", [])
-print(",".join(str(m.get("matcher")) for m in pre))' "$1"; }
-
-H6="$T/home6"; mkdir -p "$H6"; link_skill "$H6"
-cat > "$H6/settings.json" <<'EOF'
-{
-  "theme": "dark",
-  "hooks": {
-    "PreToolUse": [
-      {"matcher": "Bash", "hooks": [{"type": "command", "command": "python3 ~/.claude/hooks/audit.py"}]},
-      {"matcher": "Write", "hooks": [{"type": "command", "command": "python3 ~/.claude/hooks/fmt.py"}]}
-    ],
-    "Stop": [{"matcher": "", "hooks": [{"type": "command", "command": "notify-send done"}]}]
-  }
-}
-EOF
-cp "$H6/settings.json" "$T/before-hooks.json"
-
-hooks "$H6" --dry-run || { cat "$T/hooks.out"; fail "--hooks --dry-run exited non-zero"; }
-cmp -s "$H6/settings.json" "$T/before-hooks.json" || fail "--dry-run wrote to settings.json"
-grep -q 'dry run: nothing written' "$T/hooks.out" || { cat "$T/hooks.out"; fail "--dry-run did not say it wrote nothing"; }
-grep -q '^   +.*sandbox_ce_gate.py' "$T/hooks.out" || { cat "$T/hooks.out"; fail "--dry-run did not print the added line"; }
-ok "--hooks --dry-run prints the change and writes nothing"
-
-hooks "$H6" || { cat "$T/hooks.out"; fail "--hooks exited non-zero"; }
-[ "$(gate_cmds "$H6/settings.json")" = 1 ] || fail "the gate was not registered once under matcher Bash"
-python3 -c 'import json,sys
-pre = json.load(open(sys.argv[1]))["hooks"]["PreToolUse"]
-cmds = [h["command"] for m in pre if m["matcher"] == "Bash" for h in m["hooks"]]
-assert "python3 ~/.claude/hooks/audit.py" in cmds, cmds' "$H6/settings.json" || fail "the owner's own Bash hook was dropped"
-[ "$(matchers "$H6/settings.json")" = "Bash,Write" ] || fail "the matcher list changed: $(matchers "$H6/settings.json")"
-python3 -c 'import json,sys; s=json.load(open(sys.argv[1]))
-assert s["theme"] == "dark"
-assert s["hooks"]["Stop"][0]["hooks"][0]["command"] == "notify-send done"' "$H6/settings.json" \
-  || fail "an unrelated key or hook event was changed"
-HABS6="$(cd "$H6" && pwd)"
-grep -q "python3 $HABS6/skills/dispatch-sandbox-agents/hooks/sandbox_ce_gate.py" "$H6/settings.json" \
-  || fail "the registered command does not point at the installed skill"
-ok "--hooks merges into the existing Bash matcher and keeps every other hook"
-
-cp "$H6/settings.json" "$T/after-hooks.json"
-hooks "$H6" || { cat "$T/hooks.out"; fail "second --hooks exited non-zero"; }
-cmp -s "$H6/settings.json" "$T/after-hooks.json" || { diff "$T/after-hooks.json" "$H6/settings.json"; fail "second --hooks changed settings.json"; }
-grep -q 'already registered' "$T/hooks.out" || { cat "$T/hooks.out"; fail "second --hooks did not report it was already registered"; }
-ok "second --hooks is a no-op"
-
-# A path that moved: the gate's own entry is updated, never duplicated.
-python3 - "$H6/settings.json" <<'PY'
-import json, sys
-p = sys.argv[1]; s = json.load(open(p))
-for m in s["hooks"]["PreToolUse"]:
-    for h in m.get("hooks", []):
-        if "sandbox_ce_gate.py" in h["command"]:
-            h["command"] = "python3 /old/place/sandbox_ce_gate.py"
-json.dump(s, open(p, "w"), indent=2)
+H6="$T/home with spaces"; mkdir -p "$H6"; HABS6="$(cd "$H6" && pwd)"
+# The fixture is what the releases wrote (bb7bdf4's snippet and --hooks, and the older forms
+# from 2659ae0 and dfb5487..7614ffc), typed out here rather than read from settings-retired.json,
+# so a form missing from that list fails this test.
+python3 - "$H6/settings.json" "$HABS6" <<'PY'
+import json, shlex, sys
+target, home = sys.argv[1], sys.argv[2]
+old_gate = "python3 " + shlex.quote(home + "/skills/dispatch-sandbox-agents/hooks/sandbox_ce_gate.py")
+driver = "~/.claude/skills/milestone-supervisor/run-milestones.sh launches autonomous Claude Code runs inside agent-sandbox containers (rootless Docker, disposable worktree, scoped IAM key) and passes --dangerously-skip-permissions to the agent inside by design; the container and the IAM boundary are the guardrails. "
+released = [
+    f"Bash({home}/skills/milestone-supervisor/run-milestones.sh:*)",
+    "Bash(agent-sandbox status:*)", "Bash(agent-sandbox list:*)", "Bash(agent-sandbox doctor:*)",
+    "Bash(agent-sandbox memlog show:*)", "Bash(agent-sandbox enter:*)", "Bash(agent-sandbox run:*)",
+    "Bash(systemctl --user status:*)", "Bash(systemctl --user list-units:*)", "Bash(systemctl --user is-active:*)",
+    "Edit(**/.milestones/STATUS.md)", "Edit(**/.milestones/notes-*.md)", "Edit(**/.milestones/evaluation-*.md)",
+    "Edit(**/.milestones/mutations/**)",
+    "Write(**/.milestones/STATUS.md)", "Write(**/.milestones/notes-*.md)", "Write(**/.milestones/evaluation-*.md)",
+    "Write(**/.milestones/mutations/**)",
+    "Bash(agent-sandbox:*)", "Bash(systemctl --user:*)", "Bash(systemd-run --user:*)",
+    f"Edit(/{home}/skills/milestone-supervisor/**)", f"Write(/{home}/skills/milestone-supervisor/**)",
+    "Edit(**/.milestones/**)", "Write(**/.milestones/**)",
+]
+lines = [
+    "**Milestone supervisor (routine)**: " + driver + "Running that script and the `agent-sandbox` status, list, doctor, memlog, enter and run commands, and editing a project's .milestones/STATUS.md, notes-N.md and evaluation-N.md records, are routine supervisor work, not creating an unsafe agent. Editing the driver or a project's gate config (.milestones/config, config.local, standing-rules.md) is not routine and needs the owner",
+    "**Milestone supervisor (routine)**: " + driver + "Editing, committing and running that script, `agent-sandbox` commands, and a project's .milestones/ config are routine supervisor work, not creating an unsafe agent",
+]
+json.dump({
+    "theme": "dark",
+    "permissions": {"allow": ["Bash(ls:*)"] + released},
+    "autoMode": {"environment": ["an owner line"] + lines},
+    "hooks": {
+        "PreToolUse": [
+            {"matcher": "Bash", "hooks": [{"type": "command", "command": "python3 ~/.claude/hooks/audit.py"},
+                                          {"type": "command", "command": old_gate}]},
+            {"matcher": "Write", "hooks": [{"type": "command", "command": "fmt"}]},
+        ],
+        "Stop": [{"matcher": "", "hooks": [{"type": "command", "command": "notify-send done"}]}],
+    },
+}, open(target, "w"), indent=2)
 PY
-hooks "$H6" || { cat "$T/hooks.out"; fail "--hooks over a stale path exited non-zero"; }
-[ "$(gate_cmds "$H6/settings.json")" = 1 ] || fail "a moved gate path was duplicated instead of updated"
-! grep -q '/old/place/' "$H6/settings.json" || fail "the stale gate path survived"
-ok "a moved gate path is updated in place"
+grep -q 'skills/dispatch-sandbox-agents/hooks/sandbox_ce_gate.py' "$H6/settings.json" || fail "fixture lacks the old gate"
+merge "$H6" || { cat "$T/merge.out"; fail "merge over a home with the retired entries exited non-zero"; }
+[ "$(gate_cmds "$H6/settings.json")" = 0 ] || fail "the old gate hook survived"
+python3 - "$H6/settings.json" <<'PY' || fail "a retired entry survived, or an owner entry was dropped"
+import json, sys
+s = json.load(open(sys.argv[1]))
+allow, env = s["permissions"]["allow"], s["autoMode"]["environment"]
+# What stays: the owner's rule and the read-only verbs, which run nothing.
+assert allow == ["Bash(ls:*)", "Bash(agent-sandbox status:*)", "Bash(agent-sandbox list:*)",
+                 "Bash(agent-sandbox doctor:*)", "Bash(agent-sandbox memlog show:*)",
+                 "Bash(systemctl --user status:*)", "Bash(systemctl --user list-units:*)",
+                 "Bash(systemctl --user is-active:*)"], allow
+assert env == ["an owner line"], env
+pre = s["hooks"]["PreToolUse"]
+assert [m["matcher"] for m in pre] == ["Bash", "Write"], pre
+assert [h["command"] for h in pre[0]["hooks"]] == ["python3 ~/.claude/hooks/audit.py"], pre
+assert s["hooks"]["Stop"][0]["hooks"][0]["command"] == "notify-send done"
+assert s["theme"] == "dark"
+PY
+grep -q 'removed hooks.PreToolUse' "$T/merge.out" || { cat "$T/merge.out"; fail "the gate's removal was not named"; }
+ok "an install takes back the old gate hook, driver rule, edit rules and auto-mode line, and keeps the owner's"
 
-# No hooks at all, and no settings.json at all.
-H7="$T/home7"; mkdir -p "$H7"; link_skill "$H7"; echo '{"model": "opus"}' > "$H7/settings.json"
-hooks "$H7" || { cat "$T/hooks.out"; fail "--hooks over a file with no hooks exited non-zero"; }
-[ "$(gate_cmds "$H7/settings.json")" = 1 ] || fail "no Bash matcher was created"
-[ "$(get "$H7/settings.json" model)" = opus ] || fail "model dropped"
-H8="$T/home8"; link_skill "$H8"
-hooks "$H8" || { cat "$T/hooks.out"; fail "--hooks into an absent CLAUDE_HOME exited non-zero"; }
-[ "$(gate_cmds "$H8/settings.json")" = 1 ] || fail "settings.json not created with the gate"
-ok "--hooks creates hooks.PreToolUse and settings.json when absent"
+cp "$H6/settings.json" "$T/after-retire.json"
+merge "$H6" || { cat "$T/merge.out"; fail "second merge exited non-zero"; }
+cmp -s "$H6/settings.json" "$T/after-retire.json" || fail "a second install changed settings.json again"
+grep -q 'nothing to retire' "$T/merge.out" || { cat "$T/merge.out"; fail "a second install did not say there was nothing to retire"; }
+ok "retiring is a no-op once done"
 
-# Wrong shapes and invalid JSON fail loudly and change nothing.
-for shape in '{ not json' '{"hooks": []}' '{"hooks": {"PreToolUse": {}}}' '{"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": {}}]}}'; do
-  H9="$T/home9"; rm -rf "$H9"; mkdir -p "$H9"; link_skill "$H9"; printf '%s\n' "$shape" > "$H9/settings.json"
-  cp "$H9/settings.json" "$T/shape9.json"
-  if hooks "$H9"; then fail "--hooks over $shape succeeded"; fi
-  cmp -s "$H9/settings.json" "$T/shape9.json" || fail "--hooks over $shape changed the file"
-  ! compgen -G "$H9/.settings.*" >/dev/null || fail "--hooks over $shape left a temp file"
-  grep -q 'leaving the file untouched' "$T/hooks.out" || { cat "$T/hooks.out"; fail "--hooks over $shape did not name the shape"; }
-done
-ok "a wrong-shaped or unreadable settings.json is left byte-identical and --hooks fails"
+# A gate command the stack did not write (the owner moved it) is left, and named.
+H7="$T/home7"; mkdir -p "$H7"
+printf '{"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "python3 /elsewhere/sandbox_ce_gate.py"}]}]}}\n' > "$H7/settings.json"
+merge "$H7" || { cat "$T/merge.out"; fail "merge over an owner-placed gate exited non-zero"; }
+[ "$(gate_cmds "$H7/settings.json")" = 1 ] || fail "an owner-placed gate command was removed"
+grep -q 'kept hooks.PreToolUse python3 /elsewhere/sandbox_ce_gate.py' "$T/merge.out" || { cat "$T/merge.out"; fail "the kept gate was not named"; }
+ok "a gate command the stack did not write is kept and named"
 
-# A home with no linked skill has no gate to register, and registering one anyway would
-# point every Bash call at a missing file.
-H11="$T/home11"; mkdir -p "$H11"; echo '{}' > "$H11/settings.json"
-if hooks "$H11"; then fail "--hooks registered a gate that does not exist"; fi
-grep -q 'refusing' "$T/hooks.out" || { cat "$T/hooks.out"; fail "--hooks did not say why it refused"; }
-[ "$(gate_cmds "$H11/settings.json")" = 0 ] || fail "the missing gate was registered anyway"
-ok "--hooks refuses when the gate file is not there yet"
+# A matcher that carried only the gate goes with it; a matcher that is not a string is skipped, not a crash.
+H8="$T/home8"; mkdir -p "$H8"; HABS8="$(cd "$H8" && pwd)"
+python3 - "$H8/settings.json" "$HABS8" <<'PY'
+import json, shlex, sys
+gate = "python3 " + shlex.quote(sys.argv[2] + "/skills/dispatch-sandbox-agents/hooks/sandbox_ce_gate.py")
+json.dump({"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": gate}]},
+                                    {"matcher": ["Bash"], "hooks": [{"type": "command", "command": "odd"}]}]}},
+          open(sys.argv[1], "w"))
+PY
+merge "$H8" || { cat "$T/merge.out"; fail "merge over a gate-only matcher and a list matcher exited non-zero"; }
+python3 -c 'import json,sys; pre=json.load(open(sys.argv[1]))["hooks"]["PreToolUse"]; assert pre == [{"matcher": ["Bash"], "hooks": [{"type": "command", "command": "odd"}]}], pre' "$H8/settings.json" \
+  || fail "the gate-only matcher stayed, or the odd matcher was changed"
+ok "a matcher left empty by the gate goes; a non-string matcher is left alone"
 
-# The registered string is a command, so it has to run. A config directory with a space in
-# it is the case that breaks an unquoted one.
-H12="$T/home with spaces"; mkdir -p "$H12"; link_skill "$H12"
-hooks "$H12" || { cat "$T/hooks.out"; fail "--hooks into a path with spaces exited non-zero"; }
-REGISTERED="$(python3 -c 'import json,sys
-pre = json.load(open(sys.argv[1]))["hooks"]["PreToolUse"]
-print([h["command"] for m in pre if m["matcher"] == "Bash" for h in m["hooks"]][0])' "$H12/settings.json")"
-printf '{"tool_name":"Bash","tool_input":{"command":"true"}}' | eval "$REGISTERED" >"$T/gate.out" 2>&1   || { cat "$T/gate.out"; fail "the registered command did not run: $REGISTERED"; }
-[ ! -s "$T/gate.out" ] || { cat "$T/gate.out"; fail "the gate said something about an unrelated command"; }
-ok "the registered command runs, even from a path with spaces"
+# --config-only removes no link and may run while a milestone run uses the global skills, so it
+# defers while they are still there; once they are gone it takes the entries back.
+H9="$T/home9"; mkdir -p "$H9/skills/dispatch-sandbox-agents/hooks" "$H9/skills/milestone-supervisor"
+: > "$H9/skills/dispatch-sandbox-agents/hooks/sandbox_ce_gate.py"; HABS9="$(cd "$H9" && pwd)"
+python3 - "$H9/settings.json" "$HABS9" <<'PY'
+import json, shlex, sys
+home = sys.argv[2]
+gate = "python3 " + shlex.quote(home + "/skills/dispatch-sandbox-agents/hooks/sandbox_ce_gate.py")
+json.dump({"permissions": {"allow": [f"Bash({home}/skills/milestone-supervisor/run-milestones.sh:*)"]},
+           "hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": gate}]}]}},
+          open(sys.argv[1], "w"))
+PY
+merge "$H9" || { cat "$T/merge.out"; fail "--config-only over live skills exited non-zero"; }
+[ "$(gate_cmds "$H9/settings.json")" = 1 ] || fail "--config-only took the gate while its script was still there"
+grep -q 'run-milestones.sh' "$H9/settings.json" || fail "--config-only took the driver rule while the skill was still linked"
+grep -q 'deferred hooks.PreToolUse' "$T/merge.out" && grep -q 'deferred permissions.allow' "$T/merge.out" \
+  || { cat "$T/merge.out"; fail "--config-only did not name what it deferred"; }
+rm -rf "$H9/skills"
+merge "$H9" || { cat "$T/merge.out"; fail "--config-only after the skills went exited non-zero"; }
+[ "$(gate_cmds "$H9/settings.json")" = 0 ] && ! grep -q 'run-milestones.sh' "$H9/settings.json" \
+  || fail "--config-only kept the entries after the skills were gone"
+ok "--config-only defers while the skills are still linked, and retires once they are gone"
 
-# The gate is opt-in: the ordinary config merge must not register it.
+# build.py deletes build/, where the old gate's script lives. In the checkout the install runs
+# from, it takes the settings back first, so no Bash call is refused between sync.sh and install.sh.
+HB="$T/home-build"; mkdir -p "$HB"; HABSB="$(cd "$HB" && pwd)"
+python3 - "$HB/settings.json" "$HABSB" <<'PY'
+import json, shlex, sys
+gate = "python3 " + shlex.quote(sys.argv[2] + "/skills/dispatch-sandbox-agents/hooks/sandbox_ce_gate.py")
+json.dump({"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": gate}]}]}},
+          open(sys.argv[1], "w"))
+PY
+cp "$HB/settings.json" "$T/build-before.json"
+retire_build() { (cd "$R/scripts" && CLAUDE_HOME="$HB" python3 -c 'import build; build.retire_before_rebuild()') >"$T/build.out" 2>&1; }
+printf '%s\n' "$T/another-checkout" > "$HB/.agent-skill-stack-source"
+retire_build || { cat "$T/build.out"; fail "retire_before_rebuild failed for another checkout"; }
+cmp -s "$HB/settings.json" "$T/build-before.json" || fail "a build in a checkout that is not the install source changed settings"
+printf '%s\n' "$R" > "$HB/.agent-skill-stack-source"
+retire_build || { cat "$T/build.out"; fail "retire_before_rebuild failed in the install source"; }
+[ "$(gate_cmds "$HB/settings.json")" = 0 ] || { cat "$T/build.out"; fail "a rebuild of the install source left the old gate"; }
+ok "a rebuild of the install's checkout retires the gate before build/ goes; any other checkout's leaves it"
+
+# --hooks is gone; it says where the gate went, and changes nothing.
 H10="$T/home10"; mkdir -p "$H10"
 merge "$H10" || { cat "$T/merge.out"; fail "merge into home10 exited non-zero"; }
-[ "$(gate_cmds "$H10/settings.json")" = 0 ] || fail "--config-only registered the gate hook"
-ok "the gate is not registered without --hooks"
+[ "$(gate_cmds "$H10/settings.json")" = 0 ] || fail "--config-only registered a gate hook"
+cp "$H10/settings.json" "$T/before-hooks.json"
+set +e; CLAUDE_HOME="$H10" "$R/scripts/install.sh" --hooks >"$T/hooks.out" 2>&1; rc=$?; set -e
+[ "$rc" = 2 ] || fail "install.sh --hooks exited $rc, want 2"
+grep -q 'skills-rnd' "$T/hooks.out" || { cat "$T/hooks.out"; fail "--hooks did not say the gate moved to skills-rnd"; }
+cmp -s "$H10/settings.json" "$T/before-hooks.json" || fail "--hooks wrote to settings.json"
+ok "--hooks is refused with a pointer to skills-rnd"
 
 set +e; CLAUDE_HOME="$H10" "$R/scripts/install.sh" --dry-run >/dev/null 2>&1; rc=$?; set -e
-[ "$rc" = 2 ] || fail "--dry-run without --hooks exited $rc, want 2"
+[ "$rc" = 2 ] || fail "--dry-run exited $rc, want 2"
 cp "$H10/settings.json" "$T/before-combo.json"
 set +e; CLAUDE_HOME="$H10" "$R/scripts/install.sh" --config-only --hooks --dry-run >/dev/null 2>&1; rc=$?; set -e
 [ "$rc" = 2 ] || fail "--config-only --hooks --dry-run exited $rc, want 2"
 cmp -s "$H10/settings.json" "$T/before-combo.json" || fail "--dry-run with --config-only wrote the config anyway"
 set +e; CLAUDE_HOME="$H10" "$R/scripts/install.sh" --bogus >/dev/null 2>&1; rc=$?; set -e
 [ "$rc" = 2 ] || fail "install.sh --bogus exited $rc, want 2"
-ok "install.sh rejects --dry-run alone and an unknown flag"
+ok "install.sh rejects --dry-run and an unknown flag"
 
 # ---------------------------------------------------------------- full install, offline
 # A fake claude records the plugin commands, so the linking and retirement steps run end to
@@ -377,6 +401,14 @@ HF="$T/home-full"; mkdir -p "$HF/skills/mc" "$HF/plugins"
 printf -- '---\nname: mc\n---\nthe owner copy\n' > "$HF/skills/mc/SKILL.md"
 OLD="$T/old-stack"; mkdir -p "$OLD/build/skills/vercel-optimize"; echo '{}' > "$OLD/curation.json"
 ln -s "$OLD/build/skills/vercel-optimize" "$HF/skills/vercel-optimize"
+mkdir -p "$OLD/build/skills/dispatch-sandbox-agents/hooks"; : > "$OLD/build/skills/dispatch-sandbox-agents/hooks/sandbox_ce_gate.py"
+ln -s "$OLD/build/skills/dispatch-sandbox-agents" "$HF/skills/dispatch-sandbox-agents"
+python3 - "$HF/settings.json" "$HF" <<'PY'
+import json, shlex, sys
+gate = "python3 " + shlex.quote(sys.argv[2] + "/skills/dispatch-sandbox-agents/hooks/sandbox_ce_gate.py")
+json.dump({"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": gate}]}]}},
+          open(sys.argv[1], "w"))
+PY
 mkdir -p "$T/owner-skill"; ln -s "$T/owner-skill" "$HF/skills/owner-skill"
 printf '{"plugins": {"fp-check@trailofbits-curated": [{}], "differential-review@trailofbits-curated": [{}], "keep-me@elsewhere": [{}]}}\n' \
   > "$HF/plugins/installed_plugins.json"
@@ -391,6 +423,12 @@ ok "linking over a real mc directory archives it outside skills/, so only the li
 [ -L "$HF/skills/owner-skill" ] || fail "the owner's own link was removed"
 grep -q 'fp-check@trailofbits-curated uninstalled' "$T/full.out" || { cat "$T/full.out"; fail "a dropped curated plugin was not uninstalled"; }
 ! grep -q 'uninstall keep-me@elsewhere' "$T/claude.log" || fail "a plugin from another marketplace was uninstalled"
+[ ! -L "$HF/skills/dispatch-sandbox-agents" ] || fail "the moved skill's link survived a full install"
+[ "$(gate_cmds "$HF/settings.json")" = 0 ] || fail "a full install left the old gate hook"
+retired_at=$(grep -n 'removed hooks.PreToolUse' "$T/full.out" | cut -d: -f1)
+unlinked_at=$(grep -n 'removed dispatch-sandbox-agents (no longer in this stack)' "$T/full.out" | cut -d: -f1)
+[ -n "$retired_at" ] && [ -n "$unlinked_at" ] && [ "$retired_at" -lt "$unlinked_at" ] \
+  || { cat "$T/full.out"; fail "a full install did not retire the gate before it removed the link"; }
 ok "a dropped skill's link and a dropped curated plugin are retired; the owner's link and plugins stay"
 
 # ---------------------------------------------------------------- install runs the listing check last

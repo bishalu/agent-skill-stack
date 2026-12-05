@@ -227,8 +227,6 @@ LOCAL_META = {
     "engineering-router": dict(cls="PASSIVE", domain="routing"),
     "verify-site":        dict(cls="ACTIVE",  domain="verification"),
     "design-transfer":    dict(cls="ACTIVE",  domain="design"),
-    "milestone-supervisor": dict(cls="ACTIVE", domain="orchestration"),
-    "dispatch-sandbox-agents": dict(cls="ACTIVE", domain="orchestration"),
     "mc":                 dict(cls="ACTIVE",  domain="decisions as multiple choice"),
     "code-review":        dict(cls="CONDITIONAL", domain="code review (forwards to ce-code-review)"),
     "host-ticket-runner": dict(cls="MANUAL", domain="orchestration"),
@@ -279,6 +277,29 @@ def containers_mounting_build():
     return hits
 
 
+def retire_before_rebuild():
+    """Take back the gate hook and milestone rules before build/ goes, in the install's own checkout.
+
+    Earlier releases registered a CE gate hook whose script lives under build/ (through
+    $CLAUDE_HOME/skills). This release builds no such skill, so once build/ is deleted that hook
+    would make Claude Code refuse every Bash call, including the install.sh that would remove it.
+    Only the checkout $CLAUDE_HOME installs from (.agent-skill-stack-source) does this.
+    """
+    # install.sh's own default, ${CLAUDE_HOME:-$HOME/.claude}
+    home = os.environ["CLAUDE_HOME"] if "CLAUDE_HOME" in os.environ else os.path.join(os.path.expanduser("~"), ".claude")
+    try:
+        src = open(os.path.join(home, ".agent-skill-stack-source")).read().strip()
+    except OSError:
+        return
+    if not src or os.path.realpath(src) != os.path.realpath(ROOT):
+        return
+    print("== retired settings, before build/ is replaced (scripts/retire-settings.py)")
+    rc = subprocess.call([sys.executable, os.path.join(ROOT, "scripts", "retire-settings.py"), home,
+                          os.path.join(ROOT, "src", "settings-retired.json")])
+    if rc != 0:
+        sys.exit(f"refusing to rebuild: could not retire the old settings in {home}/settings.json (exit {rc})")
+
+
 def main():
     mounted = containers_mounting_build()
     if mounted:
@@ -288,6 +309,7 @@ def main():
         print("\nRebuilding removes build/ and recreates it, which would pull these directories out\n"
               "from under a live mount. Wait until the containers exit, then build.", file=sys.stderr)
         sys.exit(3)
+    retire_before_rebuild()
     if os.path.isdir(BUILD):
         shutil.rmtree(BUILD)
     os.makedirs(os.path.join(BUILD, "skills"))

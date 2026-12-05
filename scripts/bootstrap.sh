@@ -257,7 +257,7 @@ PY
     # A full install reinstalls plugins that running sandboxes mount.
     say "skip     full install: a sandbox container is running; config only for now"
     act "CLAUDE_HOME='$G' '$R/scripts/install.sh' --config-only"
-    pending "run scripts/install.sh between milestones (a sandbox was running)"
+    pending "run scripts/install.sh when no sandbox is running"
   elif ! have claude && [ "$DRY" = 0 ]; then
     say "blocked  plugins need the claude CLI (phase 1); config only for now"
     act "CLAUDE_HOME='$G' '$R/scripts/install.sh' --config-only"
@@ -283,7 +283,7 @@ if wants 6; then
 
   mark() { if eval "$1" >/dev/null 2>&1; then echo "[x]"; else echo "[ ]"; fi; }
   echo
-  echo "Logins only the owner can do (never a host /login while a milestone sandbox runs:"
+  echo "Logins only the owner can do (never a host /login while a sandbox runs:"
   echo "it revokes the agent's token):"
   echo "  $(mark "[ -s '$G/.credentials.json' ]") claude          run \`claude\`, then /login"
   echo "  $(mark 'gh auth status') gh              gh auth login"
@@ -292,9 +292,9 @@ if wants 6; then
   echo "  [ ] design          /design-login inside Claude Code"
 
   echo
-  echo "Per project, from its root, once the logins are in (see the skill's SETUP.md):"
-  echo "  $G/skills/milestone-supervisor/run-milestones.sh init"
-  echo "  then fill in .milestones/config (the milestones file, the gate steps) and commit it."
+  echo "Unattended milestone runs and sandbox dispatch are opt-in per project, from skills-rnd"
+  echo "(https://github.com/bishalu/skills-rnd): link milestone-supervisor and"
+  echo "dispatch-sandbox-agents there, then follow milestone-supervisor's SETUP.md."
 
   if grep -qi microsoft /proc/sys/kernel/osrelease 2>/dev/null; then
     distro="${WSL_DISTRO_NAME:-<distro>}"

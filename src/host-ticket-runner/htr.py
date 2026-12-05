@@ -152,7 +152,7 @@ def fetch_issue(repo, issue):
 
 
 def split_sentences(s):
-    """milestone-supervisor's Exit: splitter: at semicolons and sentence ends, never inside
+    """The Exit: splitter from milestone-supervisor (skills-rnd): at semicolons and sentence ends, never inside
     (), [], {} or `code`."""
     s = re.sub(r"\s+", " ", s).strip()
     out, cur, depth, code = [], "", 0, False

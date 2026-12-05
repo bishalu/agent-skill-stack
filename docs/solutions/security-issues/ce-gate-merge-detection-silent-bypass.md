@@ -24,6 +24,8 @@ tags:
   - test-assertions
 ---
 
+> The hook and both skills moved to [skills-rnd](https://github.com/bishalu/skills-rnd). Paths below that start `skills/` are that repository's; line numbers are as of the fix. The prevention rules still apply to this repository's own gate (`scripts/check`).
+
 # Sandboxed agent CE gate silently bypassed by incomplete merge-command parsing
 
 ## Problem
@@ -32,11 +34,11 @@ A `PreToolUse` hook that gates sandboxed-agent merges on the Compound Engineerin
 
 ## Symptoms
 
-The hook is `src/dispatch-sandbox-agents/hooks/sandbox_ce_gate.py`. The harness runs it on every Bash tool call, hands it the tool-call JSON on stdin, and reads one `hookSpecificOutput` object from stdout. At merge time it is supposed to deny a `fetch|pull|cherry-pick|merge` of `agent-sandbox/<id>` until the run's own record shows `ce-work` (or `ce-debug`) and `ce-code-review`, or until `~/agent-sandbox/runs/<id>/host-reviewed` names a commit a human read.
+The hook is `skills/dispatch-sandbox-agents/hooks/sandbox_ce_gate.py`. The harness runs it on every Bash tool call, hands it the tool-call JSON on stdin, and reads one `hookSpecificOutput` object from stdout. At merge time it is supposed to deny a `fetch|pull|cherry-pick|merge` of `agent-sandbox/<id>` until the run's own record shows `ce-work` (or `ce-debug`) and `ce-code-review`, or until `~/agent-sandbox/runs/<id>/host-reviewed` names a commit a human read.
 
 Two families of wrong answers were reproduced against the running hook.
 
-**False refusals, from detection by loose regex.** The original check was two searches over the whole command string, in `src/dispatch-sandbox-agents/hooks/sandbox_ce_gate.py` as it stood at this branch's base:
+**False refusals, from detection by loose regex.** The original check was two searches over the whole command string, in `skills/dispatch-sandbox-agents/hooks/sandbox_ce_gate.py` as it stood at this branch's base:
 
 ```python
 m = re.search(r"agent-sandbox/(\S+?-[0-9a-f]{8})\b", cmd)
@@ -153,13 +155,13 @@ Asking the ancestry question in the right repository matters for the same reason
 - Keep the subject of a check positional. Recognising a command as "the command word of its statement" rather than "a token that looks like one" (`command_word`, `:171`) is what distinguishes `nohup agent-sandbox run ...` from `echo agent-sandbox run`.
 - State the limits in the doc rather than implying completeness. The module docstring (`:27-30`) and `SKILL.md:71` both say `git rebase`, `am`, `apply` and `reset --hard` can carry a run's commits and are not gated. A guard that names what it does not cover is safer than one that lets its users infer coverage.
 
-**A silent-pass guard needs a pass path that says something, or its tests cannot tell success from collapse.** When the success signal is the absence of output and the failure mode is also the absence of output, the suite measures nothing. Give the satisfied path a positive receipt and assert the receipt's content. The repo already holds the general form of this at `src/milestone-supervisor/SKILL.md:72` ("**Silence is not a pass.** Take every verdict from the thing that produced it"); this incident is the same lesson reached from a different direction, and agrees with it. The addition here is the measurement: break the subject deliberately (make the entry point raise on every input) and count how many tests still pass. A suite that stays mostly green under total collapse is the finding.
+**A silent-pass guard needs a pass path that says something, or its tests cannot tell success from collapse.** When the success signal is the absence of output and the failure mode is also the absence of output, the suite measures nothing. Give the satisfied path a positive receipt and assert the receipt's content. The repo already holds the general form of this at `skills/milestone-supervisor/SKILL.md:72` ("**Silence is not a pass.** Take every verdict from the thing that produced it"); this incident is the same lesson reached from a different direction, and agrees with it. The addition here is the measurement: break the subject deliberately (make the entry point raise on every input) and count how many tests still pass. A suite that stays mostly green under total collapse is the finding.
 
 ## Related Issues
 
-- `src/dispatch-sandbox-agents/hooks/sandbox_ce_gate.py` -- the hook. Merge path: `merge_plan` (`:238`), `gate_merge` (`:648`), `judge_merge` (`:620`), `route` (`:667`).
-- `src/dispatch-sandbox-agents/hooks/sandbox_ce_gate_test.py` -- the suite. `verified()` (`:72`), the resolvable/unresolvable pair (`:243`, `:259`), the statement-boundary cases inside the detection table (`:215-217`), the disarm regression (`:264`).
-- `src/dispatch-sandbox-agents/SKILL.md` -- the skill that ships the hook, and where its stated limits live (`:71`).
-- `src/milestone-supervisor/SKILL.md:72` -- "Silence is not a pass", the project's earlier statement of the second finding.
-- `scripts/install.sh --hooks` -- registers the hook; now refuses to register a gate whose file is absent rather than pointing every Bash call at a missing path and reporting success.
+- `skills/dispatch-sandbox-agents/hooks/sandbox_ce_gate.py` -- the hook. Merge path: `merge_plan` (`:238`), `gate_merge` (`:648`), `judge_merge` (`:620`), `route` (`:667`).
+- `skills/dispatch-sandbox-agents/hooks/sandbox_ce_gate_test.py` -- the suite. `verified()` (`:72`), the resolvable/unresolvable pair (`:243`, `:259`), the statement-boundary cases inside the detection table (`:215-217`), the disarm regression (`:264`).
+- `skills/dispatch-sandbox-agents/SKILL.md` -- the skill that ships the hook, and where its stated limits live (`:71`).
+- `skills/milestone-supervisor/SKILL.md:72` -- "Silence is not a pass", the project's earlier statement of the second finding.
+- `scripts/install.sh --hooks` registered the hook when this was written, and refused to register a gate whose file is absent rather than pointing every Bash call at a missing path and reporting success. The flag is gone; skills-rnd's project-settings script registers the gate per project and keeps that refusal.
 - History on this branch, unmerged as of this writing: the two false positives were closed in `b5aa5c8`, the host-reviewed marker tied to its commit in `42a644b`, and the bypasses plus the test-blindness in `4233fc9` ("fix(review): close the gate's parse bypasses, and stop a pass looking like a crash"). No PR exists for any of these yet, and these SHAs are local to this branch: a squash or rebase merge will rewrite them, so search the commit subjects rather than the hashes.
