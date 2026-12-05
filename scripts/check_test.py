@@ -419,9 +419,9 @@ ORPHAN_DELETES = [("scripts/gate/baseline_test.py", "scripts/gate changed"), (SE
                   (".lintel-baseline.json", "was deleted")]
 
 
-@pytest.mark.parametrize(("path", "message"), ORPHAN_DELETES)
+@pytest.mark.parametrize("path", [path for path, _ in ORPHAN_DELETES])
 def test_the_push_tier_judges_a_deletion_in_a_merge_with_an_unrelated_root(
-        repo: Path, remote: Path, path: str, message: str) -> None:
+        repo: Path, remote: Path, path: str) -> None:
     publish(repo, remote, "HEAD")
     tip = orphan_merge(repo, path)
     assert path in judged_names(repo, "4b825dc642cb6eb9a060e54bf8d69288fbee4904", tip, pushed_specs(repo, tip))
