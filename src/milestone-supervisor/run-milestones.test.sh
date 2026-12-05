@@ -631,6 +631,21 @@ set +e; run_driver 6 --sandbox proj-1a2b3c4d --gate > "$T/outp-unset-gate" 2>&1;
 assert_eq "$rc" 0 "--gate with no MODEL launches: it runs no model ($(tail -n 2 "$T/outp-unset-gate" | tr '\n' ' '))"
 reset; config_with
 
+scenario "inside the unit: a --model above the ceiling refuses before any sandbox is made or entered"
+reset; config_with -MODEL
+set +e; (cd "$PROJ" && "$DRIVER" --inside 6 --unit u --model claude-fable-5) > "$T/outp-inside" 2>&1; rc=$?; set -e
+assert_eq "$rc" 2 "--inside 6 --model claude-fable-5 refuses with exit 2"
+assert_grep 'claude-fable-5' "$T/outp-inside" "  naming the model"
+assert_grep 'Allowed: opus sonnet haiku' "$T/outp-inside" "  and listing the allowed models"
+[[ -s "$FAKE_DIR/agent-sandbox.calls" ]] && fail "  agent-sandbox was called: $(cat "$FAKE_DIR/agent-sandbox.calls")" || pass "  and agent-sandbox is never called"
+
+scenario "inside the unit: a --continue with no phase line refuses a --model above the ceiling before entering"
+reset; config_with
+set +e; (cd "$PROJ" && "$DRIVER" --inside 6 --sandbox proj-1a2b3c4d --unit u --model fable --continue "one more look") > "$T/outp-inside-c" 2>&1; rc=$?; set -e
+assert_eq "$rc" 2 "--inside 6 --continue --model fable refuses with exit 2"
+assert_grep 'fable' "$T/outp-inside-c" "  naming the model"
+[[ -s "$FAKE_DIR/agent-sandbox.calls" ]] && fail "  agent-sandbox was called: $(cat "$FAKE_DIR/agent-sandbox.calls")" || pass "  and agent-sandbox is never called"
+
 scenario "APPROVAL_MODE=bogus in .milestones/config refuses with exit 2 and names the value"
 reset; config_with 'APPROVAL_MODE=bogus'
 set +e; run_driver 6 > "$T/outp-mode" 2>&1; rc=$?; set -e
@@ -3499,15 +3514,15 @@ assert_grep "^phase plan milestone=6 sandbox=proj-deadbeef session=$U3SID model=
 assert_grep "^phase plan milestone=6 sandbox=proj-deadbeef session=$U3SID model=claude-opus-5 result=done at=" "$CHAIN" "  a done phase line follows the turn"
 assert_eq "$(grep -n '^phase plan .*result=started' "$CHAIN" | cut -d: -f1)" "$(( $(grep -n '^=== milestone 6 in proj-deadbeef' "$CHAIN" | cut -d: -f1) + 1 ))" "  started is written after the turn header, before the turn"
 assert_grep 'milestone 6: gate passed' "$CHAIN" "  the gate still runs after the turn"
-reset; config_with -MODEL
+reset; config_with
 (cd "$PROJ" && FAKE_ENTER_RC=1 "$DRIVER" --inside 6 --sandbox proj-1a2b3c4d --unit u) > /dev/null 2>&1 || true
-assert_grep "^phase plan milestone=6 sandbox=proj-1a2b3c4d session=$UUID_RE model= result=incomplete at=" "$CHAIN" "a failed claude exit writes result=incomplete, with an empty model when none is set"
-reset; config_with -MODEL
+assert_grep "^phase plan milestone=6 sandbox=proj-1a2b3c4d session=$UUID_RE model=claude-opus-5 result=incomplete at=" "$CHAIN" "a failed claude exit writes result=incomplete"
+reset; config_with
 (cd "$PROJ" && FAKE_ENTER_RC=3 "$DRIVER" --inside 6 --sandbox proj-1a2b3c4d --unit u) > /dev/null 2>&1 || true
-assert_grep "^phase plan milestone=6 sandbox=proj-1a2b3c4d session=$UUID_RE model= result=not-admitted at=" "$CHAIN" "a refused admission writes result=not-admitted"
+assert_grep "^phase plan milestone=6 sandbox=proj-1a2b3c4d session=$UUID_RE model=claude-opus-5 result=not-admitted at=" "$CHAIN" "a refused admission writes result=not-admitted"
 assert_not_grep '^phase [a-z]+ .*result=(done|incomplete)' "$CHAIN" "  and nothing else"
 reset; config_with
-(cd "$PROJ" && "$DRIVER" --inside 6 --sandbox proj-1a2b3c4d --unit milestone-proj-6-20260918T010000 --continue "go on") > /dev/null 2>&1 || true
+(cd "$PROJ" && "$DRIVER" --inside 6 --sandbox proj-1a2b3c4d --unit milestone-proj-6-20260918T010000 --model opus --continue "go on") > /dev/null 2>&1 || true
 assert_grep '^enter proj-1a2b3c4d .* -c -p go on$' "$FAKE_DIR/agent-sandbox.calls" "a --continue turn in a sandbox with no phase session in chain.log falls back to -c (a run from before phase lines)"
 assert_not_grep '^phase ' "$CHAIN" "  and writes no phase line: there is no session of the driver's to name"
 

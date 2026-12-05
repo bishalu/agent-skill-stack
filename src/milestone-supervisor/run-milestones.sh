@@ -673,6 +673,20 @@ model_ceiling_check() {
   exit 2
 }
 
+unit_model_check() {
+  # unit_model_check <n> <what> <claude arguments...>: inside the unit, refuse (exit 2) a claude
+  # launch whose --model is unset or off the allowlist, as model_ceiling_check does on the host.
+  local n="$1" what="$2" m; shift 2
+  m="$(opts_model_id "$@")"
+  model_allowed "$m" && return 0
+  if [[ -z "$m" ]]; then
+    log "refused: milestone $n's $what resolves no model. An unset model runs claude on the account default, which cannot be checked against the Opus 5 ceiling: pass --model, or set MODEL (or MODEL_<PHASE>) explicitly in .milestones/config. Allowed: ${MODEL_ALLOWED[*]}"
+  else
+    log "refused: milestone $n's $what runs $m, above the Opus 5 ceiling or a model this driver does not know. Allowed: ${MODEL_ALLOWED[*]}. Fix --model, or the MODEL key (MODEL_<n>, MODEL_<PHASE>) in .milestones/config"
+  fi
+  exit 2
+}
+
 json_from() {
   # The JSON object agent-sandbox printed to stdout, from a log that may hold other
   # lines before it (admission's effective-numbers lines, image notices).
@@ -2489,6 +2503,7 @@ run_phase() {
     local foreign; foreign="$(phase_foreign_steps "$ph" < "$fp" | paste -sd, - | sed 's/,/, /g')"
     [[ -z "$foreign" ]] || log "milestone $n: warning: the $ph brief names $foreign, owned by another phase (from the notes or the standing rules); $fp"
   fi
+  unit_model_check "$n" "$ph phase" "${PHASE_OPTS[@]}"
   phase_line "$ph" "$n" "$SANDBOX" "$sid" "$model_id" started
   sandbox_call "$LOGS/milestone-$n-$ph.log" enter "$SANDBOX" --timeout "$t" "${RES[@]}" "${TAGS[@]}" --json -- \
     claude --dangerously-skip-permissions --output-format text "${claude_id[@]}" "${PHASE_OPTS[@]}" -p "$prompt" || rc=$?
@@ -2603,10 +2618,30 @@ run_gate() {
   return 1
 }
 
+unit_models_check() {
+  # Every model this unit's claude launches will use, checked before a sandbox is made or entered:
+  # the --continue turn's, else each phase of the chain from --from-phase (from plan when fresh).
+  # The gate-only unit runs no model.
+  local n="$1" ph on=0
+  if [[ -n "$CONTINUE" ]]; then
+    phase_session_to_resume "$SANDBOX"
+    if [[ -z "$PS_SID" || "$PS_NAME" == single ]]; then unit_model_check "$n" "--continue turn" "${AGENT_OPTS[@]}"
+    else phase_opts "$PS_NAME" "$n"; unit_model_check "$n" "$PS_NAME phase" "${PHASE_OPTS[@]}"; fi
+    return 0
+  fi
+  (( GATE_ONLY )) && return 0
+  for ph in "${PHASE_NAMES[@]}"; do
+    [[ "$ph" == "${FROM_PHASE:-plan}" ]] && on=1
+    (( on )) && { phase_opts "$ph" "$n"; unit_model_check "$n" "$ph phase" "${PHASE_OPTS[@]}"; }
+  done
+  return 0
+}
+
 inside_body() {
   local n="$INSIDE" rc=0
   UNIT="${UNIT:-${MILESTONE_UNIT:-untracked}}"
   ((${#TAGS[@]})) || TAGS=(--tag "unit=$UNIT" --tag "milestone=$n" --tag "lane=$(resolve_lane "$n")")
+  unit_models_check "$n"
   # Fail before a sandbox or a turn is spent when the milestone could never be gated.
   local post_turn=""
   if [[ -z "$CONTINUE" ]]; then
@@ -2626,6 +2661,7 @@ inside_body() {
     log "=== continue in $SANDBOX (unit $UNIT): $(date -Is) ==="
     phase_session_to_resume "$SANDBOX"
     if [[ -z "$PS_SID" ]]; then
+      unit_model_check "$n" "--continue turn" "${AGENT_OPTS[@]}"
       sandbox_call "$LOGS/continue-$stamp.log" enter "$SANDBOX" --timeout "$TIMEOUT" "${RES[@]}" "${TAGS[@]}" --json -- \
         claude --dangerously-skip-permissions --output-format text "${AGENT_OPTS[@]}" -c -p "$CONTINUE" || rc=$?
       (( rc == 3 && ADMISSION_REFUSED )) && { log "continue: not admitted; unit stops"; return 3; }
@@ -2634,6 +2670,7 @@ inside_body() {
       if [[ "$ph" == single ]]; then PHASE_OPTS=("${AGENT_OPTS[@]}"); else phase_opts "$ph" "$n"; fi
       model_id="$(opts_model_id "${PHASE_OPTS[@]}")"
       log "continue: resuming the $ph session $sid by id"
+      unit_model_check "$n" "$ph phase" "${PHASE_OPTS[@]}"
       phase_line "$ph" "$n" "$SANDBOX" "$sid" "$model_id" started
       sandbox_call "$LOGS/continue-$stamp.log" enter "$SANDBOX" --timeout "$TIMEOUT" "${RES[@]}" "${TAGS[@]}" --json -- \
         claude --dangerously-skip-permissions --output-format text --resume "$sid" "${PHASE_OPTS[@]}" -p "$CONTINUE" || rc=$?
