@@ -45,6 +45,8 @@ pre-commit framework, which stashes unstaged changes while it runs. A branch who
 not gated; on one that has it, a missing or non-executable `scripts/check` blocks the commit. A merge is judged only
 on what it changes itself: content equal to either parent's was already checked on that side, so merging `main` in
 needs no owner, while a conflict resolution is checked like any edit.
+Linked worktrees share these hooks; one whose `.lint-config` is not initialised uses the main worktree's when it holds
+the pinned commit, and otherwise is told to run `git submodule update --init .lint-config`.
 
 ## When a check blocks you
 Read the error: it says what to do and links back here. Fix the code. A deliberate secret-shaped test fixture line
