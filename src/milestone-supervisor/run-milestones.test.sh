@@ -631,6 +631,14 @@ set +e; run_driver 6 --sandbox proj-1a2b3c4d --gate > "$T/outp-unset-gate" 2>&1;
 assert_eq "$rc" 0 "--gate with no MODEL launches: it runs no model ($(tail -n 2 "$T/outp-unset-gate" | tr '\n' ' '))"
 reset; config_with
 
+scenario "APPROVAL_MODE=bogus in .milestones/config refuses with exit 2 and names the value"
+reset; config_with 'APPROVAL_MODE=bogus'
+set +e; run_driver 6 > "$T/outp-mode" 2>&1; rc=$?; set -e
+assert_eq "$rc" 2 "an unknown APPROVAL_MODE exits 2"
+assert_grep "APPROVAL_MODE is 'bogus'" "$T/outp-mode" "  naming the value"
+assert_not_grep 'command not found' "$T/outp-mode" "  through die, not a missing command"
+reset; config_with
+
 # ================================================================ 16. lane tag
 scenario "every launch carries --tag lane=<lane>"
 reset; config_with 'LANE_12=library'

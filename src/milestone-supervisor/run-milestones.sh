@@ -493,6 +493,7 @@ MAX_FAILED_GATES=3 MAX_FINISHING_TURNS=3 MAX_HOURS=24   # attempt budgets (see b
 # mode: an unattended run that always granted itself one more attempt would turn every budget into
 # a slower loop, and exhaustion would never mean anything. _N overrides.
 MAX_SELF_EXTENSIONS=2
+die() { echo "$*" >&2; exit 2; }
 # shellcheck disable=SC1091
 [[ -f "$REPO/.milestones/config" ]] && source "$REPO/.milestones/config"
 # A host's own values (its toolchain's PATH) stay out of the committed config.
@@ -505,8 +506,6 @@ CHAIN="$LOGS/chain.log"
 
 # ---------------------------------------------------------------- helpers
 log() { echo "$*" | tee -a "$CHAIN"; }
-
-die() { echo "$*" >&2; exit 2; }
 
 to_seconds() {
   # 12h, 90m, 45s or a bare number of seconds.
