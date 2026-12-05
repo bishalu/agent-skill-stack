@@ -102,7 +102,7 @@ name) or `off`, and 13 curated skills that only run when you type them carry
 fails the install over 30,000 characters, when Claude Code logs its own over-budget
 warning, or when an entry has no tier, and it warns between 24,000 and 30,000, naming the
 largest entries and what to trim. `eval/run-eval.py` runs it before any case. Skills this
-repo does not manage are counted, never named. A project's own `.claude/skills` add to the
+repo does not manage are counted, never named. Skills in `<project>/.claude/skills` add to the
 listing inside that project, so run `python3 scripts/check-listing.py --cwd <repo>` there,
 and again after linking a skill into it.
 
