@@ -1,0 +1,24 @@
+{
+  "_comment": "What earlier releases of this stack wrote into $CLAUDE_HOME/settings.json for milestone-supervisor and dispatch-sandbox-agents, which moved to skills-rnd (opt-in per project). scripts/install.sh removes an entry only while it still equals what the stack wrote ({{CLAUDE_HOME}} expanded; {{CLAUDE_HOME_SH}} shell-quoted); anything the owner changed is left and named. The gate hook matters most: once the skill's link is gone, a hook pointing at it would make Claude Code refuse every Bash call. The read-only and launch verbs of agent-sandbox and systemctl --user that the old snippet also granted are not retired: they name no removed path, and the owner may use agent-sandbox without the skills.",
+  "hooks": {
+    "PreToolUse": {
+      "Bash": [
+        "python3 {{CLAUDE_HOME_SH}}/skills/dispatch-sandbox-agents/hooks/sandbox_ce_gate.py"
+      ]
+    }
+  },
+  "permissions": {
+    "allow": [
+      "Bash({{CLAUDE_HOME}}/skills/milestone-supervisor/run-milestones.sh:*)",
+      "Edit(**/.milestones/STATUS.md)",
+      "Edit(**/.milestones/notes-*.md)",
+      "Edit(**/.milestones/evaluation-*.md)",
+      "Edit(**/.milestones/mutations/**)"
+    ]
+  },
+  "autoMode": {
+    "environment": [
+      "**Milestone supervisor (routine)**: ~/.claude/skills/milestone-supervisor/run-milestones.sh launches autonomous Claude Code runs inside agent-sandbox containers (rootless Docker, disposable worktree, scoped IAM key) and passes --dangerously-skip-permissions to the agent inside by design; the container and the IAM boundary are the guardrails. Running that script and the `agent-sandbox` status, list, doctor, memlog, enter and run commands, and editing a project's .milestones/STATUS.md, notes-N.md and evaluation-N.md records, are routine supervisor work, not creating an unsafe agent. Editing the driver or a project's gate config (.milestones/config, config.local, standing-rules.md) is not routine and needs the owner"
+    ]
+  }
+}

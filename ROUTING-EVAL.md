@@ -23,10 +23,13 @@ The runner exits non-zero the moment two lifecycle owners fire in one session.
 
 ## Corpus
 
-41 cases in `eval/corpus.jsonl`, covering clear positives, clear negatives, ambiguous
-prompts, cross-domain prompts, and cases built to force a collision. 32 more in
+38 cases in `eval/corpus.jsonl`, covering clear positives, clear negatives, ambiguous
+prompts, cross-domain prompts, and cases built to force a collision. 31 more in
 `eval/heldout.jsonl` use deliberately different wording for the same routing intents, to
-catch descriptions tuned to the corpus.
+catch descriptions tuned to the corpus. Four orchestration cases (three in the corpus, one
+held out) left with `dispatch-sandbox-agents` and `milestone-supervisor` when those skills
+moved to skills-rnd, which this stack does not install; the results below that count 41
+and 32 were measured before that.
 
 Each case declares the owners it will accept, the supporting skills it requires, the
 skills it forbids, and whether an owner is needed at all.

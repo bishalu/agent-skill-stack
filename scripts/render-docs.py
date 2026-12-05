@@ -89,34 +89,6 @@ for (vendor, skill), xs in sorted(by_skill.items()):
     for x in xs:
         d += [f"**`{x['key']}`**", "", "_Upstream_", "", "> " + str(x["old"]).replace("\n", " ").strip(), "",
               "_This stack_", "", "> " + str(x["new"]).replace("\n", " ").strip(), ""]
-# Not a deviation from anyone: the one hook this repo ships is its own. It is recorded here
-# because this is where someone looks to find out what the stack installs beyond skills,
-# and because a hook that can refuse a command should not be discoverable only by reading
-# install.sh.
-HOOKS_SECTION = [
-    "## Shipped hooks", "",
-    "One, authored here, from the `dispatch-sandbox-agents` skill.", "",
-    "- **`sandbox_ce_gate.py`** is a `PreToolUse` hook on Bash that holds agent-sandbox runs "
-    "to the Compound Engineering lifecycle. At launch it refuses a run whose prompt lacks the "
-    "lifecycle block, a mount of `~/.aws` or a `.env`, and an Opus launch over the cap. While "
-    "a run works it refuses `agent-sandbox enter <id> -- <cmd>`, which would overwrite the "
-    "run's status record. At merge it refuses a `git fetch`, `pull`, `cherry-pick` or `merge` "
-    "of the run's branch until the run's record shows `ce-work` (or `ce-debug`) and "
-    "`ce-code-review`, or until `~/agent-sandbox/runs/<id>/host-reviewed` names the commit a "
-    "human reviewed, which is then accepted for that commit and its ancestors and nothing "
-    "later. Every run one command lands is judged, and a run branch the gate cannot resolve "
-    "beside a landing verb is refused rather than guessed at. Stdlib only, and silent on its "
-    "own errors, because it runs on every Bash call the owner makes.", "",
-    "  It lives at `src/dispatch-sandbox-agents/hooks/sandbox_ce_gate.py`, beside its tests in "
-    "`src/dispatch-sandbox-agents/hooks/sandbox_ce_gate_test.py` "
-    "(`uv run --with pytest pytest -q src/dispatch-sandbox-agents/hooks/sandbox_ce_gate_test.py`); "
-    "`scripts/bootstrap.test.sh` covers the registration against a temporary config directory.", "",
-    "  `scripts/install.sh --hooks` registers it, and `scripts/install.sh --hooks --dry-run` "
-    "prints the change without making it. The entry joins `hooks.PreToolUse` under matcher "
-    "`Bash` beside whatever hooks are already there and never replaces one. It is a separate "
-    "step from the rest of the install because, unlike a skill, it can refuse a command.", "",
-]
-
 d += ["## Structural deviations", "",
       "- **Trail of Bits plugins are forked, not installed from upstream.** "
       + cur["trailofbits"]["note"], "",
@@ -125,6 +97,5 @@ d += ["## Structural deviations", "",
       "- **Compound Engineering is installed unmodified.** It is the default lifecycle owner, so "
       "its broad triggers are the intended ones, and its skills are already mutually "
       "disambiguated upstream.", ""]
-d += HOOKS_SECTION
 open(os.path.join(ROOT, "DEVIATIONS.md"), "w").write("\n".join(d))
 print("wrote MANIFEST.md and DEVIATIONS.md")

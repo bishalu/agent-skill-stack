@@ -8,25 +8,15 @@ git diff               # read what upstream changed underneath you
 
 Then restart Claude Code.
 
-## The CE gate hook
+## Hooks
 
-`src/dispatch-sandbox-agents/hooks/sandbox_ce_gate.py` is the one hook this repo ships. It
-is registered separately, because it refuses commands and nothing that refuses commands
-should arrive with a skill relink:
-
-```bash
-./scripts/install.sh --hooks --dry-run   # the unified diff of settings.json
-./scripts/install.sh --hooks             # register it under hooks.PreToolUse, matcher Bash
-```
-
-The entry joins the Bash matcher beside any hooks already there, a rerun changes nothing,
-and the command points at the skill through `~/.claude/skills`, so a rebuild of `build/`
-updates the gate with no second install. Its tests:
-
-```bash
-uv run --with pytest pytest -q src/dispatch-sandbox-agents/hooks/sandbox_ce_gate_test.py
-bash scripts/bootstrap.test.sh           # the registration, against a temporary CLAUDE_HOME
-```
+This repo ships none. The CE gate hook moved with `dispatch-sandbox-agents` and
+`milestone-supervisor` to [skills-rnd](https://github.com/bishalu/skills-rnd), where a
+project opts in (`scripts/link.sh link` and `scripts/project-settings.py apply`). Every
+`install.sh` run, `--config-only` included, takes back the gate hook and milestone rules an
+earlier release wrote into `settings.json`, while they are still what it wrote, and names
+any it leaves. Do not run it while a milestone run is active in a project that still relies
+on the global gate.
 
 ## A new machine
 

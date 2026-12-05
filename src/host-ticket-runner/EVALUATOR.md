@@ -1,5 +1,7 @@
 # Independent milestone evaluation
 
+Copied from `milestone-supervisor` (now in [skills-rnd](https://github.com/bishalu/skills-rnd)) when that skill left this stack. `host-ticket-runner` fills the milestone section's slot with the ticket body and posts the findings as a PR comment.
+
 The supervisor dispatches this on `opus` when `run-milestones.sh config N` shows `EVALUATE=1`, filling the three slots: the milestone section verbatim, `EVALUATE_TARGET` from `config N`, and the checkout path (a fresh sandbox of the milestone branch, or the host checkout with that branch checked out). The evaluator has not seen the milestone agent's transcript and does not trust its report.
 
 What comes back is reviewer-grade: a `met` line is context for the owner, never acceptance evidence. The defect patches it returns become evidence only through `run-milestones.sh mutate`, when the gate catches them.

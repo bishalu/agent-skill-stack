@@ -4,6 +4,10 @@ Shared domain vocabulary for this project — entities, named processes, and sta
 
 ## Sandboxed dispatch
 
+The skills that dispatch and supervise runs, `dispatch-sandbox-agents` and `milestone-supervisor`, live in
+[skills-rnd](https://github.com/bishalu/skills-rnd) and are linked per project; the terms stay here because the
+router's rules use them.
+
 ### Run
 One headless agent session working a single unit of work in its own disposable sandbox, on its own branch, ending in one completion signal.
 

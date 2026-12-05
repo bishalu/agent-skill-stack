@@ -6,29 +6,22 @@ G="${CLAUDE_HOME:-$HOME/.claude}"
 
 # --config-only rewrites the CLAUDE.md block and the managed settings and nothing else:
 # no relinking, no plugin reinstall, so it is safe while a sandbox mounts the plugin caches.
-# --hooks is its own step, and opt-in, because the CE gate refuses commands: nobody should
-# acquire a hook that can deny their shell as a side effect of relinking skills.
+# This stack ships no hooks. The CE gate and the milestone skills moved to skills-rnd, which a
+# project opts in to; --hooks is gone, and every run takes back what earlier releases wrote.
 CONFIG_ONLY=0
-HOOKS=0
-DRY_RUN=0
 FROM_DEV="${INSTALL_FROM_DEV:-0}"
-usage() { echo "usage: install.sh [--config-only] [--hooks] [--dry-run] [--from-dev]"; exit 2; }
+usage() { echo "usage: install.sh [--config-only] [--from-dev]"; exit 2; }
 while [ $# -gt 0 ]; do
   case "$1" in
     --config-only) CONFIG_ONLY=1 ;;
-    --hooks) HOOKS=1 ;;
-    --dry-run) DRY_RUN=1 ;;
     --from-dev) FROM_DEV=1 ;;
+    --hooks)
+      echo "--hooks is gone: the CE gate moved to skills-rnd (scripts/project-settings.py apply dispatch-sandbox-agents, per project)."
+      usage ;;
     *) usage ;;
   esac
   shift
 done
-if [ "$DRY_RUN" = 1 ] && [ "$HOOKS" = 0 ]; then echo "--dry-run applies to --hooks"; usage; fi
-if [ "$DRY_RUN" = 1 ] && [ "$CONFIG_ONLY" = 1 ]; then
-  # --config-only writes; there is no dry run of it, and silently writing anyway while the
-  # command line says --dry-run is the worst of the three options.
-  echo "--dry-run cannot be combined with --config-only"; usage
-fi
 
 # The checkout this runs from becomes live for every Claude Code session on the machine. So
 # only a clean checkout that is already the install source may write: promote a commit by
@@ -52,92 +45,82 @@ guard_source() {
   fi
 }
 record_source() { mkdir -p "$G"; printf '%s\n' "$R" > "$SOURCE_FILE"; }
-if [ "$DRY_RUN" = 0 ]; then guard_source; fi
+guard_source
 
-# The gate reads the skill through the link install.sh already makes, so there is one copy
-# of it and it is the one in this repo.
-GATE="$G/skills/dispatch-sandbox-agents/hooks/sandbox_ce_gate.py"
+# Earlier releases registered the CE gate hook and wrote the milestone rules and auto-mode line
+# globally (src/settings-retired.json). Those skills now live in skills-rnd, opted in per project.
+# Taken back before any link is removed: a hook whose script is gone makes Claude Code refuse
+# every Bash call. Only entries still equal to what the stack wrote go; the rest are named.
+retire_settings() {
+echo "== retired settings (milestone-supervisor, dispatch-sandbox-agents: now in skills-rnd)"
+python3 - "$G/settings.json" "$R/src/settings-retired.json" "$G" <<'PY'
+import json, os, pathlib, shlex, sys, tempfile
 
-register_gate() {
-echo "== CE gate hook (PreToolUse, Bash)"
-# A registered hook whose command is missing is worse than no hook: the harness runs it on
-# every Bash call, the interpreter exits non-zero, and settings.json claims a gate that
-# never gates. Link the skills first.
-if [ ! -e "$GATE" ]; then
-  echo "   refusing: $GATE does not exist. Run install.sh first to link the skills, then --hooks."
-  return 1
-fi
-# Merged, never replaced: the entry joins the existing Bash matcher's hooks beside whatever
-# is already there, and a rerun changes nothing. The write is a rename, because a running
-# Claude Code session reads this file.
-python3 - "$G/settings.json" "$GATE" "$DRY_RUN" <<'PY'
-import difflib, json, os, pathlib, shlex, sys, tempfile
-
-target, dry = pathlib.Path(sys.argv[1]), sys.argv[3] == "1"
-# Quoted, because a config directory with a space in it would otherwise register two
-# arguments and run neither.
-command = "python3 " + shlex.quote(sys.argv[2])
-raw = target.read_text() if target.exists() else ""
+target, source, home = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2]), os.path.abspath(sys.argv[3])
+if not target.exists() or not target.read_text().strip():
+    print("   nothing to retire")
+    sys.exit(0)
+raw = target.read_text()
 try:
-    settings = json.loads(raw) if raw.strip() else {}
+    settings = json.loads(raw)
 except ValueError:
     sys.exit(f"   {target}: not valid JSON; leaving the file untouched")
 if not isinstance(settings, dict):
     sys.exit(f"   {target}: the top level is not an object; leaving the file untouched")
-hooks = settings.setdefault("hooks", {})
-if not isinstance(hooks, dict):
-    sys.exit(f"   {target}: hooks is not an object; leaving the file untouched")
-events = hooks.setdefault("PreToolUse", [])
-if not isinstance(events, list):
-    sys.exit(f"   {target}: hooks.PreToolUse is not a list; leaving the file untouched")
+text = source.read_text().replace("{{CLAUDE_HOME_SH}}", json.dumps(shlex.quote(home))[1:-1])
+retired = json.loads(text.replace("{{CLAUDE_HOME}}", json.dumps(home)[1:-1]))
+gone, kept = [], []
 
-bash = [m for m in events if isinstance(m, dict) and m.get("matcher") == "Bash"]
-for m in bash:
-    own = m.setdefault("hooks", [])
-    if not isinstance(own, list):
-        sys.exit(f"   {target}: a Bash matcher's hooks is not a list; leaving the file untouched")
-    mine = [h for h in own if isinstance(h, dict) and "sandbox_ce_gate.py" in str(h.get("command", ""))]
-    if mine:
-        if all(h.get("command") == command for h in mine):
-            what = "already registered, no change"
-        else:
-            for h in mine:
-                h["command"] = command
-            what = "updated the gate's command"
-        break
-else:
-    entry = {"type": "command", "command": command}
-    if bash:
-        bash[0].setdefault("hooks", []).append(entry)
-        what = "added the gate to the existing Bash matcher"
-    else:
-        events.append({"matcher": "Bash", "hooks": [entry]})
-        what = "added a Bash matcher carrying the gate"
+for event, matchers in retired.get("hooks", {}).items():
+    have = settings.get("hooks", {}).get(event, []) if isinstance(settings.get("hooks"), dict) else []
+    if not isinstance(have, list):
+        continue
+    for m in list(have):
+        if not isinstance(m, dict) or not isinstance(m.get("hooks"), list):
+            continue
+        commands = matchers.get(m.get("matcher"), [])
+        keep = []
+        for h in m["hooks"]:
+            cmd = str(h.get("command", "")) if isinstance(h, dict) else ""
+            if cmd in commands:
+                gone.append(f"hooks.{event} {cmd}")
+            else:
+                if "sandbox_ce_gate.py" in cmd:
+                    kept.append(f"hooks.{event} {cmd} (not what the stack wrote; if its script is gone, "
+                                "every Bash call is refused until you remove it)")
+                keep.append(h)
+        if len(keep) != len(m["hooks"]):
+            m["hooks"] = keep
+            if not keep:
+                have.remove(m)
 
-after = json.dumps(settings, indent=2, ensure_ascii=False) + "\n"
-if dry:
-    print(f"   would be: {what}")
-    for line in difflib.unified_diff(raw.splitlines(True), after.splitlines(True),
-                                     fromfile=str(target), tofile=f"{target} (after --hooks)"):
-        sys.stdout.write("   " + line if line.endswith("\n") else "   " + line + "\n")
-    print("   dry run: nothing written")
+for section in ("permissions", "autoMode"):
+    for key, items in retired.get(section, {}).items():
+        have = settings.get(section, {}).get(key) if isinstance(settings.get(section), dict) else None
+        if not isinstance(have, list):
+            continue
+        for item in items:
+            while item in have:
+                have.remove(item)
+                gone.append(f"{section}.{key} {item[:90]}")
+
+for line in gone:
+    print(f"   removed {line}")
+for line in kept:
+    print(f"   kept {line}")
+if not gone:
+    print("   nothing to retire")
     sys.exit(0)
-if after == raw:
-    print(f"   {what}: {target}")
-    sys.exit(0)
-target.parent.mkdir(parents=True, exist_ok=True)
 fd, tmp = tempfile.mkstemp(dir=target.parent, prefix=".settings.", suffix=".json")
 try:
     with os.fdopen(fd, "w") as f:
-        f.write(after)
-    if target.exists():
-        os.chmod(tmp, target.stat().st_mode & 0o777)
+        json.dump(settings, f, indent=2, ensure_ascii=False)
+        f.write("\n")
+    os.chmod(tmp, target.stat().st_mode & 0o777)
     os.replace(tmp, target)
 finally:
-    # After the rename tmp is gone; after a failed write it is removed here.
     if os.path.exists(tmp):
         os.unlink(tmp)
-print(f"   {what}: {target}")
 PY
 }
 
@@ -289,11 +272,11 @@ check_listing() {
   fi
 }
 
-if [ "$CONFIG_ONLY" = 1 ] || [ "$HOOKS" = 1 ]; then
-  if [ "$CONFIG_ONLY" = 1 ]; then merge_config; fi
-  if [ "$HOOKS" = 1 ]; then register_gate || exit 1; fi
-  if [ "$CONFIG_ONLY" = 1 ]; then check_listing || exit 1; fi
-  [ "$DRY_RUN" = 1 ] || record_source
+retire_settings
+if [ "$CONFIG_ONLY" = 1 ]; then
+  merge_config
+  check_listing || exit 1
+  record_source
   exit 0
 fi
 
