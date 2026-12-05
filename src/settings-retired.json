@@ -1,10 +1,12 @@
 {
-  "_comment": "What earlier releases of this stack wrote into $CLAUDE_HOME/settings.json for milestone-supervisor and dispatch-sandbox-agents, which moved to skills-rnd (opt-in per project). scripts/install.sh removes an entry only while it still equals what the stack wrote ({{CLAUDE_HOME}} expanded; {{CLAUDE_HOME_SH}} shell-quoted); anything the owner changed is left and named. The gate hook matters most: once the skill's link is gone, a hook pointing at it would make Claude Code refuse every Bash call. The read-only and launch verbs of agent-sandbox and systemctl --user that the old snippet also granted are not retired: they name no removed path, and the owner may use agent-sandbox without the skills.",
+  "_comment": "What earlier releases of this stack wrote into $CLAUDE_HOME/settings.json for milestone-supervisor and dispatch-sandbox-agents, which moved to skills-rnd (opt-in per project). scripts/install.sh removes an entry only while it still equals what the stack wrote ({{CLAUDE_HOME}} expanded; a hook is matched as its interpreter plus the shell-quoted script path, the command install.sh --hooks wrote); anything the owner changed is left and named. The gate hook matters most: once the skill's link is gone, a hook pointing at it would make Claude Code refuse every Bash call. The read-only and launch verbs of agent-sandbox and systemctl --user that the old snippet also granted are not retired: they name no removed path, and the owner may use agent-sandbox without the skills.",
   "hooks": {
     "PreToolUse": {
-      "Bash": [
-        "python3 {{CLAUDE_HOME_SH}}/skills/dispatch-sandbox-agents/hooks/sandbox_ce_gate.py"
-      ]
+      "Bash": {
+        "python3": [
+          "{{CLAUDE_HOME}}/skills/dispatch-sandbox-agents/hooks/sandbox_ce_gate.py"
+        ]
+      }
     }
   },
   "permissions": {

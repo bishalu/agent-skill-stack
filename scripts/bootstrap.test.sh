@@ -35,7 +35,7 @@ export INSTALL_FROM_DEV=1
 merge() { CLAUDE_HOME="$1" "${2:-$R}/scripts/install.sh" --config-only >"$T/merge.out" 2>&1; }
 # A copy of just what --config-only reads, so a test can change the snippet without touching src/.
 repo_copy() { mkdir -p "$1/scripts" "$1/src"; cp "$R/scripts/install.sh" "$1/scripts/";
-  cp "$R/src/settings-snippet.json" "$R/src/claude-md-snippet.md" "$1/src/"; }
+  cp "$R/src/settings-snippet.json" "$R/src/settings-retired.json" "$R/src/claude-md-snippet.md" "$1/src/"; }
 snippet_set() { python3 - "$1/src/settings-snippet.json" "$2" "$3" <<'PY'
 import json, sys
 p, key, val = sys.argv[1:]
@@ -189,7 +189,7 @@ if merge "$H3"; then fail "merge over invalid JSON succeeded"; fi
 ok "invalid settings.json left untouched and the merge fails"
 
 # ---------------------------------------------------------------- wrong-shaped settings.json
-for shape in '{"permissions": []}' '{"permissions": {"allow": "not-a-list"}}'; do
+for shape in '{"skillOverrides": []}' '{"skillOverrides": "not-an-object"}'; do
   H5="$T/home5"; rm -rf "$H5"; mkdir -p "$H5"; printf '%s\n' "$shape" > "$H5/settings.json"
   cp "$H5/settings.json" "$T/shape.json"
   if merge "$H5"; then fail "merge over $shape succeeded"; fi
@@ -197,7 +197,7 @@ for shape in '{"permissions": []}' '{"permissions": {"allow": "not-a-list"}}'; d
   ! compgen -G "$H5/.settings.*" >/dev/null || fail "merge over $shape left a temp file"
   grep -q 'leaving the file untouched' "$T/merge.out" || { cat "$T/merge.out"; fail "merge over $shape did not name the shape"; }
 done
-ok "wrong-shaped permissions left byte-identical and the merge fails"
+ok "wrong-shaped skillOverrides left byte-identical and the merge fails"
 
 # ---------------------------------------------------------------- retired settings
 # milestone-supervisor and dispatch-sandbox-agents moved to skills-rnd. Earlier releases

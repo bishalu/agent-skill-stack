@@ -56,7 +56,7 @@ echo "== retired settings (milestone-supervisor, dispatch-sandbox-agents: now in
 python3 - "$G/settings.json" "$R/src/settings-retired.json" "$G" <<'PY'
 import json, os, pathlib, shlex, sys, tempfile
 
-target, source, home = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2]), os.path.abspath(sys.argv[3])
+target, source, given = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2]), sys.argv[3]
 if not target.exists() or not target.read_text().strip():
     print("   nothing to retire")
     sys.exit(0)
@@ -67,11 +67,15 @@ except ValueError:
     sys.exit(f"   {target}: not valid JSON; leaving the file untouched")
 if not isinstance(settings, dict):
     sys.exit(f"   {target}: the top level is not an object; leaving the file untouched")
-text = source.read_text().replace("{{CLAUDE_HOME_SH}}", json.dumps(shlex.quote(home))[1:-1])
-retired = json.loads(text.replace("{{CLAUDE_HOME}}", json.dumps(home)[1:-1]))
+# --hooks wrote $G as given; the managed merge writes it absolute. Either spelling is the stack's.
+homes = {given, os.path.abspath(given)}
+expand = lambda s: [s.replace("{{CLAUDE_HOME}}", h) for h in homes]
+retired = json.loads(source.read_text())
 gone, kept = [], []
 
-for event, matchers in retired.get("hooks", {}).items():
+for event, by_matcher in retired.get("hooks", {}).items():
+    matchers = {m: {f"{exe} {shlex.quote(p)}" for exe, paths in by_exe.items() for x in paths for p in expand(x)}
+                for m, by_exe in by_matcher.items()}
     have = settings.get("hooks", {}).get(event, []) if isinstance(settings.get("hooks"), dict) else []
     if not isinstance(have, list):
         continue
@@ -99,7 +103,7 @@ for section in ("permissions", "autoMode"):
         have = settings.get(section, {}).get(key) if isinstance(settings.get(section), dict) else None
         if not isinstance(have, list):
             continue
-        for item in items:
+        for item in {e for x in items for e in expand(x)}:
             while item in have:
                 have.remove(item)
                 gone.append(f"{section}.{key} {item[:90]}")
