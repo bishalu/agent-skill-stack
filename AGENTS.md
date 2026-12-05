@@ -49,6 +49,8 @@ as undoing it. The push tier also judges every other pushed commit against its o
 put back what a clean merge of `main` replaced.
 Linked worktrees share these hooks; one whose `.lint-config` is not initialised uses the main worktree's when that is a
 clean checkout of the pinned commit, and otherwise is told to run `git submodule update --init .lint-config`.
+The gate stops accidental and drive-by changes, not deliberate local subversion: crafted refs, merge drivers or
+hand-written merge state can get past it, as can anyone who skips hooks, so those are not treated as gate bugs.
 
 ## When a check blocks you
 Read the error: it says what to do and links back here. Fix the code. A deliberate secret-shaped test fixture line
