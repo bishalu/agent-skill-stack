@@ -91,8 +91,10 @@ suite() {
   fail "$name failed. Run it alone from the repo root for the full output: $*"
 }
 
-# judged REF TIP 'COMMIT PARENT...'...: a commit with TIP's tree, except that what the listed commits changed themselves
-# keeps REF's content. Checking TIP against it judges a merge only on its own edits (scripts/gate/judged.py).
+# judged REF TIP 'COMMIT PARENT...'...: one or more commits, one per line, each with TIP's tree, except that what the
+# listed commits changed themselves takes the copy it is compared with (REF's and its parent's for a plain commit, or for
+# a merge each parent's whose change it did not keep). Checking TIP against each judges a merge only on its own edits,
+# and every other commit on its own edits too (scripts/gate/judged.py).
 judged() { python3 -I "$ROOT/scripts/gate/judged.py" "$@"; }
 not_judged() { fail "Could not work out what this merge changes itself (the git error is above)." checks; }
 
@@ -175,25 +177,37 @@ done
 if [ "${1:-}" != "--pre-push" ]; then
   git rev-parse --verify -q HEAD >/dev/null || exit 0
   tree="$(git write-tree)"
-  base="$(git rev-parse HEAD)"
+  bases=("$(git rev-parse HEAD)")
   merging="$(git rev-parse --git-path MERGE_HEAD)"
   if [ -f "$merging" ]; then
     mapfile -t merged < "$merging"
     tip="$(git commit-tree "$tree" -p HEAD -m "scripts/check merge result")"
-    base="$(judged HEAD "$tip" "$tip $(git rev-parse HEAD) ${merged[*]}")" || not_judged
+    against="$(judged HEAD "$tip" "$tip $(git rev-parse HEAD) ${merged[*]}")" || not_judged
+    mapfile -t bases <<< "$against"
   fi
-  snapshot="$(git commit-tree "$tree" -p "$base" -m "scripts/check snapshot of the index")"
+  snapshots=()
+  for base in "${bases[@]}"; do
+    snapshots+=("$(git commit-tree "$tree" -p "$base" -m "scripts/check snapshot of the index")")
+  done
   unset GIT_INDEX_FILE
-  mapfile -t staged < <(changed_files "$base" "$snapshot")
   step "baselines only shrink, suppressions carry a reason and expiry, lint config needs the owner (staged vs HEAD; for a merge, only its own changes)"
-  python3 -I "$L/baseline_guard.py" --base "$base" --head "$snapshot" \
-    || fail "Fix the code instead of loosening lint config or adding a suppression; that change needs the owner (LINTEL_OWNER=1)." baselines
+  for i in "${!bases[@]}"; do
+    python3 -I "$L/baseline_guard.py" --base "${bases[$i]}" --head "${snapshots[$i]}" \
+      || fail "Fix the code instead of loosening lint config or adding a suppression; that change needs the owner (LINTEL_OWNER=1)." baselines
+  done
   step "secrets in the staged diff (gitleaks)"
-  leaks --log-opts="$base..$snapshot" \
-    || fail "gitleaks found a secret in the staged changes. Unstage it and keep it out of git. A deliberate test fixture line ends with a gitleaks:allow comment."
-  worktree "$snapshot"
-  checks "$base" "$snapshot" "${staged[@]}"
-  if printf '%s\n' "${staged[@]}" | grep -q '^\.claude/hooks/'; then
+  for i in "${!bases[@]}"; do
+    leaks --log-opts="${bases[$i]}..${snapshots[$i]}" \
+      || fail "gitleaks found a secret in the staged changes. Unstage it and keep it out of git. A deliberate test fixture line ends with a gitleaks:allow comment."
+  done
+  worktree "${snapshots[0]}"
+  hooks_changed=""
+  for i in "${!bases[@]}"; do
+    mapfile -t staged < <(changed_files "${bases[$i]}" "${snapshots[$i]}")
+    checks "${bases[$i]}" "${snapshots[$i]}" "${staged[@]}"
+    if printf '%s\n' "${staged[@]}" | grep -q '^\.claude/hooks/'; then hooks_changed=1; fi
+  done
+  if [ -n "$hooks_changed" ]; then
     step "agent guard (refuses commands that skip the gate)"
     python3 -I "$WT/.claude/hooks/test_guard_bash.py" \
     || fail "The agent guard's tests failed. Run: python3 -I .claude/hooks/test_guard_bash.py"
@@ -209,7 +223,7 @@ refs=""
 pushed=0
 while read -r _ local_sha _ remote_sha <&3; do
   [ "$local_sha" = "$ZERO" ] && continue
-  new="$(git rev-list "$local_sha" --not --remotes | tail -1)"
+  new="$(git rev-list --topo-order "$local_sha" --not --remotes | tail -1)"  # the oldest by ancestry, not by date
   [ -n "$new" ] || continue
   pushed=1
   base="$(git rev-parse -q --verify "$new^" || git hash-object -t tree /dev/null)"
@@ -225,19 +239,25 @@ while read -r _ local_sha _ remote_sha <&3; do
   fi
   [ "$(git rev-parse "$local_sha:.lint-config")" = "$(git -C "$LINTEL" rev-parse HEAD)" ] \
     || fail "The pushed commit pins a different lintel than .lint-config holds. Run: git submodule update" hooks
-  [ -d "$ROOT/build/skills" ] \
-    || fail "build/ is missing, and bootstrap.test.sh installs from it. Run: python3 scripts/build.py" hooks
+  bases=("$base")
   if [ -n "$(git rev-list --min-parents=2 "$local_sha" --not --remotes)" ]; then
     step "merges in the push: lint config and suppressions in what the pushed commits changed themselves"
     mapfile -t pushed_commits < <(git rev-list --parents "$local_sha" --not --remotes)
-    base="$(judged "$base" "$local_sha" "${pushed_commits[@]}")" || not_judged
-    python3 -I "$L/baseline_guard.py" --base "$base" --head "$local_sha" \
-      || fail "A pushed merge loosens lint config or adds a suppression without the owner (LINTEL_OWNER=1). Fix it in a new commit." baselines
+    against="$(judged "$base" "$local_sha" "${pushed_commits[@]}")" || not_judged
+    mapfile -t bases <<< "$against"
+    for base in "${bases[@]}"; do
+      python3 -I "$L/baseline_guard.py" --base "$base" --head "$local_sha" \
+        || fail "A pushed merge loosens lint config or adds a suppression without the owner (LINTEL_OWNER=1). Fix it in a new commit." baselines
+    done
   fi
   worktree "$local_sha"
   ln -s "$ROOT/build" "$WT/build"
-  mapfile -t changed < <(changed_files "$base" "$local_sha")
-  checks "$base" "$local_sha" "${changed[@]}"
+  for base in "${bases[@]}"; do
+    mapfile -t changed < <(changed_files "$base" "$local_sha")
+    checks "$base" "$local_sha" "${changed[@]}"
+  done
+  [ -d "$ROOT/build/skills" ] \
+    || fail "build/ is missing, and bootstrap.test.sh installs from it. Run: python3 scripts/build.py" hooks
   step "agent guard (refuses commands that skip the gate)"
   python3 -I "$WT/.claude/hooks/test_guard_bash.py" \
     || fail "The agent guard's tests failed. Run: python3 -I .claude/hooks/test_guard_bash.py"
