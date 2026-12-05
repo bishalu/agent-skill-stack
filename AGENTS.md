@@ -45,7 +45,8 @@ on what it changes itself (`scripts/gate/judged.py`): a file equal to what a par
 to git's own merge of both sides, was checked on that side, so merging `main` in needs no owner. A conflict resolution,
 or taking back a copy the other side never changed, is checked like any edit, against the copy of each parent that
 changed the file and whose change the merge did not keep, so keeping a stale copy over `main`'s change is judged
-as undoing it.
+as undoing it. The push tier also judges every other pushed commit against its own parent, so a later commit cannot
+put back what a clean merge of `main` replaced.
 Linked worktrees share these hooks; one whose `.lint-config` is not initialised uses the main worktree's when that is a
 clean checkout of the pinned commit, and otherwise is told to run `git submodule update --init .lint-config`.
 
