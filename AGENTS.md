@@ -58,6 +58,7 @@ ends with a `gitleaks:allow` comment. Baseline entries, suppressions, lint confi
 `.shellcheckrc` and anything under `.claude/` need the owner, who approves with `LINTEL_OWNER=1`; agents never set
 it or skip hooks (`.claude/hooks/guard_bash.py` refuses `--no-verify`, `SKIP=` and the rest). If a rule is wrong,
 say so, so it gets fixed in [lintel](https://github.com/bishalu/lintel/blob/v0.2.2/python/README.md).
+If the guard says this session inherited `LINTEL_OWNER`, stop: the owner restarts Claude from a shell without it.
 
 ## Where things live
 - `src/<skill>/`: the skills this repo authors. `build.py` copies each directory into `build/skills/` byte for byte,
