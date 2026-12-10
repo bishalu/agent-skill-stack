@@ -23,6 +23,14 @@ WHY = {
     "uninstall": "pre-commit uninstall removes the hooks",
     "hooks-dir": "writing to .git/hooks changes the installed hooks",
 }
+# Set when the shell that started Claude Code exported it: every git hook a command triggers inherits it.
+INHERITED_OWNER = "LINTEL_OWNER" in os.environ
+OWNER_GATED_GIT = {"commit", "push", "merge", "rebase", "cherry-pick", "revert", "am", "pull"}
+INHERITED_OWNER_REASON = (
+    "Blocked: this Claude session inherited LINTEL_OWNER from the shell that started it, so the git hooks would take "
+    "this command as the owner's approval. Owner approvals are given at your own terminal: restart Claude without "
+    "LINTEL_OWNER set (unset it in that shell first). See AGENTS.md#when-a-check-blocks-you."
+)
 HEREDOC = re.compile(r"<-?\s*\\?(['\"]?)([^\s'\"<>;&|()]+)\1")
 OPS = {";", "&", "|", "(", ")"}
 SUBSTITUTION = "$()"
@@ -78,6 +86,10 @@ FALLBACK = [
     ("skip", re.compile(r"(^|[\s;&|(])SKIP=")),
     ("commit-n", re.compile(r"\bgit\b[^\n;&|]*\bcommit\b[^\n;&|]*\s-[A-Za-z]*n")),
 ]
+GATE_FALLBACK = re.compile(  # what runs_gate matches, for commands the lexer cannot split
+    rf"\bgit\b[^\n;&|]*\b({'|'.join(OWNER_GATED_GIT)})\b|scripts/check|\.git/hooks/"
+    rf"|\b({'|'.join(PRE_COMMIT_NAMES)})\b"
+)
 
 
 class Lexer:
@@ -234,10 +246,34 @@ def scan_short_flags(cluster: str) -> tuple[bool, bool]:
     return False, False
 
 
-def check_git(args: list[str]) -> str | None:
+def git_subcommand_index(args: list[str]) -> int:
+    """Where the subcommand sits in git's arguments, past git's own options such as -C <dir>."""
     i = 0
     while i < len(args) and args[i].startswith("-"):
         i += 2 if args[i] in GIT_VALUE_OPTS else 1
+    return i
+
+
+def runs_gate(words: list[str]) -> bool:
+    """Whether a simple command runs the git hooks or the gate, whose owner checks pass on an inherited LINTEL_OWNER."""
+    if not words:
+        return False
+    cmd, args = os.path.basename(words[0]), words[1:]
+    operands = [a for a in args if not a.startswith("-")]
+    if cmd == "git":
+        i = git_subcommand_index(args)
+        return i < len(args) and args[i] in OWNER_GATED_GIT
+    if cmd in SHELLS:  # bash scripts/check
+        return runs_gate(operands[:1])
+    if cmd == "uvx" or (cmd in ("uv", "pipx") and operands[:1] == ["run"]):  # uvx pre-commit, uv run ./scripts/check
+        return runs_gate(operands[0 if cmd == "uvx" else 1 :])
+    if cmd in PRE_COMMIT_NAMES:  # with no subcommand, pre-commit runs the hooks
+        return operands[:1] in ([], ["run"], ["hook-impl"])
+    return words[0] == "scripts/check" or words[0].endswith("/scripts/check") or ".git/hooks/" in words[0]
+
+
+def check_git(args: list[str]) -> str | None:
+    i = git_subcommand_index(args)
     if "hookspath" in " ".join(args[:i]).lower():
         return "hookspath"
     sub, rest = (args[i], args[i + 1 :]) if i < len(args) else ("", [])
@@ -294,6 +330,8 @@ def check_segment(seg: list[str]) -> str | None:
             break
         i += 1
     cmd, args = (os.path.basename(seg[i]), seg[i + 1 :]) if i < len(seg) else ("", [])
+    if INHERITED_OWNER and runs_gate(seg[i:]):
+        return "inherited-owner"
     if cmd in ASSIGNING_BUILTINS:
         return next((f for f in map(check_assignment, filter(ASSIGN.match, args)) if f), None)
     if cmd in SHELLS:
@@ -318,6 +356,8 @@ def check_command(command: str) -> str | None:
     try:
         segs = segments(command)
     except ValueError:
+        if INHERITED_OWNER and GATE_FALLBACK.search(command):
+            return "inherited-owner"
         return next((name for name, pattern in FALLBACK if pattern.search(command)), None)
     return next((f for f in map(check_segment, segs) if f), None)
 
@@ -340,11 +380,14 @@ def main() -> None:
     found = "owner" if "LINTEL_OWNER" in command else check_command(command)
     if not found:
         return
-    reason = (
-        f"Blocked: {WHY[found]}. Every commit and push must pass ./scripts/check, run by the pre-commit hooks. "
-        "Fix what the check reports instead. If an exception is truly needed, stop and ask the owner: "
-        "they make that commit from their own terminal with LINTEL_OWNER=1. See AGENTS.md."
-    )
+    if found == "inherited-owner":
+        reason = INHERITED_OWNER_REASON
+    else:
+        reason = (
+            f"Blocked: {WHY[found]}. Every commit and push must pass ./scripts/check, run by the pre-commit hooks. "
+            "Fix what the check reports instead. If an exception is truly needed, stop and ask the owner: "
+            "they make that commit from their own terminal with LINTEL_OWNER=1. See AGENTS.md."
+        )
     decision = {"hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": reason}
     sys.stdout.write(json.dumps({"hookSpecificOutput": decision}) + "\n")
 

@@ -4,6 +4,7 @@ Each case pipes the PreToolUse JSON that Claude Code sends on stdin and reads th
 """
 
 import json
+import os
 import subprocess
 import sys
 import unittest
@@ -111,8 +112,54 @@ ALLOW = {
     "message quotes an env -C bypass": 'git commit -m "Deny env -C . git commit -n in the agent guard"',
 }
 
+# Denied only when LINTEL_OWNER is in the hook's own environment: each runs the git hooks or the gate.
+INHERITED_OWNER_DENY = {
+    "commit": "git commit -m wip",
+    "push": "git push origin feature",
+    "merge": "git merge main",
+    "rebase": "git rebase main",
+    "cherry-pick": "git cherry-pick abc123",
+    "revert": "git revert HEAD",
+    "am": "git am < fix.patch",
+    "pull": "git pull --rebase",
+    "git -C before commit": "git -C ../other commit -m wip",
+    "full path git": "/usr/bin/git push",
+    "after &&": "git add -A && git commit -m wip",
+    "inside bash -c": "bash -c 'git push'",
+    "env wrapper": "env -C . git commit -m wip",
+    "the gate": "./scripts/check",
+    "the gate --pre-push": "./scripts/check --pre-push",
+    "the gate without ./": "scripts/check",
+    "the gate by full path": "/repo/scripts/check",
+    "the gate through bash": "bash scripts/check",
+    "the gate after cd": "cd /repo && ./scripts/check",
+    "the gate through pre-commit": "uvx pre-commit run --all-files",
+    "the gate through prek": "prek run",
+    "the gate through uv run": "uv run ./scripts/check",
+    "bare pre-commit runs the hooks": "pre-commit",
+    "bare uvx pre-commit": "uvx pre-commit",
+    "bare prek": "prek",
+    "pre-commit hook-impl": "pre-commit hook-impl --hook-type=pre-commit",
+    "installed pre-commit hook run directly": ".git/hooks/pre-commit",
+    "installed pre-push hook run directly": ".git/hooks/pre-push origin feature",
+}
+INHERITED_OWNER_ALLOW = {
+    "status": "git status",
+    "log": "git log -n 5",
+    "diff": "git diff HEAD",
+    "add": "git add -A",
+    "fetch": "git fetch origin",
+    "message names push": "git log --grep push",
+    "tests only": "uv run pytest -q",
+    "reads the gate": "cat scripts/check",
+    "another package script": "npm run build",
+    "installs the hooks": "uvx pre-commit install",
+    "reads an installed hook": "cat .git/hooks/pre-commit",
+}
 
-def decide(command: str) -> str:
+
+def decide(command: str, owner_env: str | None = None) -> str:
+    """The hook's decision; owner_env sets LINTEL_OWNER in the hook's own environment, as a shell export would."""
     event = {
         "session_id": "test",
         "transcript_path": "/dev/null",
@@ -123,12 +170,17 @@ def decide(command: str) -> str:
         "tool_input": {"command": command, "description": "test"},
         "tool_use_id": "toolu_test",
     }
-    return run_hook(json.dumps(event))
+    return run_hook(json.dumps(event), owner_env)
 
 
-def run_hook(stdin: str) -> str:
+def run_hook(stdin: str, owner_env: str | None = None) -> str:
+    # The owner runs this suite with LINTEL_OWNER=1 exported (their commit runs ./scripts/check), so every case
+    # starts from an environment without it and adds it only where the case says so.
+    env = {k: v for k, v in os.environ.items() if k != "LINTEL_OWNER"}
+    if owner_env is not None:
+        env["LINTEL_OWNER"] = owner_env
     run = subprocess.run(
-        [sys.executable, "-I", str(HOOK)], input=stdin, capture_output=True, text=True, timeout=10, check=False
+        [sys.executable, "-I", str(HOOK)], input=stdin, capture_output=True, text=True, timeout=10, check=False, env=env
     )
     if run.returncode != 0:
         return f"exit {run.returncode}"
@@ -171,6 +223,36 @@ class GuardBash(unittest.TestCase):
         reason = decide("git commit -n -m wip")
         for needed in ("./scripts/check", "LINTEL_OWNER=1", "AGENTS.md", "owner"):
             self.assertIn(needed, reason)
+
+    def test_inherited_owner_reason_names_the_fix(self) -> None:
+        reason = decide("git commit -m wip", owner_env="1")
+        self.assertTrue(reason.startswith("deny|"), reason)
+        for needed in ("inherited LINTEL_OWNER", "restart Claude without LINTEL_OWNER", "AGENTS.md#"):
+            self.assertIn(needed, reason)
+
+    def test_inherited_owner_denies_each_gated_command(self) -> None:
+        for name, command in INHERITED_OWNER_DENY.items():
+            with self.subTest(name):
+                self.assertIn("inherited LINTEL_OWNER", decide(command, owner_env="1"), command)
+
+    def test_gated_commands_pass_without_owner_env(self) -> None:
+        for name, command in INHERITED_OWNER_DENY.items():
+            with self.subTest(name):
+                self.assertEqual(decide(command), "pass", command)
+
+    def test_inherited_owner_allows_other_commands(self) -> None:
+        for name, command in INHERITED_OWNER_ALLOW.items():
+            with self.subTest(name):
+                self.assertEqual(decide(command, owner_env="1"), "pass", command)
+
+    def test_inherited_owner_counts_when_set_to_any_value(self) -> None:
+        self.assertIn("inherited LINTEL_OWNER", decide("git push", owner_env=""))
+
+    def test_inherited_owner_denies_unparseable_gated_command(self) -> None:
+        for command in ('git commit -m "unterminated', './scripts/check "unterminated'):
+            with self.subTest(command):
+                self.assertIn("inherited LINTEL_OWNER", decide(command, owner_env="1"))
+        self.assertEqual(decide('git status "unterminated', owner_env="1"), "pass")
 
     def test_bad_input_fails_closed(self) -> None:
         self.assertTrue(run_hook("not json").startswith("exit "))
