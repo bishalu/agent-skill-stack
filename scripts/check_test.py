@@ -518,3 +518,38 @@ def test_merging_main_where_one_side_renamed_a_gate_file_the_other_edited_needs_
     assert (repo / new).read_text().startswith("VALUE_ZERO = 0\n") and not (repo / old).exists()
     done = git(repo, "commit", "-q", "--no-edit")
     assert done.returncode == 0, done.stdout + done.stderr
+
+
+def test_a_push_of_a_gated_branch_from_an_ungated_checkout_is_refused(
+        repo: Path, remote: Path, tmp_path: Path) -> None:
+    added = git(repo, "log", "--diff-filter=A", "--format=%H", "-1", "--", "scripts/check").stdout.strip()
+    wt = tmp_path / "wt"
+    git(repo, "worktree", "add", "-q", "--detach", str(wt), added + "^")
+    assert refused(git(wt, "push", "gate", "start:refs/heads/gated"), "Push it from a worktree on a branch")
+    append(wt / "README.md", "\nMore words.\n")
+    assert git(wt, "commit", "-qam", "doc").returncode == 0
+    done = git(wt, "push", "gate", "HEAD:refs/heads/ungated")
+    assert done.returncode == 0, done.stdout + done.stderr
+    git(repo, "worktree", "remove", "--force", str(wt))
+
+
+OLD_PRE_PUSH = (  # what earlier installs wrote: a push from a checkout whose HEAD has no scripts/check skipped the gate
+    '#!/usr/bin/env bash\n# Installed by ./scripts/check --install. A branch whose HEAD has no scripts/check is not gated.'
+    '\nroot="$(git rev-parse --show-toplevel)"\ngit cat-file -e HEAD:scripts/check 2>/dev/null || exit 0\n'
+    '[ -x "$root/scripts/check" ] || { echo "scripts/check is missing or not executable, so this pre-push is not '
+    'checked. Restore it: git checkout HEAD -- scripts/check. See AGENTS.md#hooks"; exit 1; }\n'
+    'exec "$root/scripts/check" --pre-push\n'
+)
+
+
+def test_an_out_of_date_pre_push_hook_blocks_the_gate(repo: Path) -> None:
+    hook = Path(git(repo, "rev-parse", "--path-format=absolute", "--git-path", "hooks/pre-push").stdout.strip())
+    current = hook.read_text()
+    try:
+        hook.write_text(OLD_PRE_PUSH)
+        append(repo / "README.md", "\nMore words.\n")
+        assert refused(git(repo, "commit", "-qam", "doc"), "The pre-push hook is out of date")
+    finally:
+        hook.write_text(current)
+    done = git(repo, "commit", "-qam", "doc")
+    assert done.returncode == 0, done.stdout + done.stderr

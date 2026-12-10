@@ -40,8 +40,10 @@ Findings that existed when lintel was adopted are recorded in config, never in t
 `./scripts/check --install` writes plain `pre-commit` and `pre-push` hooks into `.git/hooks` and fetches the pinned
 tools (Ruff, ast-grep, shellcheck, pytest through `uvx`; gitleaks into git's common dir). They are not the
 pre-commit framework, which stashes unstaged changes while it runs. A branch whose HEAD has no `scripts/check` is
-not gated; on one that has it, a missing or non-executable `scripts/check` blocks the commit. A merge is judged only
-on what it changes itself (`scripts/gate/judged.py`): a file equal to what a parent brought in since the merge base, or
+not gated; on one that has it, a missing or non-executable `scripts/check` blocks the commit. A push from a checkout
+without it is refused when it carries a commit that has it: push that from a gated branch. The gate fails while the
+installed `pre-push` hook is not the one `--install` writes now: rerun `./scripts/check --install`. A merge is judged
+only on what it changes itself (`scripts/gate/judged.py`): a file equal to what a parent brought in since the merge base, or
 to git's own merge of both sides, was checked on that side, so merging `main` in needs no owner. A conflict resolution,
 or taking back a copy the other side never changed, is checked like any edit, against the copy of each parent that
 changed the file and whose change the merge did not keep, so keeping a stale copy over `main`'s change is judged
