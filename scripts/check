@@ -43,6 +43,39 @@ gitleaks_bin() {
   fi
 }
 
+# The installed hooks. Every worktree shares them, so each first asks whether this checkout's HEAD has the gate.
+pre_commit_hook() {
+  cat <<'HOOK'
+#!/usr/bin/env bash
+# Installed by ./scripts/check --install. A branch whose HEAD has no scripts/check is not gated.
+root="$(git rev-parse --show-toplevel)"
+git cat-file -e HEAD:scripts/check 2>/dev/null || exit 0
+[ -x "$root/scripts/check" ] || { echo "scripts/check is missing or not executable, so this pre-commit is not checked. Restore it: git checkout HEAD -- scripts/check. See AGENTS.md#hooks"; exit 1; }
+exec "$root/scripts/check"
+HOOK
+}
+
+# A push from a checkout whose HEAD has no scripts/check is not gated, unless it carries a commit that has one: that
+# commit is gated, and nothing in this checkout can check it.
+pre_push_hook() {
+  cat <<'HOOK'
+#!/usr/bin/env bash
+# Installed by ./scripts/check --install. A branch whose HEAD has no scripts/check is not gated.
+root="$(git rev-parse --show-toplevel)"
+refs="$(cat)"
+if ! git cat-file -e HEAD:scripts/check 2>/dev/null; then
+  while read -r local_ref local_sha _; do
+    [ -n "$local_sha" ] && git cat-file -e "$local_sha:scripts/check" 2>/dev/null || continue
+    echo "$local_ref has scripts/check, so its push is gated, but this checkout's HEAD has none to run. Push it from a worktree on a branch that has scripts/check. See AGENTS.md#hooks"
+    exit 1
+  done <<< "$refs"
+  exit 0
+fi
+[ -x "$root/scripts/check" ] || { echo "scripts/check is missing or not executable, so this pre-push is not checked. Restore it: git checkout HEAD -- scripts/check. See AGENTS.md#hooks"; exit 1; }
+exec "$root/scripts/check" --pre-push <<< "$refs"
+HOOK
+}
+
 install() {
   hooks_path_unset
   for hook in pre-commit pre-push; do
@@ -50,8 +83,7 @@ install() {
     if [ -e "$path" ] && ! grep -qs "scripts/check" "$path"; then
       fail "$path exists and is not this gate's hook. Move it aside, then rerun ./scripts/check --install" hooks
     fi
-    arg=""; [ "$hook" = pre-push ] && arg=" --pre-push"
-    printf '#!/usr/bin/env bash\n# Installed by ./scripts/check --install. A branch whose HEAD has no scripts/check is not gated.\nroot="$(git rev-parse --show-toplevel)"\ngit cat-file -e HEAD:scripts/check 2>/dev/null || exit 0\n[ -x "$root/scripts/check" ] || { echo "scripts/check is missing or not executable, so this %s is not checked. Restore it: git checkout HEAD -- scripts/check. See AGENTS.md#hooks"; exit 1; }\nexec "$root/scripts/check"%s\n' "$hook" "$arg" > "$path"
+    "${hook//-/_}_hook" > "$path"
     chmod +x "$path"
     echo "installed $path"
   done
@@ -98,10 +130,12 @@ suite() {
 judged() { python3 -I "$ROOT/scripts/gate/judged.py" "$@"; }
 not_judged() { fail "Could not work out what this merge changes itself (the git error is above)." checks; }
 
+remove_worktree() { git worktree remove --force "$WT" >/dev/null 2>&1 || true; rm -rf "$(dirname "$WT")"; }
+
 # A detached worktree of REF in $WT, with this checkout's lintel (and build/, for the suites) linked in.
 worktree() {
   WT="$(mktemp -d)/tree"
-  trap 'git worktree remove --force "$WT" >/dev/null 2>&1 || true; rm -rf "$(dirname "$WT")"' EXIT
+  trap remove_worktree EXIT
   git worktree add -q --detach "$WT" "$1"
   rmdir "$WT/.lint-config" 2>/dev/null || rm -rf "$WT/.lint-config"
   ln -s "$LINTEL" "$WT/.lint-config"
@@ -173,6 +207,8 @@ for hook in pre-commit pre-push; do
   grep -qs "scripts/check" "$(git rev-parse --git-path "hooks/$hook")" \
     || fail "The $hook hook is not installed, so nothing stops a bad commit or push. Run: ./scripts/check --install" hooks
 done
+cmp -s <(pre_push_hook) "$(git rev-parse --git-path hooks/pre-push)" \
+  || fail "The pre-push hook is out of date, so a gated push from a checkout without scripts/check is not refused. Run: ./scripts/check --install" hooks
 
 if [ "${1:-}" != "--pre-push" ]; then
   git rev-parse --verify -q HEAD >/dev/null || exit 0
@@ -265,7 +301,7 @@ while read -r _ local_sha _ remote_sha <&3; do
   suite "install and bootstrap tests" bash scripts/bootstrap.test.sh
   suite "skill listing tests" bash scripts/check-listing.test.sh
   suite "pytest over scripts/ and eval/rescore_test.py" "${PYTEST[@]}" -q -p no:cacheprovider scripts eval/rescore_test.py
-  git worktree remove --force "$WT"; trap - EXIT
+  remove_worktree; trap - EXIT
 done 3<<< "$refs"
 [ "$pushed" = 1 ] || echo "Nothing new to push."
 printf '\nAll checks passed.\n'
