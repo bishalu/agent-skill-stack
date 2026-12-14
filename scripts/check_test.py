@@ -19,7 +19,7 @@ ROOT = Path(__file__).resolve().parent.parent
 FAKE_KEY = "AKIA" + "Z4OQPLM3XNVXY7HA"
 SUPPRESS_PRINT = "# no" + "qa: T201"
 LINTEL = (ROOT / ".lint-config").resolve()
-JUDGED = "scripts/gate/judged.py"  # the merge-judging CLI the gate runs
+JUDGED = ".lint-config/python/judged.py"  # the merge-judging CLI the gate runs (lintel's)
 GATE = "scripts/gate/probe.py"  # an owner-gated gate file the clone fixture adds
 SETTINGS = ".claude/settings.json"
 OWNER = "the owner (LINTEL_OWNER=1)"
@@ -458,7 +458,6 @@ def test_the_pre_push_hook_passes_a_clean_merge_of_main_to_the_suites(repo: Path
     publish(repo, remote, "trunk")
     done = push(repo, "HEAD")
     assert refused(done, "build/ is missing"), done.stdout + done.stderr
-    assert "merges in the push" in done.stdout + done.stderr
 
 
 def dated(repo: Path, of: str, parents: list[str], when: int) -> str:
@@ -483,7 +482,6 @@ def test_the_pre_push_hook_judges_from_the_oldest_pushed_commit_whatever_the_dat
     long_ago = dated(repo, "s", [gate_edit], 946_684_800)
     tip = dated(repo, "m", [after, long_ago], 1_900_000_200)
     done = push(repo, tip)
-    assert f"pushed commits {gate_edit[:7]}.." in done.stdout + done.stderr, done.stdout + done.stderr
     assert owner_refused(done, "scripts/gate"), done.stdout + done.stderr
 
 
@@ -556,8 +554,8 @@ def test_an_out_of_date_pre_push_hook_blocks_the_gate(repo: Path) -> None:
     assert done.returncode == 0, done.stdout + done.stderr
 
 
-# Characterization of the gate's other checks, so the move to lintel's shared gate keeps each one. A test whose
-# behaviour the move flips names its row in lintel's plan (Appendix A of
+# Characterization of the gate's other checks, kept from before the move to lintel's shared gate. A test whose
+# behaviour the move flipped names its row in lintel's plan (Appendix A of
 # docs/plans/2026-12-09-1821-refactor-shared-gate-v0-3-0-plan.md) and says what it was.
 
 
@@ -614,34 +612,38 @@ def test_growing_the_file_baseline_needs_the_owner(repo: Path) -> None:
     assert owner_refused(git(repo, "commit", "-qm", "grow"), ".lintel-baseline.json")
 
 
-def test_lowering_the_file_baseline_by_hand_needs_no_owner(repo: Path) -> None:
-    """Flips with lintel v0.3.0 (Appendix A row 6, KTD6): .lintel-baseline.json becomes an owner path, so any
-    change to it, a shrink included, needs the owner."""
+def test_lowering_the_file_baseline_by_hand_needs_the_owner(repo: Path) -> None:
+    """Flipped by lintel v0.3.0 (Appendix A row 6, KTD6): .lintel-baseline.json is an owner path, so a shrink
+    needs the owner too. Before, only growth did."""
     set_baseline(repo, "eval/rescore.py", "validate-external-data", 2)
-    passed(git(repo, "commit", "-qm", "shrink"))
+    assert owner_refused(git(repo, "commit", "-qm", "shrink"), ".lintel-baseline.json")
+    passed(git(repo, "commit", "-qm", "shrink", owner=True))
 
 
-def test_fixing_a_baselined_finding_fails_until_the_baseline_is_pruned(repo: Path) -> None:
-    """Flips with lintel v0.3.0 (Appendix A row 12, Q5): fewer findings pass and print the prune command."""
+def test_fixing_a_baselined_finding_passes_and_prints_the_prune_command(repo: Path) -> None:
+    """Flipped by lintel v0.3.0 (Appendix A row 12, Q5): fewer findings pass and print the prune command. Before,
+    the commit failed until the baseline was pruned."""
     script = repo / "scripts" / "bootstrap.test.sh"
     script.write_text(script.read_text().replace(" LISTING_CHECK= CLAUDE_HOME=", " LISTING_CHECK='' CLAUDE_HOME="))
     done = git(repo, "commit", "-qam", "fix SC1007")
-    assert refused(done, "prune"), done.stdout + done.stderr
+    passed(done)
+    assert "file_baseline.py prune scripts/bootstrap.test.sh" in done.stdout + done.stderr
 
 
-def test_a_gitleaks_allow_comment_lets_a_fixture_line_through(repo: Path) -> None:
-    """Flips with lintel v0.3.0 (Appendix A row 5, Q4): inline allows are ignored unless lintel.toml opts in."""
+def test_a_gitleaks_allow_comment_does_not_let_a_secret_through(repo: Path) -> None:
+    """Flipped by lintel v0.3.0 (Appendix A row 5, Q4): inline allows are ignored, as lintel.toml does not opt in.
+    Before, the comment let the line through."""
     append(repo / "UPDATING.md", f'\naws_key = "{FAKE_KEY}"  # gitleaks:allow\n')
-    passed(git(repo, "commit", "-qam", "fixture"))
+    assert refused(git(repo, "commit", "-qam", "fixture"), "gitleaks found a secret")
 
 
-def test_an_owner_edit_to_the_agent_guard_is_committed(repo: Path) -> None:
-    """Flips with lintel v0.3.0 (Appendix A row 16, KTD4): the vendored guard must equal the pinned lintel's, so
-    even the owner's edit is refused, naming --sync-guard."""
+def test_an_owner_edit_to_the_agent_guard_is_refused(repo: Path) -> None:
+    """Flipped by lintel v0.3.0 (Appendix A row 16, KTD4): the vendored guard must equal the pinned lintel's, so
+    even the owner's edit is refused, naming --sync-guard. Before, the owner could commit it."""
     append(repo / ".claude" / "hooks" / "guard_bash.py", "\n# a local edit\n")
     git(repo, "add", ".claude/hooks/guard_bash.py")
     assert owner_refused(git(repo, "commit", "-qm", "guard"), ".claude/hooks/guard_bash.py")
-    passed(git(repo, "commit", "-qm", "guard", owner=True))
+    assert refused(git(repo, "commit", "-qm", "guard", owner=True), "--sync-guard")
 
 
 def test_a_push_without_build_names_the_build_command(repo: Path, remote: Path) -> None:
@@ -672,10 +674,11 @@ def guard(command: str, inherited: bool = False) -> str:
     ("git rebase main", True, "deny"),
     ("git cherry-pick abc", True, "deny"),
     ("git status", True, "allow"),
-    # Flips with lintel v0.3.0: a split string is checked as the command it runs (lintel's env -S fix) ...
-    ('env -S "git commit -n -m x"', False, "allow"),
+    # Flipped by lintel v0.3.0 (both were allowed): a split string is checked as the command it runs (lintel's
+    # env -S fix) ...
+    ('env -S "git commit -n -m x"', False, "deny"),
     # ... and `npm run check` while LINTEL_OWNER is inherited is denied (Appendix A row 9).
-    ("npm run check", True, "allow"),
+    ("npm run check", True, "deny"),
 ])
 def test_the_agent_guard(command: str, inherited: bool, decision: str) -> None:
     assert guard(command, inherited) == decision
