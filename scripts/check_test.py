@@ -63,6 +63,7 @@ def clone(tmp_path_factory: pytest.TempPathFactory) -> Path:
         (repo / ".git" / "lintel-tools").symlink_to(common / "lintel-tools")
     installed = run(repo, "./scripts/check", "--install")
     assert installed.returncode == 0, installed.stdout + installed.stderr
+    (repo / GATE).parent.mkdir(exist_ok=True)
     (repo / GATE).write_text("VALUE = 1\n")
     git(repo, "add", GATE)
     added = git(repo, "commit", "-qm", "gate probe", owner=True)
@@ -397,7 +398,7 @@ def test_a_merge_that_puts_a_directory_where_main_changed_a_file_is_judged(repo:
     git(repo, "checkout", "-q", "-f", start)
     init_lintel(repo)
     git(repo, "rm", "-q", path)
-    (repo / path).mkdir()
+    (repo / path).mkdir(parents=True)
     (repo / path / "notes.md").write_text("A directory in the gate file's place.\n")
     git(repo, "add", path)
     feature = forged_merge(repo, start)
