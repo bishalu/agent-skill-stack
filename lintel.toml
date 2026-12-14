@@ -1,0 +1,40 @@
+# What lintel's shared gate runs in this repo beyond its own checks (lintel python/README.md#linteltoml).
+# Owner-gated, like scripts/check: a change needs LINTEL_OWNER=1.
+[gate]
+docs = "AGENTS.md#when-a-check-blocks-you"
+commit_tree = "worktree"
+link = ["build"]                                   # the push suites install from build/
+file_baseline = { shellcheck = true, skip = ["eval/fixture/"] }   # eval/fixture/ is routing-eval bait code
+
+[[gate.step]]
+name = "doc references resolve (scripts/check-doc-refs.py)"
+run = ["python3", "scripts/check-doc-refs.py", "."]
+
+[[gate.step]]
+name = "build/ is present (bootstrap.test.sh installs from it)"
+run = ["bash", "-c", "[ -d build/skills ] || { echo 'build/ is missing, and bootstrap.test.sh installs from it. Run: python3 scripts/build.py'; exit 1; }"]
+tiers = ["push"]
+
+[[gate.step]]
+name = "htr tests"
+run = ["python3", "src/host-ticket-runner/htr_test.py"]
+tiers = ["push"]
+
+[[gate.step]]
+name = "install and bootstrap tests"
+run = ["bash", "scripts/bootstrap.test.sh"]
+tiers = ["push"]
+
+[[gate.step]]
+name = "skill listing tests"
+run = ["bash", "scripts/check-listing.test.sh"]
+tiers = ["push"]
+
+[[gate.step]]
+name = "pytest over scripts/ and eval/rescore_test.py"
+run = ["uvx", "--offline", "-q", "pytest@8.4.2", "-q", "-p", "no:cacheprovider", "scripts", "eval/rescore_test.py"]
+tiers = ["push"]
+
+[[gate.install.step]]
+name = "pytest for the push suites"
+run = ["uvx", "-q", "pytest@8.4.2", "--version"]

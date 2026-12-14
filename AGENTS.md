@@ -18,12 +18,16 @@ Never run `scripts/install.sh` against your own `~/.claude` to test something: t
 temporary `CLAUDE_HOME`.
 
 ## Checks
-`./scripts/check` checks only what a commit or push carries, in a temporary worktree, never the rest of the tree:
+`./scripts/check` is lintel's shared gate ([The gate](https://github.com/bishalu/lintel/blob/v0.3.0/python/README.md#the-gate)).
+It checks only what a commit or push carries, in a temporary worktree, never the rest of the tree. lintel runs its
+own checks on every tier: owner approval (baselines, suppressions, lint config, owner paths), gitleaks, then on
+changed files Ruff, lintel's ast-grep rules and shellcheck (`.lintel-baseline.json`), shell coverage and the doc
+check. [`lintel.toml`](lintel.toml) adds this repo's steps:
 
-| Tier | Runs |
+| Tier | Repo steps |
 |---|---|
-| Commit (staged files) | lintel's `baseline_guard` (lint config, suppressions), `scripts/gate/baseline.py guard`, gitleaks on the staged diff, then on changed files Ruff, lintel's ast-grep rules and shellcheck (`baseline.py check`), shell coverage, and `scripts/check-doc-refs.py` |
-| Push (each pushed commit) | the same over the pushed range, then the agent-guard tests, `htr_test.py`, `bootstrap.test.sh`, `check-listing.test.sh`, and pytest over `scripts/` and `eval/rescore_test.py` |
+| Commit (staged files) | `scripts/check-doc-refs.py` |
+| Push (each pushed commit) | the same, then `htr_test.py`, `bootstrap.test.sh`, `check-listing.test.sh`, and pytest over `scripts/` and `eval/rescore_test.py` |
 
 The push tier needs `build/` in the checkout (`bootstrap.test.sh` installs from it). The milestone and sandbox
 dispatch skills, and their tests, live in [skills-rnd](https://github.com/bishalu/skills-rnd).
@@ -32,34 +36,25 @@ dispatch skills, and their tests, live in [skills-rnd](https://github.com/bishal
 Findings that existed when lintel was adopted are recorded in config, never in the source:
 - Ruff: `[lint.extend-per-file-ignores]` in `ruff.toml` lists the codes each file had. A new file gets no entry.
 - lintel's ast-grep rules and shellcheck (warning and above): `.lintel-baseline.json`, counts per file and rule.
-  A count above it fails: fix the code. A count below it asks you to run
-  `python3 -I scripts/gate/baseline.py prune <files>` and stage the result, so the baseline shrinks.
+  A count above it fails: fix the code. A count below it passes and prints the prune command; the baseline is an
+  owner path, so the owner runs `python3 -I .lint-config/python/file_baseline.py prune --shellcheck <files>` and
+  commits it.
 - `eval/fixture/` is bait code for the routing eval and is never linted.
 
 ## Hooks
-`./scripts/check --install` writes plain `pre-commit` and `pre-push` hooks into `.git/hooks` and fetches the pinned
-tools (Ruff, ast-grep, shellcheck, pytest through `uvx`; gitleaks into git's common dir). They are not the
-pre-commit framework, which stashes unstaged changes while it runs. A branch whose HEAD has no `scripts/check` is
-not gated; on one that has it, a missing or non-executable `scripts/check` blocks the commit. A push from a checkout
-without it is refused when it carries a commit that has it: push that from a gated branch. The gate fails while the
-installed `pre-push` hook is not the one `--install` writes now: rerun `./scripts/check --install`. A merge is judged
-only on what it changes itself (`scripts/gate/judged.py`): a file equal to what a parent brought in since the merge base, or
-to git's own merge of both sides, was checked on that side, so merging `main` in needs no owner. A conflict resolution,
-or taking back a copy the other side never changed, is checked like any edit, against the copy of each parent that
-changed the file and whose change the merge did not keep, so keeping a stale copy over `main`'s change is judged
-as undoing it. The push tier also judges every other pushed commit against its own parent, so a later commit cannot
-put back what a clean merge of `main` replaced.
-Linked worktrees share these hooks; one whose `.lint-config` is not initialised uses the main worktree's when that is a
-clean checkout of the pinned commit, and otherwise is told to run `git submodule update --init .lint-config`.
-The gate stops accidental and drive-by changes, not deliberate local subversion: crafted refs, merge drivers or
-hand-written merge state can get past it, as can anyone who skips hooks, so those are not treated as gate bugs.
+`./scripts/check --install` writes lintel's `pre-commit` and `pre-push` hooks into `.git/hooks`, the vendored
+agent guard, and the pinned tools (Ruff, ast-grep, shellcheck, pytest through `uvx`; gitleaks into git's common
+dir). How the hooks, linked worktrees, merges and pushes are judged, and the threat model:
+[lintel's Hooks](https://github.com/bishalu/lintel/blob/v0.3.0/python/README.md#hooks) and
+[Owner approval](https://github.com/bishalu/lintel/blob/v0.3.0/python/README.md#owner-approval).
 
 ## When a check blocks you
-Read the error: it says what to do and links back here. Fix the code. A deliberate secret-shaped test fixture line
-ends with a `gitleaks:allow` comment. Baseline entries, suppressions, lint config, `scripts/check`, `scripts/gate/`,
-`.shellcheckrc` and anything under `.claude/` need the owner, who approves with `LINTEL_OWNER=1`; agents never set
-it or skip hooks (`.claude/hooks/guard_bash.py` refuses `--no-verify`, `SKIP=` and the rest). If a rule is wrong,
-say so, so it gets fixed in [lintel](https://github.com/bishalu/lintel/blob/v0.2.3/python/README.md).
+Read the error: it says what to do and links back here. Fix the code. Baseline entries, suppressions, lint config,
+`lintel.toml`, `scripts/check`, `scripts/gate/`, `.shellcheckrc`, `.gitleaks.toml`, `.gitleaksignore` and anything
+under `.claude/` need the owner, who approves with `LINTEL_OWNER=1`; agents never set it or skip hooks
+(`.claude/hooks/guard_bash.py`, lintel's guard, refuses `--no-verify`, `SKIP=` and the rest). The gate ignores
+`gitleaks:allow` comments: build a secret-shaped test fixture at runtime instead. If a rule is wrong, say so, so it
+gets fixed in [lintel](https://github.com/bishalu/lintel/blob/v0.3.0/python/README.md).
 If the guard says this session inherited `LINTEL_OWNER`, stop: the owner restarts Claude from a shell without it.
 
 ## Where things live
