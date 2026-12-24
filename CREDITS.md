@@ -75,9 +75,11 @@ in their provenance records. The rest of this repo is unaffected.
 [cursor/plugins](https://github.com/cursor/plugins) by Cursor, with per-plugin authors.
 MIT.
 
-Four skills vendored. `cli-for-agents` is Cursor's, under `cli-for-agent/`. `unslop`,
-`why` and `technical-writing` come from the `pstack` plugin, copyright 2026 Lauren Tan. `unslop` edited this
-README, which is the most direct credit I can give it.
+Four skills vendored, and a fifth, `correct`, kept in `src/correct`. `cli-for-agents` is
+Cursor's, under `cli-for-agent/`. `unslop`, `why`, `technical-writing` and `correct`
+come from the `pstack` plugin, copyright 2026 Lauren Tan. `unslop` edited this README,
+which is the most direct credit I can give it. `correct` is unchanged except for a
+"Local substitutions" section at the end.
 
 ## Jakub Krehel
 

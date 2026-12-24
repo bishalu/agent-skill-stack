@@ -230,6 +230,7 @@ LOCAL_META = {
     "mc":                 dict(cls="ACTIVE",  domain="decisions as multiple choice"),
     "code-review":        dict(cls="CONDITIONAL", domain="code review (forwards to ce-code-review)"),
     "host-ticket-runner": dict(cls="MANUAL", domain="orchestration"),
+    "correct":            dict(cls="MANUAL", domain="repeated agent mistakes into checks"),
 }
 
 
