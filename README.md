@@ -24,11 +24,12 @@ time from one file, and every one of them is listed with the upstream text it re
 | Infrastructure | [AWS](https://github.com/aws/agent-toolkit-for-aws), [HashiCorp](https://github.com/hashicorp/agent-skills) | boto3, Bedrock, IAM, CloudWatch, Terraform authoring and tests |
 | Tooling | [Cursor](https://github.com/cursor/plugins) | CLI design, design-rationale archaeology, prose editing, documentation style |
 
-44 curated skills install from this repo, 26 of them with routing metadata changed here
+45 curated skills install from this repo, 26 of them with routing metadata changed here
 ([MANIFEST.md](MANIFEST.md) lists each). Compound Engineering's 38 install unmodified,
-because it is the default owner and its triggers are meant to be broad. Two of the 44 are
+because it is the default owner and its triggers are meant to be broad. Two of the 45 are
 first-party: `mc`, and a `code-review` stub that forwards to `ce-code-review`, so a step
-that calls `code-review` by name lands on the one review owner.
+that calls `code-review` by name lands on the one review owner. `/correct` is Lauren Tan's,
+kept in `src/correct` with added notes on how it works with lintel's gate.
 
 No hook ships. Unattended sandbox work is opt-in per project: `milestone-supervisor`,
 `dispatch-sandbox-agents` and its CE gate hook (`sandbox_ce_gate.py`, which refuses a
