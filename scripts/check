@@ -31,11 +31,17 @@ pinned_lintel() {
 pin="$(git ls-files -s -- .lint-config | awk '$1 == "160000" {print $2}')"
 [ -n "$pin" ] || die "This checkout pins no lintel (.lint-config is not a submodule in the index). Run: git submodule add https://github.com/bishalu/lintel .lint-config" upgrading-lintel
 LINTEL="$ROOT/.lint-config"
-if [ "${1:-}" = "--install" ] && ! git -C "$LINTEL" rev-parse --git-dir >/dev/null 2>&1; then
+main_lintel="$(dirname "$COMMON")/.lint-config"
+# --install fetches lintel only into a missing or empty .lint-config, so it never touches one that holds anything, and
+# only when the main worktree's cannot serve. (Asking git is no test: in an empty .lint-config it answers for this repo.)
+unfetched() {
+  local held
+  [ ! -L "$1" ] && { [ ! -e "$1" ] || { [ -d "$1" ] && held="$(ls -A "$1")" && [ -z "$held" ]; }; }
+}
+if [ "${1:-}" = "--install" ] && unfetched "$LINTEL" && ! pinned_lintel "$main_lintel" "$pin"; then
   git submodule update --init .lint-config
 fi
 if ! pinned_lintel "$LINTEL" "$pin"; then
-  main_lintel="$(dirname "$COMMON")/.lint-config"
   if [ -n "$(ls -A "$LINTEL" 2>/dev/null)" ] || ! pinned_lintel "$main_lintel" "$pin"; then
     die "lintel in .lint-config has edits, is not at the commit this checkout pins ($pin), or is missing, so its rules are not the approved ones. Run: git submodule update --init .lint-config (to upgrade lintel, check out the new commit there and stage .lint-config, as the owner)." upgrading-lintel
   fi
@@ -44,7 +50,7 @@ fi
 [ -x "$LINTEL/gate/check" ] || die "lintel $pin has no gate/check, so it cannot run this stub. Pin lintel v0.3.0 or later." upgrading-lintel
 
 # The judge: the lintel a commit's parent pinned, extracted from the submodule's objects (cached by pin), judges that
-# commit. A pin from before gate/judge (v0.2.x) runs only its baseline_guard.py.
+# commit. A pin from before gate/judge (v0.2.x) runs its baseline_guard.py, and the stub adds the release check.
 judge_dir() {
   local base_pin="$1" dir="$COMMON/lintel-judges/$1"
   if [ ! -f "$dir/.complete" ]; then
@@ -57,16 +63,37 @@ judge_dir() {
   printf '%s\n' "$dir"
 }
 
+# published COMMIT: gate/judge's release check, for a base pin too old to have it. A pin none of COMMIT's parents holds
+# must be a v* tag on the .gitmodules URL; when that cannot be read it warns and passes.
+published() {
+  local commit="$1" new_pin url tags parent
+  new_pin="$(pin_of "$commit")"
+  [ -n "$new_pin" ] || return 0
+  for parent in $(git rev-list --parents -n1 "$commit" | cut -s -d' ' -f2-); do
+    [ "$(pin_of "$parent")" != "$new_pin" ] || return 0
+  done
+  url="$(git config -f <(git cat-file blob "$commit:.gitmodules" 2>/dev/null) submodule..lint-config.url 2>/dev/null || true)"
+  [ -n "$url" ] || { echo "$(git rev-parse --short "$commit") pins lintel but .gitmodules names no URL for .lint-config."; return 1; }
+  if ! tags="$(GIT_TERMINAL_PROMPT=0 timeout 30 git ls-remote --tags -- "$url" 2>/dev/null)"; then
+    echo "Warning: could not reach $url, so lintel $new_pin is not confirmed as a published release (offline: not checked)."
+  elif ! awk -v pin="$new_pin" '$1 == pin && $2 ~ /^refs\/tags\/v[^\/]*(\^\{\})?$/ {found = 1} END {exit !found}' <<< "$tags"; then
+    echo "lintel $new_pin is not a published lintel release on $url (no v* tag there names it). Pin a released lintel."
+    return 1
+  fi
+}
+
 # judge COMMIT BASE_PIN [V02_ARGS...]: run BASE_PIN's owner checks on COMMIT.
 judge() {
-  local commit="$1" dir
+  local commit="$1" dir rc=0
   dir="$(judge_dir "$2")" || { printf '%s\n' "$dir"; return 2; }
   shift 2
   if [ -x "$dir/gate/judge" ]; then
     LINTEL_REPO="$LINTEL" "$dir/gate/judge" --commit "$commit"
   elif [ ! -e "$dir/gate" ] && [ -f "$dir/python/baseline_guard.py" ] \
       && grep -q '"version": "0\.2\.' "$dir/package.json" 2>/dev/null; then
-    python3 -I "$dir/python/baseline_guard.py" "$@"
+    python3 -I "$dir/python/baseline_guard.py" "$@" || rc=$?
+    published "$commit" || [ "$rc" != 0 ] || rc=1
+    return "$rc"
   else
     die "lintel $(basename "$dir") has no gate/judge, so nothing approved can judge this change. Fetch lintel and pin a release." upgrading-lintel
   fi

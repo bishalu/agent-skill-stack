@@ -36,6 +36,7 @@ DEFAULT_DOCS = "AGENTS.md#when-a-check-blocks-you"
 INHERITED_OWNER = "LINTEL_OWNER" in os.environ
 OWNER_GATED_GIT = {"commit", "push", "merge", "rebase", "cherry-pick", "revert", "am", "pull"}
 PACKAGE_MANAGERS = {"npm", "pnpm", "yarn", "bun"}  # `npm run check` runs package.json's check script: ./scripts/check
+PREFIX_OPTS = {"--prefix", "-C"}  # npm's options that take the next word, the directory to run in
 INHERITED_OWNER_REASON = (
     "Blocked: this Claude session inherited LINTEL_OWNER from the shell that started it, so the git hooks would take "
     "this command as the owner's approval. Owner approvals are given at your own terminal: restart Claude without "
@@ -281,7 +282,8 @@ def runs_gate(words: list[str]) -> bool:
         return runs_gate(operands[:1])
     if cmd == "uvx" or (cmd in ("uv", "pipx") and operands[:1] == ["run"]):  # uvx pre-commit, uv run ./scripts/check
         return runs_gate(operands[0 if cmd == "uvx" else 1 :])
-    if cmd in PACKAGE_MANAGERS:
+    if cmd in PACKAGE_MANAGERS:  # npm --prefix DIR run check
+        operands = [a for i, a in enumerate(args) if not a.startswith("-") and (i == 0 or args[i - 1] not in PREFIX_OPTS)]
         return operands[:2] in (["run", "check"], ["run-script", "check"])
     if cmd in PRE_COMMIT_NAMES:  # with no subcommand, pre-commit runs the hooks
         return operands[:1] in ([], ["run"], ["hook-impl"])
