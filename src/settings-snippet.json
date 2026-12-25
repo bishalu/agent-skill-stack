@@ -30,6 +30,8 @@
     "anthropic-skills:morning": "off",
     "anthropic-skills:skill-creator": "off",
     "anthropic-skills:import-memory": "off",
+    "anthropic-skills:android-widget-builder": "off",
+    "anthropic-skills:iphone-widget-builder": "off",
     "grilling": "name-only",
     "prototype": "name-only",
     "design-transfer": "name-only",
