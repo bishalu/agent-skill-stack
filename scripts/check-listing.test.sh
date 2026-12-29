@@ -178,7 +178,11 @@ blocks_with() {   # blocks_with WHAT PATTERN: the copy now exits 1 and names PAT
   grep -q "$2" "$T/out.txt" || { cat "$T/out.txt"; fail "$1 did not report: $2"; }
 }
 cp "$C/src/mc/SKILL.md" "$T/mc.bak"
-sed -i '0,/^---$/!{0,/^---$/s/^---$/disable-model-invocation: true\n---/}' "$C/src/mc/SKILL.md"
+python3 - "$C/src/mc/SKILL.md" <<'PY'
+import sys
+start, fields, body = open(sys.argv[1]).read().split("---\n", 2)
+open(sys.argv[1], "w").write(f"{start}---\n{fields}disable-model-invocation: true\n---\n{body}")
+PY
 blocks_with "mc with disable-model-invocation" 'mc is not model-invocable'
 cp "$T/mc.bak" "$C/src/mc/SKILL.md"
 python3 - "$C/src/settings-snippet.json" <<'PY'
@@ -187,7 +191,7 @@ s = json.load(open(sys.argv[1])); s["skillOverrides"]["code-review"] = "on"; jso
 PY
 blocks_with "code-review tiered on" 'code-review must be name-only'
 cp "$R/src/settings-snippet.json" "$C/src/settings-snippet.json"
-sed -i 's/compound-engineering:ce-code-review/somewhere-else/g' "$C/src/code-review/SKILL.md"
+sed 's/compound-engineering:ce-code-review/somewhere-else/g' "$R/src/code-review/SKILL.md" > "$C/src/code-review/SKILL.md"
 blocks_with "a stub that no longer forwards" 'must forward to compound-engineering:ce-code-review'
 cp "$R/src/code-review/SKILL.md" "$C/src/code-review/SKILL.md"
 mkdir -p "$H/skills/mc"

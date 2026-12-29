@@ -252,8 +252,11 @@ def containers_mounting_build():
     main() removes BUILD and rebuilds it. Sandboxes bind-mount build/skills/<skill> directly --
     28 of them in one observed container -- so removing it pulls the directory out from under a
     live mount while an agent is working in it. Docker being absent or unreachable is not a
-    licence to proceed blind, so it is reported as unknown and refuses too.
+    licence to proceed blind, so it is reported as unknown and refuses too. With no BUILD there
+    is nothing to pull away, so a first build does not ask Docker.
     """
+    if not os.path.isdir(BUILD):
+        return []
     try:
         names = subprocess.run(["docker", "ps", "--format", "{{.Names}}"],
                                capture_output=True, text=True, timeout=20)

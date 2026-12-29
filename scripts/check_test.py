@@ -61,6 +61,10 @@ def clone(tmp_path_factory: pytest.TempPathFactory) -> Path:
     common = Path(git(ROOT, "rev-parse", "--path-format=absolute", "--git-common-dir").stdout.strip())
     if (common / "lintel-tools").is_dir():
         (repo / ".git" / "lintel-tools").symlink_to(common / "lintel-tools")
+    elif on_path := shutil.which("gitleaks"):  # --install downloads none then, but the hook looks only here
+        tool = repo / ".git" / "lintel-tools" / "gitleaks-path" / "gitleaks"
+        tool.parent.mkdir(parents=True)
+        tool.symlink_to(on_path)
     installed = run(repo, "./scripts/check", "--install")
     assert installed.returncode == 0, installed.stdout + installed.stderr
     (repo / GATE).parent.mkdir(exist_ok=True)
