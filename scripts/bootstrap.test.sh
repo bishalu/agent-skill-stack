@@ -10,6 +10,7 @@ set -euo pipefail
 
 R="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 T="$(mktemp -d "${TMPDIR:-/tmp}/bootstrap-test.XXXXXX")"
+T="$(cd "$T" && pwd)"   # macOS ends TMPDIR with a slash; the paths compared below have single ones
 trap 'rm -rf "$T"' EXIT
 PASSED=0
 

@@ -1,7 +1,7 @@
 # agent-skill-stack
 
-Seven upstream skill collections, curated into one Claude Code environment where exactly
-one workflow owns each phase of engineering work.
+Skills from eight upstream collections, plus Anthropic's `frontend-design`, curated into one
+Claude Code environment designed so that one workflow owns each phase of engineering work.
 
 The problem this repo solves is not "which skills are good". It is that four
 independently authored collections all describe themselves as the thing to use when you
@@ -19,15 +19,16 @@ time from one file, and every one of them is listed with the upstream text it re
 |---|---|---|
 | Lifecycle | [Compound Engineering](https://github.com/EveryInc/compound-engineering-plugin) | Brainstorm, plan, implement, debug, review, PR, ship, capture the learning |
 | Methodology | [Matt Pocock](https://github.com/mattpocock/skills) | Module design, test-first, deep diagnosis inside a CE phase; the wayfinder bundle for starting a whole new large endeavor |
-| Frontend | [Vercel Labs](https://github.com/vercel-labs/agent-skills), Anthropic's [frontend-design](https://github.com/anthropics/claude-plugins-official) | React and Next.js performance, component API shape, accessibility audit; visual direction for new UI |
+| Frontend | [Vercel Labs](https://github.com/vercel-labs/agent-skills), [Jakub Krehel](https://github.com/jakubkrehel/skills), Anthropic's [frontend-design](https://github.com/anthropics/claude-plugins-official) | React and Next.js performance, component API shape, accessibility audit; layout and typography values; visual direction for new UI |
 | Security | [Trail of Bits](https://github.com/trailofbits/skills) | Security diffs and supply-chain audits |
 | Infrastructure | [AWS](https://github.com/aws/agent-toolkit-for-aws), [HashiCorp](https://github.com/hashicorp/agent-skills) | boto3, Bedrock, IAM, CloudWatch, Terraform authoring and tests |
 | Tooling | [Cursor](https://github.com/cursor/plugins) | CLI design, design-rationale archaeology, prose editing, documentation style |
 
 45 curated skills install from this repo, 26 of them with routing metadata changed here
 ([MANIFEST.md](MANIFEST.md) lists each). Compound Engineering's 38 install unmodified,
-because it is the default owner and its triggers are meant to be broad. Two of the 45 are
-first-party: `mc`, and a `code-review` stub that forwards to `ce-code-review`, so a step
+because it is the default owner and its triggers are meant to be broad. Six of the 45 are
+first-party: `engineering-router`, `mc`, `verify-site`, `design-transfer`,
+`host-ticket-runner`, and a `code-review` stub that forwards to `ce-code-review`, so a step
 that calls `code-review` by name lands on the one review owner. `/correct` is Lauren Tan's,
 kept in `src/correct` with added notes on how it works with lintel's gate.
 
@@ -40,50 +41,58 @@ releases wrote into `~/.claude/settings.json`.
 
 ## What it does for a working day
 
-Install seven skill collections raw and they fight each other. These do not, and the
-difference shows up in ordinary work rather than in a diagram.
+These are results from `eval/results/`: 303 stored sessions of the curated stack, run against a
+small fixture repo. Read them with three limits in mind.
+
+- **There is no comparison with the raw collections yet.** The runs show how the curated stack
+  behaves, not that curation caused it. That comparison is planned.
+- **Descriptions were tuned on these cases**, including some that were first written as a held-out
+  set, so expect new prompts to do worse.
+- **Not every run passed.** The latest sweep scored 39 of 41 on the main cases and 31 of 32 on the
+  reworded ones ([ROUTING-EVAL.md](ROUTING-EVAL.md)).
 
 **You stop refereeing your own tools.** Ask for a review and you get a reviewer. Nine
 workflows advertised for "review this PR" before curation: Matt Pocock's two-axis review,
 three from Trail of Bits, two from Vercel, and three from Cursor. Now the bare phrase
-routes to `ce-code-review` alone, three runs out of three. So does "take a look at my
+routes to `ce-code-review` alone, four runs out of four. So does "take a look at my
 changes", and so does "find bugs in this repository", which never wakes a scanner.
 
 **The security specialist arrives on evidence, not on the word security.** Say "review
 this authentication PR for security regressions" and you get the review owner plus Trail
-of Bits `differential-review`, three out of three. Say "I changed how we compute refunds
+of Bits `differential-review`, four out of four. Say "I changed how we compute refunds
 and charge cards", which contains no security vocabulary at all, and you get the same
-pair, two out of two. Payments sits on the list of surfaces that trigger escalation, so
+pair, three out of three. Payments sits on the list of surfaces that trigger escalation, so
 the specialist threat-models the change whether or not you thought to ask.
 
-**Small work stays small.** "Change this string typo" fires nothing, nine runs out of
-nine. "What does canEditWorkspace do" fires nothing, seven out of seven. "Rename the
-prefs variable to preferences" fires nothing, six out of six. Twenty-two sessions of
+**Small work stays small.** "Change this string typo" fires nothing, ten runs out of
+ten. "What does canEditWorkspace do" fires nothing, eight out of eight. "Rename the
+prefs variable to preferences" fires nothing, seven out of seven. Twenty-five sessions of
 trivial work, no skill selected and no plan written.
 
 **The specialist you asked for is the one you get.** "Audit our npm dependencies for
-supply-chain risk" runs `supply-chain-risk-auditor` directly, three out of three, with no
+supply-chain risk" runs `supply-chain-risk-auditor` directly, four out of four, with no
 feature lifecycle wrapped around a dependency audit.
 
 **Escalation waits for a reason.** "Fix this hydration mismatch" gets `ce-debug` and the
 React overlay, and Matt Pocock's deep diagnosis stays out of it. Add the evidence, as in
 "I have tried three fixes and still cannot explain this race condition", and
-`diagnosing-bugs` joins the same owner. Three out of three both ways.
+`diagnosing-bugs` joins the same owner. Four out of four both ways.
 
 **Advice shows up where you write code, without taking over.** Ask for an export-to-CSV
-button and you get the implementation owner plus Vercel's React rules, seven out of
-seven. Ask why a page feels slow and you get the debugger plus those rules, six out of
-six. The overlay advises. It never runs the phase.
+button and you get the implementation owner plus Vercel's React rules, eight out of
+eight. Ask why a page feels slow and you get the debugger every time, with those rules in six
+runs out of seven. The overlay advises. It never runs the phase.
 
-### What stacking seven collections should have cost
+### What stacking collections can cost
 
-Three costs are worth expecting. Each one is measured rather than argued.
+Three costs are worth expecting.
 
-**Workflows fighting over the same code.** `eval/results/` holds 204 scored sessions.
-None of them fired two lifecycle owners. That is the number this repo
-exists to hold at zero, and it is the only one that was never allowed to move.
+**Workflows fighting over the same code.** None of the 303 stored sessions fired two
+lifecycle owners, counting the 22 workflows that `eval/run-eval.py` lists as owners. That list
+leaves some out, such as `ce-optimize`, and the raw collections have not been run, so this does
+not show how often they would collide.
 
-**Noise on work too small to need it.** The trivial cases above cover 22 sessions across
+**Noise on work too small to need it.** The trivial cases above cover 25 sessions across
 three phrasings, and no skill fired in any of them. Those cases forbid every passive overlay by
 name, so a widened trigger cannot slip past unnoticed.
 
@@ -94,7 +103,7 @@ measured 21,569 characters across 86 entries (Claude Code 2.1.336), down from 58
 Dropped sources did part of it. Every description this repo controls is now at most 400
 characters, and every entry has a tier: `src/settings-snippet.json` sets Claude Code's own
 skills and Anthropic's `on`, `name-only` (listed as a bare name, loaded when asked for by
-name) or `off`, and 13 curated skills that only run when you type them carry
+name) or `off`, and 16 skills that only run when you type them carry
 `disable-model-invocation`, which drops them out of the listing.
 
 `scripts/check-listing.py` measures the real listing, and `install.sh` runs it last. It
@@ -109,7 +118,8 @@ Skills that only one project needs belong in that project, not in `~/.claude/ski
 them in their own repo and symlink each into `<project>/.claude/skills` where it is wanted,
 so it loads there and nowhere else.
 
-Every count above comes from the stored runs, not from memory. Regenerate them with:
+The session counts above come from the stored runs. Regenerate the coverage matrix and rescore a
+sweep with:
 
 ```bash
 python3 scripts/render-verification.py    # coverage matrix and fire counts

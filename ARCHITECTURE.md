@@ -1,6 +1,6 @@
 # Architecture
 
-Seven upstream skill collections, one engineering environment.
+Skills from eight upstream collections and Anthropic's `frontend-design`, one engineering environment.
 
 The problem is not "which skills are good". It is that four independently authored
 collections all describe themselves as the thing to use when you review code, debug a
