@@ -11,6 +11,7 @@
     "dataviz": "name-only",
     "schedule": "name-only",
     "claude-approvals": "name-only",
+    "eval-builder": "name-only",
     "loop": "name-only",
     "plugin-authoring": "name-only",
     "workflow-authoring": "name-only",
