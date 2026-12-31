@@ -530,6 +530,7 @@ def test_a_push_of_a_gated_branch_from_an_ungated_checkout_is_refused(
     wt = tmp_path / "wt"
     git(repo, "worktree", "add", "-q", "--detach", str(wt), added + "^")
     assert refused(git(wt, "push", "gate", "start:refs/heads/gated"), "Push it from a worktree on a branch")
+    publish(repo, remote, head(wt))  # so the hook scans the new commit and not the whole history
     append(wt / "README.md", "\nMore words.\n")
     assert git(wt, "commit", "-qam", "doc").returncode == 0
     done = git(wt, "push", "gate", "HEAD:refs/heads/ungated")
