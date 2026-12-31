@@ -7,7 +7,7 @@ Matches the commands an agent types, not every spelling a determined one could b
 lintel owns this file (claude/guard_bash.py); each repo carries a byte-identical copy at .claude/hooks/guard_bash.py,
 which `./scripts/check --install` writes and the gate checks. Deny reasons point at the `docs` key of lintel.toml's
 [gate] table (default AGENTS.md#when-a-check-blocks-you). A repo's own rules go in a second PreToolUse hook, which can
-import this one for `segments`, `simple_commands` and `deny` (see python/README.md#repo-guard-rules in lintel).
+import this one for `segments`, `simple_commands` and `deny` (see docs/gate.md#repo-guard-rules in lintel).
 """
 
 from __future__ import annotations
@@ -518,10 +518,10 @@ class Event(NamedTuple):
 
 def docs() -> str:
     """Where deny reasons point: the `docs` key of [gate] in the project's lintel.toml, else AGENTS.md's section."""
-    root = Path(os.environ["CLAUDE_PROJECT_DIR"] if "CLAUDE_PROJECT_DIR" in os.environ else ".")
     try:
+        root = Path(os.environ["CLAUDE_PROJECT_DIR"])  # Claude Code sets it for every hook
         gate = tomllib.loads((root / "lintel.toml").read_text()).get("gate", {})
-    except (OSError, ValueError):
+    except (KeyError, OSError, ValueError):
         return DEFAULT_DOCS
     value = gate.get("docs") if isinstance(gate, dict) else None
     return value if isinstance(value, str) and value else DEFAULT_DOCS

@@ -8,7 +8,7 @@
 #   ./scripts/check --<command>    a command the repo's lintel.toml names under [gate.commands]
 # The stub finds lintel (R6, R10), runs the owner checks from the lintel the base commit pinned, which the owner
 # already approved (gate/judge), then hands over to the pinned lintel's engine (gate/check).
-# lintel python/README.md#the-gate
+# lintel docs/gate.md#how-it-is-built
 set -euo pipefail
 unset GIT_DIR GIT_WORK_TREE GIT_PREFIX
 export GIT_NO_REPLACE_OBJECTS=1
@@ -16,7 +16,7 @@ ROOT="$(git rev-parse --show-toplevel)"
 cd "$ROOT"
 COMMON="$(git rev-parse --path-format=absolute --git-common-dir)"
 ZERO_RE='^0+$'
-die() { printf '%s\nSee lintel python/README.md#%s\n' "$1" "${2:-the-gate}"; exit "${3:-1}"; }
+die() { printf '%s\nSee lintel %s\n' "$1" "${2:-docs/gate.md#how-it-is-built}"; exit "${3:-1}"; }
 
 # A clean checkout of the pinned commit, at its own toplevel: anything else is not the approved lintel.
 pinned_lintel() {
@@ -29,7 +29,7 @@ pinned_lintel() {
 }
 
 pin="$(git ls-files -s -- .lint-config | awk '$1 == "160000" {print $2}')"
-[ -n "$pin" ] || die "This checkout pins no lintel (.lint-config is not a submodule in the index). Run: git submodule add https://github.com/bishalu/lintel .lint-config" upgrading-lintel
+[ -n "$pin" ] || die "This checkout pins no lintel (.lint-config is not a submodule in the index). Run: git submodule add https://github.com/bishalu/lintel .lint-config" docs/gate.md#upgrading-lintel
 LINTEL="$ROOT/.lint-config"
 main_lintel="$(dirname "$COMMON")/.lint-config"
 # --install fetches lintel only into a missing or empty .lint-config, so it never touches one that holds anything, and
@@ -43,11 +43,11 @@ if [ "${1:-}" = "--install" ] && unfetched "$LINTEL" && ! pinned_lintel "$main_l
 fi
 if ! pinned_lintel "$LINTEL" "$pin"; then
   if [ -n "$(ls -A "$LINTEL" 2>/dev/null)" ] || ! pinned_lintel "$main_lintel" "$pin"; then
-    die "lintel in .lint-config has edits, is not at the commit this checkout pins ($pin), or is missing, so its rules are not the approved ones. Run: git submodule update --init .lint-config (to upgrade lintel, check out the new commit there and stage .lint-config, as the owner)." upgrading-lintel
+    die "lintel in .lint-config has edits, is not at the commit this checkout pins ($pin), or is missing, so its rules are not the approved ones. Run: git submodule update --init .lint-config (to upgrade lintel, check out the new commit there and stage .lint-config, as the owner)." docs/gate.md#upgrading-lintel
   fi
   LINTEL="$main_lintel"
 fi
-[ -x "$LINTEL/gate/check" ] || die "lintel $pin has no gate/check, so it cannot run this stub. Pin lintel v0.3.0 or later." upgrading-lintel
+[ -x "$LINTEL/gate/check" ] || die "lintel $pin has no gate/check, so it cannot run this stub. Pin lintel v0.3.0 or later." docs/gate.md#upgrading-lintel
 
 # The judge: the lintel a commit's parent pinned, extracted from the submodule's objects (cached by pin), judges that
 # commit. A pin from before gate/judge (v0.2.x) runs its baseline_guard.py, and the stub adds the release check.
@@ -55,18 +55,18 @@ judge_dir() {
   local base_pin="$1" dir="$COMMON/lintel-judges/$1"
   if [ ! -f "$dir/.complete" ]; then
     git -C "$LINTEL" cat-file -e "$base_pin^{commit}" 2>/dev/null \
-      || die "The lintel commit $base_pin that judges this change is not in .lint-config's objects. Run: git -C .lint-config fetch origin, then retry." upgrading-lintel
+      || die "The lintel commit $base_pin that judges this change is not in .lint-config's objects. Run: git -C .lint-config fetch origin, then retry." docs/gate.md#upgrading-lintel
     rm -rf "$dir" && mkdir -p "$dir"
     git -C "$LINTEL" archive "$base_pin" | tar -x -C "$dir" && touch "$dir/.complete" \
-      || { rm -rf "$dir"; die "Could not extract lintel $base_pin to judge this change." upgrading-lintel; }
+      || { rm -rf "$dir"; die "Could not extract lintel $base_pin to judge this change." docs/gate.md#upgrading-lintel; }
   fi
   printf '%s\n' "$dir"
 }
 
 # published COMMIT: gate/judge's release check, for a base pin too old to have it. A pin none of COMMIT's parents holds
-# must be a v* tag on the .gitmodules URL; when that cannot be read it warns and passes.
+# must be a vMAJOR.MINOR.PATCH tag at .gitmodules' full URL; when that cannot be read it fails too.
 published() {
-  local commit="$1" new_pin url tags parent
+  local commit="$1" new_pin url parent
   new_pin="$(pin_of "$commit")"
   [ -n "$new_pin" ] || return 0
   for parent in $(git rev-list --parents -n1 "$commit" | cut -s -d' ' -f2-); do
@@ -74,12 +74,7 @@ published() {
   done
   url="$(git config -f <(git cat-file blob "$commit:.gitmodules" 2>/dev/null) submodule..lint-config.url 2>/dev/null || true)"
   [ -n "$url" ] || { echo "$(git rev-parse --short "$commit") pins lintel but .gitmodules names no URL for .lint-config."; return 1; }
-  if ! tags="$(GIT_TERMINAL_PROMPT=0 timeout 30 git ls-remote --tags -- "$url" 2>/dev/null)"; then
-    echo "Warning: could not reach $url, so lintel $new_pin is not confirmed as a published release (offline: not checked)."
-  elif ! awk -v pin="$new_pin" '$1 == pin && $2 ~ /^refs\/tags\/v[^\/]*(\^\{\})?$/ {found = 1} END {exit !found}' <<< "$tags"; then
-    echo "lintel $new_pin is not a published lintel release on $url (no v* tag there names it). Pin a released lintel."
-    return 1
-  fi
+  python3 -I "$LINTEL/python/published.py" "$url" "$new_pin"
 }
 
 # judge COMMIT BASE_PIN [V02_ARGS...]: run BASE_PIN's owner checks on COMMIT.
@@ -95,7 +90,7 @@ judge() {
     published "$commit" || [ "$rc" != 0 ] || rc=1
     return "$rc"
   else
-    die "lintel $(basename "$dir") has no gate/judge, so nothing approved can judge this change. Fetch lintel and pin a release." upgrading-lintel
+    die "lintel $(basename "$dir") has no gate/judge, so nothing approved can judge this change. Fetch lintel and pin a release." docs/gate.md#upgrading-lintel
   fi
 }
 
@@ -105,6 +100,7 @@ pin_of() { git rev-parse -q --verify "$1:.lint-config" 2>/dev/null || true; }
 case "${1:-}" in
   --install|--sync-guard|--help) exec "$LINTEL/gate/check" "$@" ;;
   --pre-push)
+    "$LINTEL/gate/preflight.sh" || exit 1  # before the judge, which needs these tools too
     refs=""
     [ -t 0 ] || refs="$(cat)"
     if [ -z "$refs" ] && [ -n "${PRE_COMMIT_TO_REF:-}" ]; then
@@ -114,7 +110,7 @@ case "${1:-}" in
     while read -r _ local_sha _ _; do
       [ -n "$local_sha" ] && ! [[ "$local_sha" =~ $ZERO_RE ]] || continue
       pushed="$(git rev-list --reverse --topo-order --parents "$local_sha" --not --remotes)" \
-        || die "Could not list the commits this push carries (the git error is above). Often: git fetch, then retry." owner-approval
+        || die "Could not list the commits this push carries (the git error is above). Often: git fetch, then retry." python/README.md#owner-approval
       while read -r commit parents; do
         [ -n "$commit" ] || continue
         # Gated: it has scripts/check, or removes it from a parent that had it (turning the gate off is an owner
@@ -125,15 +121,16 @@ case "${1:-}" in
         base_pin=""
         for parent in $parents; do base_pin="$(pin_of "$parent")"; [ -z "$base_pin" ] || break; done
         [ -n "$base_pin" ] || base_pin="$(pin_of "$commit")"
-        [ -n "$base_pin" ] || die "$(git rev-parse --short "$commit") has scripts/check but pins no lintel." upgrading-lintel
+        [ -n "$base_pin" ] || die "$(git rev-parse --short "$commit") has scripts/check but pins no lintel." docs/gate.md#upgrading-lintel
         first="${parents%% *}"; [ -n "$first" ] || first="$(git hash-object -t tree /dev/null)"
         judge "$commit" "$base_pin" --base "$first" --head "$commit" \
-          || die "lintel's owner checks refused $(git rev-parse --short "$commit") (above). Fix it in a new commit, or have the owner push it with LINTEL_OWNER=1." owner-approval
+          || die "lintel's owner checks refused $(git rev-parse --short "$commit") (above). Fix it in a new commit, or have the owner push it with LINTEL_OWNER=1." python/README.md#owner-approval
       done <<< "$pushed"
     done <<< "$refs"
     exec "$LINTEL/gate/check" "$@" <<< "$refs"
     ;;
   "")
+    "$LINTEL/gate/preflight.sh" || exit 1
     if git rev-parse -q --verify HEAD >/dev/null; then
       parents=(-p HEAD)
       merge_head="$(git rev-parse --git-path MERGE_HEAD)"
@@ -143,7 +140,7 @@ case "${1:-}" in
       base_pin="$(pin_of HEAD)"
       [ -n "$base_pin" ] || base_pin="$pin"  # adopting lintel: no approved lintel yet, so the new one judges
       judge "$snapshot" "$base_pin" --base HEAD --head "$snapshot" \
-        || die "lintel's owner checks refused the staged changes (above). Fix the code; changing what the gate accepts needs the owner (LINTEL_OWNER=1)." owner-approval
+        || die "lintel's owner checks refused the staged changes (above). Fix the code; changing what the gate accepts needs the owner (LINTEL_OWNER=1)." python/README.md#owner-approval
     fi
     exec "$LINTEL/gate/check"
     ;;
