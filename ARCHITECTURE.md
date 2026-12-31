@@ -148,8 +148,8 @@ Who owns each domain, who was competing for it as shipped, and what was done.
 | UI and UX review | `web-design-guidelines` | Vercel `web-design-guidelines` against `ce-code-review` and `ce-polish` | Narrowed to explicit request or delegation |
 | Security review | `differential-review` | ToB `differential-review`, `audit-context-building`, `sharp-edges` | Gated on named surfaces. `audit-context-building` (manual) and `sharp-edges` (reframed as a misuse-resistance question) were dropped in 2026-12, with the rest of the research-grade ToB plugins |
 | Static analysis | none installed | ToB `semgrep`, `codeql` | Installed narrowed, `codeql` manual, then the plugin was dropped in 2026-12: about one use each. One `/plugin install` away |
-| Dependency and supply chain | `supply-chain-risk-auditor` | none | Unmodified. The router keeps it out of the feature lifecycle |
-| Git, PR, CI | `ce-commit*`, `ce-babysit-pr`, `ce-resolve-pr-feedback` | ToB `gh-cli`, `git-cleanup`, `github-triage`; Cursor `fix-ci`, `loop-on-ci`, `new-branch-and-pr` | Excluded |
+| Dependency and supply chain | `supply-chain-risk-auditor` | none | Description shortened. The router keeps it out of the feature lifecycle |
+| Git, PR, CI | `ce-commit-push-pr`, `ce-babysit-pr`, `ce-resolve-pr-feedback` | ToB `gh-cli`, `git-cleanup`, `github-triage`; Cursor `fix-ci`, `loop-on-ci`, `new-branch-and-pr` | Excluded |
 | Deployment | Vercel MCP server | Vercel `deploy-to-vercel`, `vercel-cli-with-tokens`, `vercel-optimize`; AWS `launch-with-aws` | Deploy skills excluded, the MCP already owns it. `vercel-optimize` demoted to manual, then dropped in 2026-12. `launch-with-aws` removed in the AWS trim |
 | Infrastructure as code | `ce-work` plus `terraform-style-guide` | HashiCorp `terraform-style-guide`; AWS `aws-cdk`, `aws-cloudformation` | The style guide lost its review verb. The AWS IaC skills were dropped, this environment uses Terraform |
 | Python tooling | `ce-work` | ToB `modern-python` | Installed as a passive overlay, then dropped in 2026-12: it overlapped the owner's own Python lint and repo-template rules |
@@ -157,7 +157,7 @@ Who owns each domain, who was competing for it as shipped, and what was done.
 | Design rationale | `ce-explain` | Cursor `why` | `why` went manual-only upstream and is installed that way, for `/why`. `ce-explain` explains how and why something has its current shape from evidence, so it owns the question when nobody types `/why` |
 | CLI design | `cli-for-agents` | nothing | New domain |
 | Prose editing | `ce-noslop` | Cursor `unslop` | `unslop` went manual-only upstream and is installed that way, for `/unslop`. `ce-noslop` owns rewriting prose free of AI tells |
-| Documentation style | `technical-writing` | nothing | Manual by design. Decides the document mode and how its sentences address the reader, where `ce-noslop` removes the tells. This README was written against both |
+| Documentation style | `technical-writing` | nothing | Manual by design. Decides the document mode and how its sentences address the reader, where `ce-noslop` removes the tells. This repo's README was written against both |
 
 ## Installation strategy
 
@@ -183,17 +183,15 @@ outside the plugin. So the selected plugins are rebuilt into `build/marketplace/
 hand-edited. The AWS plugin starts a server with `@latest`, so the build swaps in a fixed
 version, and it refuses any plugin that starts an unpinned one.
 
-**No hook ships, and unattended work is opt-in.** The milestone driver
+**This repo adds no hook of its own, and unattended work is opt-in.** The AWS plugin keeps the hook
+AWS ships, which blocks commands that would print a secret. The milestone driver
 (`milestone-supervisor`), sandbox dispatch (`dispatch-sandbox-agents`) and its CE gate, a
 `PreToolUse` hook on Bash that holds sandboxed runs to the lifecycle at launch, during the
 run and at merge, are R&D: they live in [skills-rnd](https://github.com/bishalu/skills-rnd)
 and a project links them, and registers the gate in its own `.claude/settings.local.json`,
 when it wants them. A skill advises; a hook refuses, so neither arrives as a side effect of
-installing this stack. `scripts/retire-settings.py` takes back the gate hook, the driver
-rule, the `.milestones/` edit rules, the `agent-sandbox` launch verbs and the auto-mode line
-earlier releases wrote globally (`src/settings-retired.json`), only while they are still what
-the stack wrote, and before the gate's script can go: `build.py` runs it before it deletes
-the install's `build/`, `install.sh` before it removes a link.
+installing this stack. [UPDATING.md](UPDATING.md#hooks) covers
+what happens to the ones earlier releases installed.
 
 Nothing under `upstream/` is ever modified. Every edit is in `curation.json`, applied at
 build time, and listed in [DEVIATIONS.md](DEVIATIONS.md).
@@ -203,15 +201,15 @@ build time, and listed in [DEVIATIONS.md](DEVIATIONS.md).
 The stack was built to stop two owners running at once. Running it found the opposite
 failure and it is just as bad.
 
-On "our Bedrock summariser returns incomplete answers", the Claude Code built-in
-`claude-api` skill fired and no lifecycle owner did, four runs out of four. A knowledge
+On two prompts about a Bedrock summariser, the Claude Code built-in `claude-api` skill fired
+and no lifecycle owner did, four runs out of four. A knowledge
 skill had claimed the prompt and the phase went unowned.
 
 Putting the rule in the router was not enough. The router is itself a skill, so on the
 runs where a reference skill won the selection the router lost it too, and the invariant
 never loaded. The rule had to live in `~/.claude/CLAUDE.md`, which is always in context,
-before it held: 0/4 to 3/3 on that case, and 1/2 to 3/3 on "the settings page feels slow,
-why", with the trivial-edit negatives still firing nothing.
+before it held. The first prompt has had an owner in every stored run since. The second
+still sometimes gets none, and [ROUTING-EVAL.md](ROUTING-EVAL.md) has the counts.
 
 So the global rule carries five lines and the router carries the rest. The split is not
 stylistic. Anything that has to work when routing goes wrong cannot live in a skill that

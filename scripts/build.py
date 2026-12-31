@@ -8,8 +8,9 @@
 Never writes to upstream/. Never writes to ~/.claude/plugins/cache. The new build is written
 to build.tmp/ and swapped in when it is complete, so a build that fails leaves build/ alone.
 """
-import argparse, hashlib, json, os, shutil, subprocess, sys
+import argparse, glob, hashlib, json, os, re, shutil, subprocess, sys
 
+from json_file import read_object
 from skill_frontmatter import split_frontmatter
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -157,7 +158,7 @@ def build_native(key):
 
 
 def server_files(plugin_dir):
-    return [os.path.join(plugin_dir, n) for n in (".mcp.json", "mcp.json")
+    return [os.path.join(plugin_dir, n) for n in (".mcp.json", "mcp.json", "plugin.json")
             if os.path.isfile(os.path.join(plugin_dir, n))]
 
 
@@ -179,9 +180,15 @@ def refuse_unpinned_servers():
     """No built plugin may start a server from whatever release is newest that day."""
     for dp, _, _ in os.walk(BUILD):
         for path in server_files(dp):
-            if "@latest" in open(path, encoding="utf-8").read():
-                sys.exit(f"FATAL: {os.path.relpath(path, BUILD)} starts a server with @latest. Pin it with "
-                         "serverPins in curation.json.")
+            top = read_object(path)
+            servers = top.get("mcpServers", {} if path.endswith("plugin.json") else top)
+            for name, server in servers.items() if isinstance(servers, dict) else ():
+                words = [str(w) for w in (server.get("command", ""), *server.get("args", []))]
+                fetches = os.path.basename(words[0]) in ("uvx", "uv", "npx", "npm", "pnpm", "bunx", "pipx")
+                if any("@latest" in w for w in words) or (
+                        fetches and not any(re.search(r"(==|[^/]@)v?\d", w) for w in words[1:])):
+                    sys.exit(f"FATAL: {os.path.relpath(path, BUILD)} starts the server {name} without a fixed version. "
+                             "Pin it with serverPins in curation.json.")
 
 
 # ---------------------------------------------------------------- forked ToB marketplace
@@ -222,6 +229,10 @@ def build_fork(key):
             inventory.append(dict(name=sname, vendor=key, cls=s.get("class", p["class"]), domain=p["domain"],
                                   install=f"forked plugin {pname} → local marketplace",
                                   modified=bool(s.get("frontmatter"))))
+        for sname in keep or ():
+            if sname not in p.get("skills", {}):
+                inventory.append(dict(name=sname, vendor=key, cls=p["class"], domain=p["domain"],
+                                      install=f"forked plugin {pname} → local marketplace", modified=False))
         if not p.get("skills"):
             inventory.append(dict(name=pname + " (commands only)", vendor=key, cls=p["class"],
                                   domain=p["domain"], install=f"forked plugin {pname} → local marketplace",
@@ -250,17 +261,14 @@ def build_fork(key):
                                    new=pd, reason=p.get("pluginDescriptionReason", ""), cls=p["class"]))
         entries.append(e)
     # Claude Code caches a plugin by version, so an edited fork at an unchanged version
-    # is never re-copied. Fingerprint every file the model's listing is built from (each
-    # SKILL.md, plugin command and plugin workflow); install.sh reinstalls only the plugins
-    # whose fingerprint moved.
+    # is never re-copied. Fingerprint every file, so a changed hook or reference reaches the
+    # user too; install.sh reinstalls only the plugins whose fingerprint moved.
     for pname in cfg["plugins"]:
         h = hashlib.sha256()
         pdir = os.path.join(mkt, "plugins", pname)
         for dp, _, files in sorted(os.walk(pdir)):
-            rel = os.path.relpath(dp, pdir).split(os.sep)
             for f in sorted(files):
-                if (f in ("SKILL.md", ".mcp.json") or (rel == ["commands"] and f.endswith(".md"))
-                        or (rel == ["workflows"] and f.endswith(".js"))):
+                if f != ".provenance.json" and os.path.isfile(os.path.join(dp, f)):
                     h.update(os.path.relpath(os.path.join(dp, f), pdir).encode() + b"\0")
                     h.update(open(os.path.join(dp, f), "rb").read())
         plugins.append(dict(plugin=pname, marketplace=cfg["marketplaceName"], dir=cfg["buildDir"],
@@ -286,7 +294,8 @@ def build_fork(key):
         f"[{SOURCES[key]['repo']}]({SOURCES[key]['url']}) at commit `{head}`, "
         f"by {SOURCES[key]['authors']}, licensed {SOURCES[key]['license']}.\n\n"
         "Changes from upstream are limited to SKILL.md frontmatter (`description`, "
-        "`disable-model-invocation`), the removal of non-runtime `evals/` and `tests/` "
+        "`disable-model-invocation`), a plugin's own description, the version of the server a "
+        "plugin starts, the removal of non-runtime `evals/` and `tests/` "
         "directories, and where noted the removal of skills this environment does not use. "
         "Every change is listed in ../../DEVIATIONS.md. Skill bodies are unmodified.\n\n"
         f"This fork inherits {SOURCES[key]['license']}.\n")
@@ -299,9 +308,9 @@ def build_fork(key):
 # stack entirely, unversioned, until someone asked whether they were tracked.
 LOCAL_META = {
     "engineering-router": dict(cls="PASSIVE", domain="routing"),
-    "verify-site":        dict(cls="ACTIVE",  domain="verification"),
-    "design-transfer":    dict(cls="ACTIVE",  domain="design"),
-    "mc":                 dict(cls="ACTIVE",  domain="decisions as multiple choice"),
+    "verify-site":        dict(cls="CONDITIONAL", domain="verification"),
+    "design-transfer":    dict(cls="CONDITIONAL", domain="design"),
+    "mc":                 dict(cls="CONDITIONAL", domain="decisions as multiple choice"),
     "code-review":        dict(cls="CONDITIONAL", domain="code review (forwards to ce-code-review)"),
     "correct":            dict(cls="MANUAL", domain="repeated agent mistakes into checks"),
 }
@@ -314,10 +323,23 @@ def build_local():
         if not os.path.isfile(os.path.join(d, "SKILL.md")):
             continue
         copytree(d, os.path.join(BUILD, "skills", name))
-        meta = LOCAL_META.get(name, dict(cls="ACTIVE", domain="uncategorised"))
+        meta = LOCAL_META.get(name, dict(cls="CONDITIONAL", domain="uncategorised"))
         inventory.append(dict(name=name, vendor="this repo", cls=meta["cls"],
                               domain=meta["domain"],
                               install="local skill -> ~/.claude/skills", modified=False))
+
+def refuse_unknown_owners():
+    """This repo's skills name Compound Engineering's skills. Stop when one is gone from the pinned version."""
+    built = {os.path.basename(os.path.dirname(f)) for f in
+             glob.glob(os.path.join(BUILD, CURATION["compound-engineering"]["buildDir"], "**", "skills", "*", "SKILL.md"),
+                       recursive=True)}
+    for path in sorted(glob.glob(os.path.join(ROOT, "src", "**", "*.md"), recursive=True)):
+        with open(path) as f:
+            named = set(re.findall(r"`(?:compound-engineering:)?(ce-[a-z-]+[a-z]|lfg)`", f.read()))
+        if named - built:
+            sys.exit(f"{os.path.relpath(path, ROOT)} names {', '.join(sorted(named - built))}, which the pinned "
+                     "Compound Engineering does not have. Update that file, then build again.")
+
 
 def containers_mounting_build():
     """Running containers with a bind mount under build/, as [(name, source), ...].
@@ -428,10 +450,14 @@ def main():
             if SOURCES[key]["install"] == how:
                 build_one(key)
     refuse_unpinned_servers()
+    refuse_unknown_owners()
 
     json.dump({"inventory": inventory, "deviations": deviations},
               open(os.path.join(BUILD, "build-report.json"), "w"), indent=2)
     json.dump(plugins, open(os.path.join(BUILD, "plugins.json"), "w"), indent=2)
+    # The docs describe this build, so a build they cannot be written for is not swapped in.
+    if subprocess.call([sys.executable, os.path.join(ROOT, "scripts", "render-docs.py"), BUILD]) != 0:
+        sys.exit("refusing to swap the build in: render-docs.py failed")
     retire_before_rebuild()
     swap_in()
     if args.write_pins:

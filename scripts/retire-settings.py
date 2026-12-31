@@ -115,6 +115,7 @@ def retire_lists(settings: dict, retired: dict, homes: set[str], supervisor_live
 
 
 def write(target: pathlib.Path, settings: dict) -> None:
+    target = target.resolve()   # a link into a dotfiles repo stays a link
     fd, tmp = tempfile.mkstemp(dir=target.parent, prefix=".settings.", suffix=".json")
     try:
         with os.fdopen(fd, "w") as f:

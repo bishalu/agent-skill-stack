@@ -25,7 +25,7 @@ import json, os, sys
 home = os.environ["CLAUDE_CONFIG_DIR"]
 args = sys.argv[1:]
 def edit(name, change):
-    path = os.path.join(home, "plugins", name)
+    path = os.path.join(home, name)
     os.makedirs(os.path.dirname(path), exist_ok=True)
     data = json.load(open(path)) if os.path.exists(path) else {}
     change(data)
@@ -36,17 +36,21 @@ if args[:3] == ["plugin", "marketplace", "add"]:
     local = os.path.isfile(manifest)
     name = json.load(open(manifest))["name"] if local else "compound-engineering-plugin"
     source = {"source": "directory", "path": path} if local else {"source": "github", "repo": path}
-    edit("known_marketplaces.json", lambda d: d.update({name: {"source": source}}))
+    edit("plugins/known_marketplaces.json", lambda d: d.update({name: {"source": source}}))
 elif args[:3] == ["plugin", "marketplace", "remove"]:
-    edit("known_marketplaces.json", lambda d: d.pop(args[3]))
+    edit("plugins/known_marketplaces.json", lambda d: d.pop(args[3]))
 elif args[:2] == ["plugin", "install"]:
-    if args[2] in os.environ.get("FAKE_FAIL", "").split():
+    if args[2] in (os.environ.get("FAKE_FAIL", "") + " " + os.environ.get("FAKE_FAIL_INSTALL", "")).split():
         sys.exit(1)
-    edit("installed_plugins.json", lambda d: d.setdefault("plugins", {}).update({args[2]: [{}]}))
+    edit("plugins/installed_plugins.json", lambda d: d.setdefault("plugins", {}).update({args[2]: [{}]}))
+    edit("settings.json", lambda d: d.setdefault("enabledPlugins", {}).update({args[2]: True}))
+elif args[:2] == ["plugin", "disable"]:
+    edit("settings.json", lambda d: d["enabledPlugins"].update({args[2]: False}))
 elif args[:2] == ["plugin", "uninstall"]:
     if args[2] in os.environ.get("FAKE_FAIL", "").split():
         sys.exit(1)
-    edit("installed_plugins.json", lambda d: d.setdefault("plugins", {}).pop(args[2], None))
+    edit("plugins/installed_plugins.json", lambda d: d.setdefault("plugins", {}).pop(args[2], None))
+    edit("settings.json", lambda d: d.setdefault("enabledPlugins", {}).pop(args[2], None))
 elif args[:2] == ["plugin", "list"]:
     path = os.path.join(home, "plugins", "installed_plugins.json")
     print("\n".join(json.load(open(path))["plugins"]) if os.path.exists(path) else "")
@@ -76,9 +80,9 @@ class Machine(NamedTuple):
     home: Path
     env: dict[str, str]
 
-    def run(self, script: str, *args: str, fail: str = "") -> subprocess.CompletedProcess[str]:
+    def run(self, script: str, *args: str, fail: str = "", fail_install: str = "") -> subprocess.CompletedProcess[str]:
         return subprocess.run(["bash", str(self.root / "scripts" / script), *args], capture_output=True, text=True,
-                              check=False, env={**self.env, "FAKE_FAIL": fail})
+                              check=False, env={**self.env, "FAKE_FAIL": fail, "FAKE_FAIL_INSTALL": fail_install})
 
     def install(self, *args: str) -> str:
         run = self.run("install.sh", *args)
@@ -118,7 +122,8 @@ def machine(tmp_path: Path) -> Machine:
 
 def lived_in(home: Path) -> None:
     """A folder someone already uses: their settings, notes, a skill of their own, and a link we also ship."""
-    write_json(home / "settings.json", {"theme": "dark", "skillOverrides": {"doctor": "off"}})
+    write_json(home / "settings.json", {"theme": "dark", "skillOverrides": {"doctor": "off"},
+                                        "enabledPlugins": {"keep-me@elsewhere": True}})
     (home / "CLAUDE.md").write_text("# My notes\n\nkeep this\n", encoding="utf-8")
     (home / "skills" / "mc").mkdir(parents=True)
     (home / "skills" / "mc" / "SKILL.md").write_text("mine\n", encoding="utf-8")
@@ -153,18 +158,99 @@ def test_edits_made_after_the_install_survive(machine: Machine) -> None:
         f.write("\nadded later\n")
     out = machine.uninstall()
     assert read_object(machine.home / "settings.json") == {
-        "theme": "light", "skillOverrides": {"doctor": "off", "grilling": "on"}}
+        "theme": "light", "enabledPlugins": {"keep-me@elsewhere": True}, "skillOverrides": {"doctor": "off", "grilling": "on"}}
     assert (machine.home / "CLAUDE.md").read_text(encoding="utf-8") == "# My notes\n\nkeep this\n\nadded later\n"
     assert "kept skillOverrides grilling: on, which you changed" in out
 
 
 def test_a_plugin_you_already_had_stays_and_its_marketplace_goes_back(machine: Machine) -> None:
     github = {"source": {"source": "github", "repo": "EveryInc/compound-engineering-plugin"}}
+    write_json(machine.home / "settings.json", {"enabledPlugins": {CE: False}})
     write_json(machine.home / "plugins" / "installed_plugins.json", {"plugins": {CE: [{}]}})
     write_json(machine.home / "plugins" / "known_marketplaces.json", {"compound-engineering-plugin": github})
     before = snapshot(machine.home)
     machine.install()
     machine.uninstall()
+    assert snapshot(machine.home) == before
+
+
+@pytest.mark.parametrize("installs", [1, 2])
+def test_your_plugin_comes_back_when_a_reinstall_lost_it(machine: Machine, installs: int) -> None:
+    write_json(machine.home / "settings.json", {"enabledPlugins": {CE: True}})
+    write_json(machine.home / "plugins" / "installed_plugins.json", {"plugins": {CE: [{}]}})
+    before = snapshot(machine.home)["plugins/installed_plugins.json"]
+    for _ in range(installs):
+        assert machine.run("install.sh", fail_install=CE).returncode == 1
+    assert CE not in read_object(machine.home / "plugins" / "installed_plugins.json")["plugins"]
+    assert f"reinstalled your own {CE}" in machine.uninstall()
+    assert snapshot(machine.home)["plugins/installed_plugins.json"] == before
+
+
+def test_a_plugin_you_switched_off_stays_off_through_an_update(machine: Machine) -> None:
+    machine.install()
+    settings = read_object(machine.home / "settings.json")
+    settings["enabledPlugins"][FORK] = False
+    write_json(machine.home / "settings.json", settings)
+    plugins = machine.root / "build" / "plugins.json"
+    plugins.write_text(plugins.read_text(encoding="utf-8").replace('"1"', '"2"'), encoding="utf-8")
+    assert "differential-review left switched off" in machine.install()
+    assert read_object(machine.home / "settings.json")["enabledPlugins"] == {CE: True, FORK: False}
+
+
+def test_settings_you_had_already_chosen_stay_yours(machine: Machine) -> None:
+    mine = {"code-review": "user-invocable-only", "init": "name-only"}
+    write_json(machine.home / "settings.json", {"skillOverrides": mine})
+    machine.install()
+    assert read_object(machine.home / "settings.json")["skillOverrides"]["code-review"] == "user-invocable-only"
+    machine.uninstall()
+    assert read_object(machine.home / "settings.json") == {"skillOverrides": mine}
+
+
+@pytest.mark.parametrize("installs", [1, 2])
+def test_lines_you_add_inside_the_routing_block_are_kept(machine: Machine, installs: int) -> None:
+    machine.install()
+    path = machine.home / "CLAUDE.md"
+    end = "<!-- agent-skill-stack:end -->"
+    path.write_text(path.read_text(encoding="utf-8").replace(end, f"- my rule\n\n## Mine\n\ntext\n{end}"), encoding="utf-8")
+    for _ in range(installs - 1):
+        machine.install()
+    machine.uninstall()
+    assert path.read_text(encoding="utf-8") == "- my rule\n\n## Mine\n\ntext\n"
+
+
+def test_a_linked_settings_file_stays_a_link(machine: Machine, tmp_path: Path) -> None:
+    dotfiles = tmp_path / "dotfiles" / "settings.json"
+    write_json(dotfiles, {"theme": "dark"})
+    machine.home.mkdir(parents=True)
+    (machine.home / "settings.json").symlink_to(dotfiles)
+    machine.install()
+    assert "skillOverrides" in read_object(dotfiles)
+    machine.uninstall()
+    assert (machine.home / "settings.json").is_symlink()
+    assert read_object(dotfiles) == {"theme": "dark"}
+
+
+def test_a_skill_an_older_install_moved_comes_back(machine: Machine) -> None:
+    for stamp, text in (("20260801000000", "older"), ("20260901000000", "mine")):
+        moved = machine.home / "skills-archive" / f"mc.pre-stack.{stamp}"
+        moved.mkdir(parents=True)
+        (moved / "SKILL.md").write_text(text, encoding="utf-8")
+    (machine.home / ".agent-skill-stack-source").write_text(str(machine.root), encoding="utf-8")
+    machine.install()
+    machine.uninstall()
+    assert (machine.home / "skills" / "mc" / "SKILL.md").read_text(encoding="utf-8") == "mine"
+    assert [p.name for p in (machine.home / "skills-archive").iterdir()] == ["mc.pre-stack.20260801000000"]
+
+
+def test_a_checkout_that_moved_is_relinked_and_still_undone(machine: Machine) -> None:
+    lived_in(machine.home)
+    before = snapshot(machine.home)
+    machine.install()
+    moved = machine._replace(root=machine.root.rename(machine.root.with_name("it's moved")))
+    moved.install()
+    assert (machine.home / "skills" / "mc").resolve() == moved.root / "build" / "skills" / "mc"
+    assert FORK in read_object(machine.home / "plugins" / "installed_plugins.json")["plugins"]
+    moved.uninstall()
     assert snapshot(machine.home) == before
 
 

@@ -76,9 +76,9 @@ in their provenance records. The rest of this repo is unaffected.
 [cursor/plugins](https://github.com/cursor/plugins) by Cursor, with per-plugin authors.
 MIT.
 
-Four skills vendored, and a fifth, `correct`, kept in `src/correct`. `cli-for-agents` is
-Cursor's, under `cli-for-agent/`. `unslop`, `why`, `technical-writing` and `correct`
-come from the `pstack` plugin, copyright 2026 Lauren Tan. `unslop` edited this README,
+Five skills vendored, and a sixth, `correct`, kept in `src/correct`. `cli-for-agents` is
+Cursor's, under `cli-for-agent/`. `unslop`, `why`, `technical-writing`, `in-your-own-words` and
+`correct` come from the `pstack` plugin, copyright 2026 Lauren Tan. `unslop` edited this README,
 which is the most direct credit I can give it. `correct` is unchanged except for a
 "Local substitutions" section at the end.
 
@@ -98,13 +98,13 @@ The published practices behind `dispatch-sandbox-agents` are credited in
 
 The curation manifest, the build and install scripts, the `engineering-router` skill,
 the routing eval harness and corpus, the fixture repo, and the documentation. MIT, see
-[LICENSE](LICENSE). That is the only original content here.
+[LICENSE](LICENSE).
 
 ## What this repository distributes
 
-Nothing upstream. `upstream/` and `build/` are both gitignored, so no skill body,
-reference file, script, agent, or hook from any upstream source is published here. What
-you clone is the curation manifest, the build and install scripts, the router, the eval
+One upstream skill: `src/correct`, by Lauren Tan, MIT, with its license beside it.
+`upstream/` and `build/` are both gitignored, so nothing else from an upstream source is
+published here, apart from the descriptions quoted in `DEVIATIONS.md`. The rest of what you clone is the curation manifest, the build and install scripts, the router, the eval
 harness and corpus, and the documentation. `scripts/sync.sh` fetches the upstream
 sources onto your own machine at build time.
 
@@ -117,8 +117,7 @@ every forked marketplace it produces. If you redistribute your build output, tho
 travel with it.
 
 `DEVIATIONS.md` quotes upstream `description` strings next to the replacements. That is
-the statement of changes those licences ask for, and it is the only upstream text in the
-repo.
+the statement of changes those licences ask for.
 
 ## Licence summary
 
@@ -132,6 +131,8 @@ repo.
 | Vendored HashiCorp skills | **MPL 2.0** | HashiCorp |
 | Forked Trail of Bits plugins (`build/marketplace/`) | **CC BY-SA 4.0** | Trail of Bits |
 | Forked AWS plugin (`build/marketplace-aws/`) | Apache 2.0 | Amazon Web Services |
+| Vendored Anthropic skill | Apache 2.0 | Anthropic |
+| `src/correct` | MIT | Lauren Tan |
 | Everything else | MIT | this repo |
 
 ## Anthropic

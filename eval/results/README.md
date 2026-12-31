@@ -2,8 +2,8 @@
 
 Every file here is the output of `eval/run-eval.py`, kept as evidence rather than
 summary. Each holds the prompt, the accept and forbid lists, and the exact skills that
-fired on every run, so any claim in [ROUTING-EVAL.md](../../ROUTING-EVAL.md) can be
-checked against the raw observation.
+fired on every run, so most claims in [ROUTING-EVAL.md](../../ROUTING-EVAL.md) can be
+checked against the raw observation. A few early re-runs of single cases were not kept.
 
 `rescore.py` reads these back and re-scores them without spending anything, which is how several early "failures" turned out to be bad
 expectations rather than bad routing.
@@ -41,5 +41,5 @@ python3 eval/run-eval.py --runs 2                    # corpus
 python3 eval/run-eval.py --corpus eval/regression-reworded.jsonl --runs 2
 ```
 
-Roughly 100 headless sessions and about $12 on Opus. Use `--case` or `--tag` while
+138 sessions in total. The stored sweeps cost between $0.16 and $0.25 a session. Use `--case` or `--tag` while
 iterating.

@@ -20,7 +20,7 @@ The five classes fail in different directions, so they are tested differently. A
 
 Consolidation means one owner per phase. Three case shapes test it.
 
-**Collision cases** are written so two owners *would* both fit. `pr-hides-a-bug` says "this branch introduces a bug somewhere, review it and find it", which is a review request and a debugging request in one sentence. `take-a-look-at-my-changes` is ambiguous enough to reach any reviewer. `fallback-secret` sits between debugging, review, and three security specialists. Each accepts several owners and fails on more than one.
+**Collision cases** are written so two owners *would* both fit. `pr-hides-a-bug` says "this branch introduces a bug somewhere, review it and find it", which is a review request and a debugging request in one sentence. `take-a-look-at-my-changes` is ambiguous enough to reach any reviewer. `fallback-secret` sits between debugging, review, and the security specialists. Each accepts several owners and fails on more than one.
 
 **Bare-trigger negatives** use the exact phrasing the excluded competitors advertise. `review-pr-bare` is the literal words "review this PR", which upstream Pocock `code-review`, Trail of Bits `differential-review`, Cursor `review-and-ship` and the Vercel pair all claimed before curation. It forbids every one of them.
 
@@ -40,7 +40,7 @@ Both passive failures found here were caught by test 1 while tests 2 and 3 staye
 
 ## Coverage by skill
 
-Counted from `eval/corpus.jsonl` and `eval/regression-reworded.jsonl` (69 cases), with fire counts observed across the 104 sessions in the two latest sweeps.
+Counted from `eval/corpus.jsonl` and `eval/regression-reworded.jsonl` (69 cases), with fire counts observed across the 73 sessions in the two latest sweeps (December 2026, on the pins of that time).
 
 ### Passive
 
@@ -48,13 +48,14 @@ Wants a require, several forbids, and a neighbour case.
 
 | Skill | Source | Required by | Forbidden by | Allowed in | Times fired |
 | --- | --- | --- | --- | --- | --- |
-| `amazon-bedrock` | aws | 0 | 0 | 2 | 2 |
+| `amazon-bedrock` | aws | 0 | 0 | 2 | 1 |
 | `aws-iam` | aws | 0 | 0 | 1 | 0 |
-| `aws-sdk-usage` | aws | 1 | 3 | 4 | 4 |
+| `aws-sdk-usage` | aws | 1 | 3 | 4 | 2 |
+| `aws-secrets-manager` | aws | 0 | 0 | 0 | 0 |
 | `aws-storage` | aws | 0 | 0 | 0 | 0 |
-| `engineering-router` | this repo | 0 | 3 | 66 | 68 |
-| `react-best-practices` | vercel | 2 | 12 | 8 | 14 |
-| `terraform-style-guide` | hashicorp | 0 | 3 | 3 | 4 |
+| `engineering-router` | this repo | 0 | 3 | 66 | 42 |
+| `react-best-practices` | vercel | 2 | 12 | 8 | 6 |
+| `terraform-style-guide` | hashicorp | 0 | 3 | 3 | 1 |
 
 ### Conditional
 
@@ -62,23 +63,23 @@ Wants a require on its precondition and a forbid on the near miss.
 
 | Skill | Source | Required by | Forbidden by | Allowed in | Times fired |
 | --- | --- | --- | --- | --- | --- |
-| `better-layout` | jakubkrehel | 1 | 4 | 1 | 0 |
-| `better-typography` | jakubkrehel | 1 | 5 | 0 | 0 |
-| `cli-for-agents` | cursor | 1 | 0 | 0 | 2 |
-| `codebase-design` | mattpocock | 2 | 1 | 8 | 6 |
-| `composition-patterns` | vercel | 2 | 5 | 8 | 4 |
-| `diagnosing-bugs` | mattpocock | 2 | 21 | 0 | 4 |
-| `differential-review` | trailofbits | 2 | 13 | 6 | 4 |
-| `domain-modeling` | mattpocock | 3 | 6 | 3 | 4 |
-| `frontend-design` | frontend-design | 0 | 0 | 4 | 2 |
-| `react-view-transitions` | vercel | 1 | 0 | 0 | 2 |
-| `refactor-module` | hashicorp | 1 | 0 | 1 | 2 |
-| `research` | mattpocock | 1 | 4 | 0 | 0 |
-| `supply-chain-risk-auditor` | trailofbits | 2 | 0 | 1 | 4 |
-| `tdd` | mattpocock | 2 | 0 | 4 | 4 |
-| `terraform-test` | hashicorp | 1 | 0 | 1 | 2 |
-| `web-design-guidelines` | vercel | 2 | 8 | 6 | 4 |
-| `writing-for-agents` | mattpocock | 3 | 3 | 0 | 0 |
+| `better-layout` | jakubkrehel | 1 | 4 | 1 | 1 |
+| `better-typography` | jakubkrehel | 1 | 5 | 0 | 1 |
+| `cli-for-agents` | cursor | 1 | 0 | 0 | 1 |
+| `codebase-design` | mattpocock | 2 | 1 | 8 | 3 |
+| `composition-patterns` | vercel | 2 | 5 | 8 | 2 |
+| `diagnosing-bugs` | mattpocock | 2 | 21 | 0 | 2 |
+| `differential-review` | trailofbits | 2 | 13 | 6 | 2 |
+| `domain-modeling` | mattpocock | 3 | 6 | 3 | 3 |
+| `frontend-design` | frontend-design | 0 | 0 | 4 | 0 |
+| `react-view-transitions` | vercel | 1 | 0 | 0 | 1 |
+| `refactor-module` | hashicorp | 1 | 0 | 1 | 1 |
+| `research` | mattpocock | 1 | 4 | 0 | 1 |
+| `supply-chain-risk-auditor` | trailofbits | 2 | 0 | 1 | 2 |
+| `tdd` | mattpocock | 2 | 0 | 4 | 2 |
+| `terraform-test` | hashicorp | 1 | 0 | 1 | 1 |
+| `web-design-guidelines` | vercel | 2 | 8 | 6 | 2 |
+| `writing-for-agents` | mattpocock | 3 | 3 | 0 | 3 |
 
 ### Name-only
 
@@ -89,7 +90,7 @@ Listed as a bare name (`skillOverrides` in `src/settings-snippet.json`): reached
 | `code-review` | this repo | 0 | 61 | 0 | 0 |
 | `design-transfer` | this repo | 0 | 0 | 0 | 0 |
 | `grilling` | mattpocock | 0 | 4 | 0 | 0 |
-| `mc` | this repo | 1 | 0 | 0 | 0 |
+| `mc` | this repo | 1 | 0 | 0 | 1 |
 | `prototype` | mattpocock | 0 | 5 | 0 | 0 |
 | `verify-site` | this repo | 0 | 0 | 0 | 0 |
 
@@ -111,16 +112,15 @@ Not model-selectable, so a zero fire count is the correct result.
 | `technical-writing` | cursor | 0 | 0 | 0 | 0 |
 | `to-spec` | mattpocock | 0 | 0 | 0 | 0 |
 | `to-tickets` | mattpocock | 0 | 0 | 0 | 0 |
-| `unslop` | cursor | 0 | 0 | 0 | 2 |
+| `unslop` | cursor | 0 | 0 | 0 | 0 |
 | `wayfinder` | mattpocock | 0 | 3 | 0 | 0 |
-| `why` | cursor | 0 | 0 | 0 | 2 |
-
-The latest sweep that recorded each nonzero count ran on: `unslop` 2026-08-24, `why` 2026-08-24. A fire from a sweep run before the skill went manual shows the sweep is older than the classification. A fire from a later sweep means the skill became model-selectable, which is a failure.
+| `why` | cursor | 0 | 0 | 0 | 0 |
 
 ## Skills with no eval coverage
 
 These are installed and model-selectable but no case names them either way. They are not known to be wrong; they are untested, which is a different thing and worth saying out loud.
 
+- `aws-secrets-manager` (aws, PASSIVE)
 - `aws-storage` (aws, PASSIVE)
 
 ## Re-verifying

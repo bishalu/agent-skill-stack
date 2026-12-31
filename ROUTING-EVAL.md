@@ -99,15 +99,17 @@ first sweeps then score 42/50 and 34/42, mostly because they fired skills that h
 the stack or become manual.
 
 Across every run in this repo, 303 sessions, **no session ever fired two lifecycle
-owners**. That was the hard acceptance criterion, and it is the only number here that was
+owners**, counting the skills `eval/owners.json` lists. Each session stops once its skills have loaded, so
+this says nothing about a second one starting later. That was the hard acceptance criterion, and it is the only number here that was
 never allowed to move.
 
-The original 100% is younger and less impressive than it looks. It arrived after four rounds of
+The original 100% is less impressive than it looks. The main set already passed 26 of 26 in its first
+stored sweep. The reworded set and the targeted probes needed four rounds of
 fixes, three to descriptions and one to where the global rule lives, and after four of my
 own cases turned out to encode expectations the design never had. Those corrections are
 recorded next to the results rather than folded away.
 
-Selected behaviour, from the final sweep:
+Selected behaviour, from the August sweep. The review prompts ran with no diff to review:
 
 | Prompt | Fired |
 |---|---|
@@ -141,9 +143,9 @@ firing nothing and `web-design-guidelines` still owning accessibility alone.
 The lesson generalises. A trigger clause cannot rescue an opening clause that has already
 told the model this skill is about something else.
 
-**A built-in skill swallowing the owner, and a router that could not stop it.** On "our
-Bedrock summariser returns incomplete answers", Claude Code's own `claude-api` skill fired
-and no lifecycle owner did, 4/4. Not the duplicate-owner failure this stack exists to
+**A built-in skill swallowing the owner, and a router that could not stop it.** On two
+prompts about a Bedrock summariser, Claude Code's own `claude-api` skill fired and no lifecycle
+owner did, 4/4. Not the duplicate-owner failure this stack exists to
 prevent, the mirror image of it.
 
 Adding an invariant to the router helped and did not hold: the case went to 2/2, then back
@@ -151,9 +153,10 @@ to 1/2. The reason is structural. The router is itself a skill, so when the refe
 wins the selection the router is not selected either, and its invariant never loads. A rule
 that only applies when routing went well cannot fix routing going badly.
 
-Moving that one sentence into `~/.claude/CLAUDE.md`, which is always in context, fixed it.
-The Bedrock case went to 3/3, and "the settings page feels slow, why" went from 1/2 to 3/3
-after the same change. The trivial-edit negatives still fire nothing, so the rule did not
+Moving that one sentence into `~/.claude/CLAUDE.md`, which is always in context, helped more.
+"Our summariser returns incomplete answers" has had an owner in every stored run since, and "the settings
+page feels slow, why" passed 3/3 after the same change. "Add a rule to the summariser" still sometimes gets
+no owner. The trivial-edit negatives still fire nothing, so the rule did not
 simply manufacture owners.
 
 That is the strongest argument in this repo for keeping the global rule tiny and keeping it
@@ -205,7 +208,7 @@ The six name-only cases each loaded their skill from a plain request (`dataviz`,
   router gives it a lane only when typed, but `init` is Listed, and its description ("a
   new CLAUDE.md with codebase documentation") matches the prompt. The owner made `init`
   name-only; the case is unchanged, and three re-runs after that change passed 3/3, each firing
-  `writing-for-agents` alone.
+  `writing-for-agents` alone. Those three were not stored.
 - `mc-typed-midsentence` loaded `mc` but also `ce-pov`, which the case did not list as an
   owner. The prompt is a choice between two supplied approaches, which is what `ce-pov`
   judges, so `ce-pov` joined `owner_any`; three re-runs then passed 3/3. Under the old
@@ -241,7 +244,7 @@ and accepts `ce-explain`, and `ho-unslop-draft` now requires `ce-noslop`. Both c
 **Cases changed by the 2026-12 drops.** Eight Trail of Bits plugins and four other skills
 left the stack (MANIFEST.md, "Deliberately excluded"). Four cases existed only to prove a
 dropped skill fired, so they were removed rather than bent to pass: `ai-github-action`
-(`agentic-actions-auditor`; this environment runs no hosted CI), `ho-python-uv-script`
+(`agentic-actions-auditor`; no workflow here runs an AI agent), `ho-python-uv-script`
 (`modern-python`), `ho-misuse-api` (`sharp-edges`) and `ho-is-it-exploitable`
 (`fp-check`). Two still test routing without the dropped skill and were retargeted:
 `found-authz-bug-variants` no longer requires `variant-analysis` and now guards that a
@@ -251,13 +254,13 @@ named tool. Every dropped name was also taken out of the other cases' `allow` an
 lists, since a skill that is not installed cannot fire. `code-review` stays forbidden
 where it was: with Pocock's copy dropped, the name now means this repo's stub, which
 forwards to `ce-code-review` and is name-only, so firing it on its own is still a second
-route into review. It fired in none of the 73 sessions of the sweep below. `rescore.py` skips a retired case in an older
+route into review. It fired in none of the 73 sessions of the December sweep. `rescore.py` skips a retired case in an older
 results file instead of failing on it.
 
 **Every case is scored on skill selection, not on outcome.** The harness proves the right
 skills were chosen. Whether the work that follows is any good is a different question and
 this corpus does not ask it.
 
-**Cost.** A full corpus run at 2 runs per case is roughly 100 headless Opus sessions and
-about $12. Use `--case` and `--tag` while iterating, and `rescore.py` whenever the
+**Cost.** Both sets at 2 runs per case are 138 sessions. The stored sweeps cost between $0.16 and $0.25
+a session. Use `--case` and `--tag` while iterating, and `rescore.py` whenever the
 scoring rule rather than the routing is what changed.

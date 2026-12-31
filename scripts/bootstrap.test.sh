@@ -111,6 +111,7 @@ ok "skillOverrides set once, owner values win and are named"
 # value was the stack's, so the merge moves it to the stub's name-only tier.
 H13="$T/home-legacy"; mkdir -p "$H13"
 printf '{"skillOverrides": {"code-review": "user-invocable-only"}}\n' > "$H13/settings.json"
+echo "$R" > "$H13/.agent-skill-stack-source"
 merge "$H13" || { cat "$T/merge.out"; fail "merge over the legacy code-review value exited non-zero"; }
 [ "$(get "$H13/settings.json" skillOverrides.code-review)" = name-only ] \
   || fail "the previous stack default for code-review was kept instead of replaced"
@@ -505,7 +506,7 @@ for k in supply-chain-risk-auditor@trailofbits-curated aws-core@aws-curated; do
 done
 [ "$(tail -n 1 "$T/claude.log")" = "check-listing merged=1 source=0" ] || { cat "$T/claude.log"; fail "the listing check did not run after a failed plugin"; }
 [ "$(cat "$HP/.agent-skill-stack-source")" = "$FR" ] || fail "the source was not recorded after a failed plugin"
-python3 - "$FR/.install-state.json" <<'PY' || fail "the install record kept the failed plugin, so the next run would skip it"
+python3 - "$HP/.agent-skill-stack-plugins.json" <<'PY' || fail "the install record kept the failed plugin, so the next run would skip it"
 import json, sys
 s = json.load(open(sys.argv[1]))
 assert not {"differential-review", "supply-chain-risk-auditor", "aws-core"} & set(s), s
@@ -514,7 +515,7 @@ full "$HP" || { cat "$T/full.out"; fail "the retry exited non-zero"; }
 for p in differential-review supply-chain-risk-auditor aws-core; do
   grep -q "^   $p installed" "$T/full.out" || { cat "$T/full.out"; fail "the retry did not reinstall $p"; }
 done
-python3 -c 'import json,sys; assert "differential-review" in json.load(open(sys.argv[1]))' "$FR/.install-state.json" \
+python3 -c 'import json,sys; assert "differential-review" in json.load(open(sys.argv[1]))' "$HP/.agent-skill-stack-plugins.json" \
   || fail "the retry did not record the reinstalled plugin"
 grep -q '^Done\.' "$T/full.out" || fail "the retry did not finish with Done"
 ok "a failed plugin install is reported, later forks are left alone, the run finishes and exits 1 naming them, and the retry installs them"

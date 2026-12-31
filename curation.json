@@ -1,5 +1,5 @@
 {
-  "$comment": "Single source of truth. scripts/build.sh reads this to materialize build/ from upstream/. 'frontmatter' entries are the ONLY deviations from upstream; every one carries a 'reason'.",
+  "$comment": "Single source of truth. scripts/build.py reads this to materialize build/ from upstream/. 'frontmatter' entries are the ONLY deviations from upstream; every one carries a 'reason'.",
   "compound-engineering": {
     "install": "native-plugin",
     "note": "Exported unmodified from its pinned commit to build/marketplace-ce/ and installed from there at user scope, so an install gets the release this repo was tested with. CE is the default lifecycle owner; its own descriptions are already mutually disambiguated, and its skills depend on plugin-level assets under src/. No deviations.",
@@ -147,10 +147,10 @@
       }
     },
     "excluded": {
-      "resolving-merge-conflicts, wizard, git-guardrails-claude-code, setup-pre-commit, migrate-to-shoehorn, scaffold-exercises, setup-ts-deep-modules": "Useful but outside the four lifecycle domains this stack curates; omitted to protect the context budget. Add with scripts/build.sh if wanted.",
-      "triage, improve-codebase-architecture, ask-matt, handoff, teach, retro, writing-*": "Owner-level or near-owner-level competitors to the Compound lifecycle (planning, requirements, implementation, handoff, learning), or duplicates of a Compound skill (ce-prototype, ce-handoff, ce-explain, ce-pov). Excluded rather than demoted, to keep the skill listing small. (writing-for-agents has since been installed: it owns agent-facing documents, a domain nothing else covered. grilling and grill-me have since been installed: grilling narrowed to an explicit grill request with a non-ownership clause, grill-me unmodified because it is already manual-only. ce-brainstorm keeps sole ownership of requirements.) (wayfinder has since been installed at the owner's request, with prototype and research narrowed to wayfinder delegation so they cannot compete with ce-prototype or the planning owner; wayfinder itself is manual-only upstream.) (to-spec, to-tickets and implement have since been installed at the owner's request as wayfinder's handoff chain; all three are manual-only upstream.) (grill-with-docs has since been installed as a manual entry point of the wayfinder bundle, unmodified.)",
+      "resolving-merge-conflicts, wizard, git-guardrails-claude-code, setup-pre-commit, migrate-to-shoehorn, scaffold-exercises, setup-ts-deep-modules": "Useful but outside the four lifecycle domains this stack curates; omitted to protect the context budget. Add with scripts/build.py if wanted.",
+      "triage, improve-codebase-architecture, ask-matt, handoff, teach, retro, writing-*": "Owner-level or near-owner-level competitors to the Compound lifecycle (planning, requirements, implementation, handoff, learning), or duplicates of a Compound skill (ce-prototype, ce-handoff, ce-explain, ce-pov). Excluded rather than made manual, to keep the skill listing small.",
       "pr, chief-of-staff, perfect-docs, software-factory, loop-me, to-questionnaire, wait-what": "New or not yet considered upstream as of 58af1d7. pr is model-invoked and shapes pull request bodies, which ce-commit-push-pr owns; the rest are in-progress or productivity skills outside the domains this stack curates.",
-      "code-review": "Installed manual-only until 2026-12, then dropped. Its two-axis review is a second owner on ce-code-review's phase, it was never typed in the eval or the owner's transcripts, and Claude Code's own bundled `code-review` now holds the name (hidden from the model by this stack's skillOverrides). /implement and /implement-spec end by calling it; their branch is reviewed with ce-code-review instead."
+      "code-review": "Installed manual-only until 2026-12, then dropped. Its two-axis review is a second owner on ce-code-review's phase, it was never typed in the eval or the owner's transcripts, and this stack's own `code-review` stub now holds the name. /implement and /implement-spec end by calling it, and the stub forwards to ce-code-review."
     }
   },
   "vercel": {
@@ -205,7 +205,7 @@
     "install": "forked-local-marketplace",
     "cloneDir": "trailofbits_skills",
     "marketplaceName": "trailofbits-curated",
-    "note": "Forked into a local marketplace rather than installed from trailofbits/skills, because several of these plugins carry plugin-level agents, hooks, commands, and CLAUDE_PLUGIN_ROOT-relative workflows that only survive a plugin install — and their routing metadata cannot be changed from outside the plugin. The fork is regenerated from upstream/ by scripts/build.sh; Claude's plugin cache is never edited.",
+    "note": "Forked into a local marketplace rather than installed from trailofbits/skills, because several of these plugins carry plugin-level agents, hooks, commands, and CLAUDE_PLUGIN_ROOT-relative workflows that only survive a plugin install — and their routing metadata cannot be changed from outside the plugin. The fork is regenerated from upstream/ by scripts/build.py; Claude's plugin cache is never edited.",
     "plugins": {
       "differential-review": {
         "class": "CONDITIONAL",
@@ -248,7 +248,7 @@
       "sharp-edges": "Installed until 2026-12, then dropped. Misuse-resistance review of an API or config surface. Research-grade, about one use; one `/plugin install` away.",
       "insecure-defaults": "Installed until 2026-12, then dropped. Command-only insecure-default audit. Research-grade, about one use, and its command and workflow leaked into the listing despite the MANUAL class; one `/plugin install` away.",
       "audit-context-building": "Installed until 2026-12, then dropped. Manual whole-codebase audit preparation. Research-grade, about one use, and its workflow leaked into the listing; one `/plugin install` away.",
-      "agentic-actions-auditor": "Installed until 2026-12, then dropped. Audits GitHub Actions workflows that invoke AI agents. This environment runs no hosted CI, so there is nothing for it to audit.",
+      "agentic-actions-auditor": "Installed until 2026-12, then dropped. Audits GitHub Actions workflows that invoke AI agents. No workflow in this environment runs an AI agent, so there is nothing for it to audit.",
       "modern-python": "Installed until 2026-12, then dropped. uv, ruff and ty tooling advice. Overlaps the Python rules the owner's lint and repo-template tooling already enforce, and as a passive overlay it fired on every Python prompt."
     },
     "buildDir": "marketplace"

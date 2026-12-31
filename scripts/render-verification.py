@@ -48,7 +48,7 @@ for c in ALL:
 
 # observed behaviour from the two latest full sweeps
 fired = collections.Counter(); sessions = 0; last_fired = {}
-for f in ("final-corpus.json", "final-heldout.json", "coverage-gaps.json"):
+for f in ("reconsolidation-corpus.json", "reconsolidation-heldout.json"):
     p = os.path.join(ROOT, "eval", "results", f)
     if not os.path.exists(p):
         continue
@@ -99,7 +99,7 @@ w("**Collision cases** are written so two owners *would* both fit. `pr-hides-a-b
   "\"this branch introduces a bug somewhere, review it and find it\", which is a review "
   "request and a debugging request in one sentence. `take-a-look-at-my-changes` is "
   "ambiguous enough to reach any reviewer. `fallback-secret` sits between debugging, "
-  "review, and three security specialists. Each accepts several owners and fails on more "
+  "review, and the security specialists. Each accepts several owners and fails on more "
   "than one.")
 w("")
 w("**Bare-trigger negatives** use the exact phrasing the excluded competitors advertise. "
@@ -139,7 +139,7 @@ w("")
 w("## Coverage by skill")
 w("")
 w(f"Counted from `eval/corpus.jsonl` and `eval/regression-reworded.jsonl` ({len(ALL)} cases), with "
-  f"fire counts observed across the {sessions} sessions in the two latest sweeps.")
+  f"fire counts observed across the {sessions} sessions in the two latest sweeps (December 2026, on the pins of that time).")
 w("")
 for c, title, note in (
     ("PASSIVE", "Passive", "Wants a require, several forbids, and a neighbour case."),

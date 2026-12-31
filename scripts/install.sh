@@ -67,11 +67,13 @@ retire_settings() {
 merge_config() {
 echo "== global routing invariant"
 # The block is delimited, so a changed rule replaces the old one instead of stacking a second copy.
-python3 - "$G/CLAUDE.md" "$R/src/claude-md-snippet.md" <<'PY'
-import pathlib, sys
+python3 - "$G/CLAUDE.md" "$R/src/claude-md-snippet.md" "$G/.agent-skill-stack-managed.json" <<'PY'
+import json, os, pathlib, sys
 
 target, source = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
 block = source.read_text().strip()
+record_path = pathlib.Path(sys.argv[3])
+record = json.loads(record_path.read_text())
 START, END = "<!-- agent-skill-stack:start -->", "<!-- agent-skill-stack:end -->"
 HEADING = "## Engineering routing"
 # How each rule of the first release began. It wrote its section without markers.
@@ -92,6 +94,11 @@ if START in lines and END in lines[lines.index(START):]:
     a = lines.index(START); b = lines.index(END, a)
     # Sections an earlier release wrote and this one does not ship stay in the file, below the block.
     keep, old = False, lines[a + 1:b]
+    if "block" in record:
+        # Anything in the block that the last install did not write is the owner's.
+        wrote = set(record["block"].splitlines())
+        yours = [line for line in old if not line.strip() or line not in wrote]
+        old = []
     for line in old:
         if line.startswith("## "):
             keep = line not in block.splitlines()
@@ -113,14 +120,18 @@ if START not in lines:
 at = lines.index(START)
 tail = "\n".join(yours).strip("\n")
 lines[at:at + 1] = block.splitlines() + (["", *tail.splitlines()] if tail else [])
+record["block"] = block
+record_tmp = record_path.with_name(record_path.name + ".tmp")
+record_tmp.write_text(json.dumps(record, indent=2, sort_keys=True) + "\n")
+os.replace(record_tmp, record_path)
 target.parent.mkdir(parents=True, exist_ok=True)
 target.write_text("\n".join(lines).rstrip("\n") + "\n")
 print("   " + what + " " + str(target))
 if tail:
-    print("   the stack no longer ships these rules, so they are now yours, below its block:")
+    print("   these lines in the block are not the stack's, so they are now below it:")
     for line in tail.splitlines():
-        if line.startswith("## "):
-            print("     " + line[3:])
+        if line.strip():
+            print("     " + line[:100])
 PY
 
 echo "== managed settings"
@@ -133,7 +144,7 @@ echo "== managed settings"
 python3 - "$G/settings.json" "$R/src/settings-snippet.json" "$G" "$R/src/settings-personal.json" <<'PY'
 import json, os, pathlib, sys, tempfile
 
-target, source, home = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2]), os.path.abspath(sys.argv[3])
+target, source, home = pathlib.Path(sys.argv[1]).resolve(), pathlib.Path(sys.argv[2]), os.path.abspath(sys.argv[3])
 raw = source.read_text().replace("{{CLAUDE_HOME_ABS}}", "/" + home).replace("{{CLAUDE_HOME}}", home)
 snippet = json.loads(raw)
 snippet.pop("_comment", None)
@@ -157,8 +168,9 @@ state = json.loads(state_path.read_text()) if state_path.exists() else {}
 managed = state.get("skillOverrides", {})
 # Values earlier releases of this stack set before the record existed. A live value still equal
 # to one of them was the stack's, not the owner's, so it is managed like a recorded one.
-for key, was in {"code-review": "user-invocable-only"}.items():
-    managed.setdefault(key, was)
+if state.pop("older", False):
+    for key, was in {"code-review": "user-invocable-only"}.items():
+        managed.setdefault(key, was)
 recorded, kept = {}, []
 
 for section, lists in snippet.items():
@@ -174,6 +186,8 @@ for section, lists in snippet.items():
             elif live != items:
                 kept.append(f"{key}: {live} (the stack sets {items})")
                 continue
+            elif key not in managed:
+                continue   # the owner had already chosen the same value, so it stays theirs
             recorded[key] = items
         elif isinstance(items, str):
             if key not in dst:
@@ -196,6 +210,11 @@ for key, was in managed.items():
 for line in kept:
     print(f"   kept your skillOverrides value {line}")
 
+state["skillOverrides"] = recorded
+# Renamed into place like settings.json: a truncated record would stop every later merge.
+state_tmp = state_path.with_name(state_path.name + ".tmp")
+state_tmp.write_text(json.dumps(state, indent=2, sort_keys=True) + "\n")
+os.replace(state_tmp, state_path)
 target.parent.mkdir(parents=True, exist_ok=True)
 fd, tmp = tempfile.mkstemp(dir=target.parent, prefix=".settings.", suffix=".json")
 try:
@@ -209,11 +228,6 @@ finally:
     # After the rename tmp is gone; after a failed write it is removed here.
     if os.path.exists(tmp):
         os.unlink(tmp)
-state["skillOverrides"] = recorded
-# Renamed into place like settings.json: a truncated record would stop every later merge.
-state_tmp = state_path.with_name(state_path.name + ".tmp")
-state_tmp.write_text(json.dumps(state, indent=2, sort_keys=True) + "\n")
-os.replace(state_tmp, state_path)
 print(f"   {added} entr{'y' if added == 1 else 'ies'} added to {target}")
 PY
 }
@@ -264,9 +278,10 @@ plugin_failed() {
   FAILED_PLUGINS="$FAILED_PLUGINS $1"
 }
 # Every marketplace is a folder in this checkout's build/, so an install gets the versions it was built from.
-for entry in $(python3 -c "
-import json
-for m in dict.fromkeys((p['marketplace'], p['dir']) for p in json.load(open('$R/build/plugins.json'))): print('|'.join(m))"); do
+MARKETPLACES="$(python3 -c '
+import json, sys
+for m in dict.fromkeys((p["marketplace"], p["dir"]) for p in json.load(open(sys.argv[1]))): print("|".join(m))' "$R/build/plugins.json")"
+for entry in $MARKETPLACES; do
   mkt=${entry%%|*}; dir="$R/build/${entry##*|}"
   python3 "$R/scripts/install_record.py" marketplace "$G" "$mkt"
   claude plugin marketplace add "$dir" >/dev/null 2>&1 || claude plugin marketplace update "$mkt" >/dev/null 2>&1 || true
@@ -274,18 +289,18 @@ done
 # Claude Code caches a plugin by version. An edited fork keeps its upstream version, so
 # neither install nor update re-copies it. Reinstall exactly the plugins whose fingerprint
 # changed since the last install.
-STATE="$R/.install-state.json"
+STATE="$G/.agent-skill-stack-plugins.json"
 # A fork is uninstalled before its reinstall. Once one reinstall has failed, the CLI may be what
 # is broken, so the remaining changed forks keep the version they have and are retried next run.
 FORK_FAILED=0
-for entry in $(python3 -c "
-import json
-for p in json.load(open('$R/build/plugins.json')): print('|'.join((p['plugin'], p['marketplace'], p['fingerprint'])))"); do
+PLUGINS="$(python3 -c '
+import json, sys
+for p in json.load(open(sys.argv[1])): print("|".join((p["plugin"], p["marketplace"], p["fingerprint"])))' "$R/build/plugins.json")"
+for entry in $PLUGINS; do
   p=${entry%%|*}; rest=${entry#*|}; mkt=${rest%%|*}; now=${rest##*|}
-  was=$(python3 -c "
-import json,os
-s='$STATE'
-print(json.load(open(s)).get('$p','') if os.path.exists(s) else '')" )
+  was="$(python3 -c '
+import json, os, sys
+print(json.load(open(sys.argv[1])).get(sys.argv[2], "") if os.path.exists(sys.argv[1]) else "")' "$STATE" "$p")"
   if [ "$now" = "$was" ] && claude plugin list 2>/dev/null | grep -q "$p@$mkt"; then
     echo "   $p unchanged"
   elif [ "$FORK_FAILED" = 1 ]; then
@@ -293,9 +308,14 @@ print(json.load(open(s)).get('$p','') if os.path.exists(s) else '')" )
     FAILED_PLUGINS="$FAILED_PLUGINS $p@$mkt"
   else
     python3 "$R/scripts/install_record.py" plugin "$G" "$p@$mkt"
-    claude plugin uninstall "$p@$mkt" >/dev/null 2>&1 || true
+    # The plain form is for a Claude Code without --keep-data.
+    claude plugin uninstall "$p@$mkt" --keep-data >/dev/null 2>&1 || claude plugin uninstall "$p@$mkt" >/dev/null 2>&1 || true
     if claude plugin install "$p@$mkt" --scope user -y >/dev/null; then
       echo "   $p installed"
+      if [ "$(python3 "$R/scripts/install_record.py" disabled "$G" "$p@$mkt")" = yes ]; then
+        claude plugin disable "$p@$mkt" --scope user >/dev/null 2>&1 || true
+        echo "   $p left switched off, as you had it"
+      fi
     else
       plugin_failed "$p@$mkt"
       [ "$p" = compound-engineering ] || FORK_FAILED=1

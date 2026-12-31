@@ -100,7 +100,7 @@ jobs:
         run: |
           test "$(cat ~/.claude/CLAUDE.md)" = '# My notes'
           test -z "$(ls -A ~/.claude/skills)"
-          ! claude plugin list | grep -q -e compound-engineering -e curated
+          if claude plugin list | grep -e compound-engineering -e curated; then exit 1; fi
           python3 - <<'PY'
           import json, pathlib
           settings = json.loads((pathlib.Path.home() / ".claude/settings.json").read_text())

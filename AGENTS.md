@@ -66,7 +66,7 @@ If the guard says this session inherited `LINTEL_OWNER`, stop: the owner restart
 - `scripts/install.sh`, `scripts/bootstrap.sh` and `scripts/uninstall.sh`: `src/settings-snippet.json` and
   `src/claude-md-snippet.md` are what an install merges into the user's settings and CLAUDE.md, and
   `scripts/install_record.py` keeps the record that uninstall works from.
-- Vocabulary: [CONCEPTS.md](CONCEPTS.md). Lessons from past work: `docs/solutions/`. Plans: `docs/plans/`.
+- Vocabulary: [CONCEPTS.md](CONCEPTS.md). Lessons from past work: `docs/solutions/`.
 
 ## When the owner corrects you
 A mistake that happened twice becomes a check (a lintel rule, a test, or a `scripts/gate/` step), not a sentence

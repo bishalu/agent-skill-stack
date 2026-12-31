@@ -97,22 +97,26 @@ def main() -> None:
         ap.error("naming a source needs --update; without it every source goes to its pin")
 
     moving = (args.source or list(sources)) if args.update else []
-    for key, source in sources.items():
-        clone = clone_of(source)
-        prepare(clone, source["url"])
-        sha = newest(clone) if key in moving else source["pinnedSha"]
-        checkout(clone, sha)
-        moved = "" if sha == source["pinnedSha"] else f"  (was {source['pinnedSha'][:12]})"
-        say(f"  {source['repo']:45s} {sha[:12]}{moved}")
-
     options = ["--skip-container-check"] if args.skip_container_check else []
-    if not build(*options, *(["--write-pins"] if args.update else [])):
-        if args.update:
-            for key in moving:
+    moved: list[str] = []
+    done = False
+    try:
+        for key, source in sources.items():
+            clone = clone_of(source)
+            prepare(clone, source["url"])
+            sha = newest(clone) if key in moving else source["pinnedSha"]
+            if sha != source["pinnedSha"]:
+                moved.append(key)
+            checkout(clone, sha)
+            say(f"  {source['repo']:45s} {sha[:12]}" + (f"  (was {source['pinnedSha'][:12]})" if key in moved else ""))
+        done = build(*options, *(["--write-pins"] if args.update else []))
+    finally:
+        if args.update and not done:
+            for key in moved:
                 checkout(clone_of(sources[key]), sources[key]["pinnedSha"])
-            say("\nThe update did not build, so nothing changed: the pins and build/ are the ones you had.")
+            say("\nThe update did not finish, so nothing changed: the pins and build/ are the ones you had.")
+    if not done:
         sys.exit(1)
-    subprocess.run([sys.executable, str(ROOT / "scripts" / "render-docs.py")], check=True)
     if args.update:
         say("\nUpdated and rebuilt. Read `git diff`, run the tests, commit, then run scripts/install.sh.")
     else:

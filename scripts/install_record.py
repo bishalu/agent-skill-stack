@@ -6,7 +6,8 @@
   install_record.py plugin HOME PLUGIN@MARKETPLACE                     note a plugin about to be installed
   install_record.py marketplace HOME NAME                              note a marketplace about to be added
   install_record.py tiers HOME                                         print "yes" if personal tiers are on
-  install_record.py uninstall HOME REPO [--dry-run] [--include-unknown]
+  install_record.py disabled HOME PLUGIN@MARKETPLACE                   print "yes" if you had switched it off
+  install_record.py uninstall HOME [--dry-run] [--include-unknown]
 
 HOME is the Claude config folder, normally ~/.claude. The record is HOME/.agent-skill-stack-managed.json.
 Each change is recorded before it is made, so an install that stops halfway can be undone too.
@@ -29,6 +30,7 @@ import json_file
 
 RECORD = ".agent-skill-stack-managed.json"
 SOURCE = ".agent-skill-stack-source"
+FINGERPRINTS = ".agent-skill-stack-plugins.json"   # what install.sh last installed, to skip unchanged plugins
 START, END = "<!-- agent-skill-stack:start -->", "<!-- agent-skill-stack:end -->"
 OWN_MARKETPLACES = ("trailofbits-curated", "aws-curated")   # names only this stack's build uses
 SHARED_PLUGINS = ("compound-engineering@compound-engineering-plugin", "frontend-design@claude-plugins-official")
@@ -50,7 +52,9 @@ def read_object(path: Path) -> dict:
 
 
 def write_object(path: Path, value: dict) -> None:
-    """Renamed into place: a running Claude Code session reads settings.json, and half a record is no record."""
+    """Renamed into place: a running Claude Code session reads settings.json, and half a record is no record.
+    A link, such as one into a dotfiles repo, stays a link: the file it points to is the one replaced."""
+    path = path.resolve()
     tmp = path.with_name(path.name + ".tmp")
     tmp.write_text(json.dumps(value, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     if path.exists():
@@ -87,17 +91,28 @@ def back_up(home: Path) -> str:
     return str(folder)
 
 
+def read_lines(path: Path) -> list[str]:
+    return path.read_text(encoding="utf-8").splitlines() if path.exists() else []
+
+
+def moved_by_an_older_install(home: Path) -> list[dict[str, str]]:
+    """The skills an install without a record moved out of the way, newest first."""
+    found = sorted((home / "skills-archive").glob("*.pre-stack.*"), key=lambda p: p.name.rpartition(".")[2], reverse=True)
+    return [{"name": p.name.partition(".pre-stack.")[0], "path": str(p)} for p in found]
+
+
 def begin(home: Path, repo: Path, *, with_tiers: bool | None) -> None:
     home.mkdir(parents=True, exist_ok=True)
     record = read_object(home / RECORD)
     read_object(home / "settings.json")   # stop here if it cannot be parsed, before anything is written
     personal = read_object(repo / "src" / "settings-personal.json").get("skillOverrides", {})
     if record.get("schema") != SCHEMA:
-        older = (home / RECORD).exists() or (home / SOURCE).exists()
+        older = (home / RECORD).exists() or (home / SOURCE).exists() or START in read_lines(home / "CLAUDE.md")
         have = installed_plugins(home)
         own = [p for p in sorted(have) if p.rpartition("@")[2] in OWN_MARKETPLACES] if older else []
         record.update(
-            schema=SCHEMA, backup=back_up(home), links={}, archived=[], plugins=own,
+            schema=SCHEMA, backup=back_up(home), links={}, plugins=own, had=[], disabled=[], older=older,
+            archived=moved_by_an_older_install(home) if older else [],
             marketplaces={m: None for m in OWN_MARKETPLACES if older and m in marketplaces(home)},
             unknown=[p for p in SHARED_PLUGINS if older and p in have],
             created=[] if older else [n for n in ("CLAUDE.md", "settings.json", "skills") if not (home / n).exists()],
@@ -109,8 +124,10 @@ def begin(home: Path, repo: Path, *, with_tiers: bool | None) -> None:
     write_object(home / RECORD, record)
 
 
-def stack_link(link: Path) -> bool:
-    """Whether a link in skills/ points into a build of this stack, in this checkout or another."""
+def stack_link(link: Path, record: dict) -> bool:
+    """Whether this stack made a link in skills/, from this checkout, another one, or a folder that has moved since."""
+    if record["links"].get(link.name) == str(link.readlink()):
+        return True
     to = Path(os.path.normpath(link.parent / link.readlink()))
     return to.parts[-3:] == ("build", "skills", link.name) and (to.parents[2] / "curation.json").is_file()
 
@@ -145,7 +162,7 @@ def links(home: Path, repo: Path) -> None:
     say(f"== linking skills into {skills}")
     for name, target in built.items():
         link = skills / name
-        if link.is_symlink() and stack_link(link):
+        if link.is_symlink() and stack_link(link, record):
             link.unlink()
         elif link.is_symlink() or link.exists():
             set_aside(home, record, link)
@@ -156,7 +173,7 @@ def links(home: Path, repo: Path) -> None:
     # A skill this build no longer ships leaves its link behind. Any link that does not point into a
     # build of this stack is the user's own.
     for link in sorted(skills.iterdir()):
-        if link.is_symlink() and link.name not in built and stack_link(link):
+        if link.is_symlink() and link.name not in built and stack_link(link, record):
             link.unlink()
             record["links"].pop(link.name, None)
             say(f"   removed {link.name} (no longer in this stack)")
@@ -164,10 +181,17 @@ def links(home: Path, repo: Path) -> None:
 
 
 def note_plugin(home: Path, key: str) -> None:
+    """Decided once per plugin, the first time: a reinstall takes a plugin away for a moment, and one that was
+    already here must not count as the stack's afterwards."""
     record = load(home)
-    if key not in installed_plugins(home) and key not in record["plugins"]:
-        record["plugins"].append(key)
-        write_object(home / RECORD, record)
+    installed = key in installed_plugins(home)
+    if key not in [*record["plugins"], *record["had"], *record["unknown"]]:
+        record["had" if installed else "plugins"].append(key)
+    if installed:
+        enabled = read_object(home / "settings.json").get("enabledPlugins", {})
+        off = isinstance(enabled, dict) and enabled.get(key) is False
+        record["disabled"] = [k for k in record["disabled"] if k != key] + ([key] if off else [])
+    write_object(home / RECORD, record)
 
 
 def note_marketplace(home: Path, name: str) -> None:
@@ -176,6 +200,15 @@ def note_marketplace(home: Path, name: str) -> None:
         known = marketplaces(home).get(name)
         record["marketplaces"][name] = known.get("source") if isinstance(known, dict) else None
         write_object(home / RECORD, record)
+
+
+def added_lines(live: list[str], block: str | None) -> str:
+    """The lines inside the routing block that the stack did not write. Without a copy of what it wrote there is
+    nothing to compare with, so none; the backup has the file from before."""
+    if block is None:
+        return ""
+    ours = set(block.splitlines())
+    return "\n".join(line for line in live if not line.strip() or line not in ours).strip("\n")
 
 
 # ---------------------------------------------------------------- uninstall
@@ -199,8 +232,11 @@ class Undo:
             return
         first, last = marks.index(START), marks.index(END)
         before, after = "\n".join(lines[:first]).rstrip("\n"), "\n".join(lines[last + 1:]).strip("\n")
-        text = "\n\n".join(part for part in (before, after) if part.strip())
+        yours = added_lines(lines[first + 1:last], self.record.get("block"))
+        text = "\n\n".join(part for part in (before, yours, after) if part.strip())
         self.did(f"removed the routing block from {path}")
+        if yours:
+            say("   kept the lines you added inside it")
         if self.dry:
             return
         if text or "CLAUDE.md" not in self.record["created"]:
@@ -228,6 +264,20 @@ class Undo:
             write_object(path, settings)
         else:
             path.unlink()
+
+    def tidy(self) -> None:
+        """Claude Code leaves these behind, empty, once the last plugin is gone."""
+        path = self.home / "settings.json"
+        if self.dry or not path.exists():
+            return
+        settings, before = read_object(path), read_object(Path(self.record["backup"]) / "settings.json")
+        empty = [k for k in ("enabledPlugins", "extraKnownMarketplaces") if settings.get(k) == {} and k not in before]
+        for key in empty:
+            del settings[key]
+        if not settings and "settings.json" in self.record["created"]:
+            path.unlink()
+        elif empty:
+            write_object(path, settings)
 
     def skills(self) -> None:
         folder = self.home / "skills"
@@ -276,9 +326,10 @@ class Undo:
         for key in [*self.record["plugins"], *(self.record["unknown"] if include_unknown else [])]:
             if key in have:
                 self.claude("uninstall", key, done=f"uninstalled {key}")
-        if self.record["unknown"] and not include_unknown:
+        unknown = [k for k in self.record["unknown"] if k in have]
+        if unknown and not include_unknown:
             say("   kept, because an older install left no record of who added them (--include-unknown removes them):")
-            for key in self.record["unknown"]:
+            for key in unknown:
                 say(f"     {key}")
         known = marketplaces(self.home)
         for name, was in self.record["marketplaces"].items():
@@ -292,9 +343,14 @@ class Undo:
                 say(f"   {name}: could not tell where it came from before; add it again with claude plugin marketplace add")
             else:
                 self.claude("marketplace", "add", origin, done=f"pointed the marketplace {name} back at {origin}")
+        for key in self.record["had"]:
+            # Yours, but a reinstall that failed halfway took it away.
+            if (key not in have and self.claude("install", key, "--scope", "user", "-y", done=f"reinstalled your own {key}")
+                    and key in self.record["disabled"]):
+                self.claude("disable", key, "--scope", "user", done=f"left {key} switched off, as you had it")
 
 
-def uninstall(home: Path, repo: Path, *, dry: bool, include_unknown: bool) -> None:
+def uninstall(home: Path, *, dry: bool, include_unknown: bool) -> None:
     record = read_object(home / RECORD)
     if record.get("schema") != SCHEMA:
         sys.exit(f"{home} has no install record. If an older version of this stack installed it, run install.sh once "
@@ -305,14 +361,15 @@ def uninstall(home: Path, repo: Path, *, dry: bool, include_unknown: bool) -> No
     undo.settings()
     undo.skills()
     undo.plugins(include_unknown=include_unknown)
+    undo.tidy()
     say(f"   your settings from before the install: {record['backup']}")
     if dry:
         return
-    (repo / ".install-state.json").unlink(missing_ok=True)
+    (home / FINGERPRINTS).unlink(missing_ok=True)
     (home / SOURCE).unlink(missing_ok=True)
     if undo.failed:
         # What is already undone must not be undone again by the retry.
-        record.update(links={}, archived=[], skillOverrides={}, created=[])
+        record.update(links={}, archived=[], skillOverrides={})
         write_object(home / RECORD, record)
         say("\nFAILED: these commands did not work, so their plugins are still there. Rerun uninstall.sh to retry:")
         for command in undo.failed:
@@ -327,7 +384,7 @@ def main() -> None:
     sub = ap.add_subparsers(dest="command", required=True)
     parsers = {}
     for name, extra in (("begin", "repo"), ("links", "repo"), ("plugin", "name"), ("marketplace", "name"),
-                        ("tiers", None), ("uninstall", "repo")):
+                        ("tiers", None), ("disabled", "name"), ("uninstall", None)):
         parsers[name] = sub.add_parser(name)
         parsers[name].add_argument("home", type=Path)
         if extra:
@@ -349,8 +406,10 @@ def main() -> None:
         note_marketplace(home, args.name)
     elif args.command == "tiers":
         say("yes" if load(home)["personalTiers"] else "no")
+    elif args.command == "disabled":
+        say("yes" if args.name in load(home)["disabled"] else "no")
     else:
-        uninstall(home, Path(args.repo), dry=args.dry_run, include_unknown=args.include_unknown)
+        uninstall(home, dry=args.dry_run, include_unknown=args.include_unknown)
 
 
 if __name__ == "__main__":

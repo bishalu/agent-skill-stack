@@ -11,7 +11,7 @@ commits, and `--update aws` moves one source.
 
 ## Hooks
 
-This repo ships none. The CE gate hook moved with `dispatch-sandbox-agents` and
+This repo adds none of its own, and the AWS plugin keeps the one AWS ships. The CE gate hook moved with `dispatch-sandbox-agents` and
 `milestone-supervisor` to [skills-rnd](https://github.com/bishalu/skills-rnd), where a
 project opts in (`scripts/link.sh link` and `scripts/project-settings.py apply`).
 `scripts/retire-settings.py` takes back the gate hook, the milestone rules and the
@@ -78,9 +78,9 @@ Claude Code caches a plugin by version. An edited fork keeps its upstream versio
 neither `claude plugin install` nor `claude plugin update` re-copies it, and you end up
 testing the old description while reading the new one. This cost me an eval round.
 
-`build.py` writes a fingerprint of each plugin to `build/plugins.json`. `install.sh` compares against `.install-state.json` and
+`build.py` writes a fingerprint of each plugin to `build/plugins.json`. `install.sh` compares against `~/.claude/.agent-skill-stack-plugins.json` and
 uninstalls then reinstalls only the plugins whose fingerprint moved. If you ever suspect
-a stale plugin, delete `.install-state.json` and run `install.sh` again to force a clean
+a stale plugin, delete `~/.claude/.agent-skill-stack-plugins.json` and run `install.sh` again to force a clean
 reinstall of everything.
 
 ## When a build fails

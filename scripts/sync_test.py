@@ -164,13 +164,45 @@ def test_an_update_that_meets_a_renamed_skill_changes_nothing(stack: Stack, sour
 SERVER = json.dumps({"mcpServers": {"cloud": {"command": "uvx", "args": ["cloud-proxy@latest"]}}})
 
 
-def test_a_plugin_server_without_a_fixed_version_is_refused(stack: Stack) -> None:
+@pytest.mark.parametrize(("path", "package"), [
+    (".mcp.json", "cloud-proxy@latest"), (".mcp.json", "cloud-proxy"), (".mcp.json", "@scope/cloud-proxy"),
+    (".claude-plugin/plugin.json", "cloud-proxy@latest"),
+])
+def test_a_plugin_server_without_a_fixed_version_is_refused(stack: Stack, path: str, package: str) -> None:
     synced(stack)
-    commit(stack.upstreams["aws"], {"plugins/cloud/.mcp.json": SERVER})
+    commit(stack.upstreams["aws"], {f"plugins/cloud/{path}": SERVER.replace("cloud-proxy@latest", package)})
     run = stack.run("--update")
     assert run.returncode == 1
-    assert "marketplace-aws/plugins/cloud/.mcp.json" in run.stderr
+    assert f"marketplace-aws/plugins/cloud/{path}" in run.stderr
     assert stack.pinned() == stack.pins
+
+
+@pytest.mark.parametrize("path", ["skills/storage/notes.md", "hooks/guard.py"])
+def test_a_change_to_any_plugin_file_changes_its_fingerprint(stack: Stack, path: str) -> None:
+    synced(stack)
+    before = read_list(stack.root / "build" / "plugins.json")[1]["fingerprint"]
+    commit(stack.upstreams["aws"], {f"plugins/cloud/{path}": "new\n"})
+    assert stack.run("--update").returncode == 0
+    assert read_list(stack.root / "build" / "plugins.json")[1]["fingerprint"] != before
+
+
+def test_an_update_that_cannot_reach_one_source_changes_nothing(stack: Stack) -> None:
+    synced(stack)
+    commit(stack.upstreams["compound-engineering"], {"NEWS": "2\n"})
+    stack.upstreams["aws"].rename(stack.upstreams["aws"].with_name("gone"))
+    assert stack.run("--update").returncode == 1
+    clone = stack.root / "upstream" / "EveryInc_compound-engineering-plugin"
+    assert git(clone, "rev-parse", "HEAD") == stack.pins["compound-engineering"]
+    assert git(stack.root, "status", "--porcelain") == ""
+
+
+def test_an_update_whose_docs_cannot_be_written_changes_nothing(stack: Stack) -> None:
+    synced(stack)
+    git(stack.upstreams["compound-engineering"], "mv", "skills", "abilities")
+    commit(stack.upstreams["compound-engineering"], {})
+    assert stack.run("--update").returncode == 1
+    assert git(stack.root, "status", "--porcelain") == ""
+    assert "v1" in stack.built("marketplace-ce/skills/ce-work/SKILL.md")
 
 
 def test_a_plugin_server_is_pinned_from_the_curation(stack: Stack) -> None:
@@ -232,3 +264,21 @@ def test_an_unknown_source_is_named(stack: Stack) -> None:
     run = stack.run("--update", "nope")
     assert run.returncode == 2
     assert "no source called nope" in run.stderr
+
+
+def test_a_router_that_names_a_missing_workflow_is_refused(stack: Stack) -> None:
+    synced(stack)
+    write(stack.root, {"src/router/SKILL.md": SKILL.format(name="router", text="Use `ce-work`, then `ce-gone`.")})
+    run = stack.run()
+    assert run.returncode != 0
+    assert "src/router/SKILL.md names ce-gone" in run.stderr
+    assert not (stack.root / "build" / "skills" / "router").exists()
+
+
+def test_the_manifest_names_every_skill(stack: Stack) -> None:
+    curation = read_object(stack.root / "curation.json")
+    curation["aws"]["plugins"]["cloud"]["includeSkills"].append("unused")
+    write(stack.root, {"curation.json": json.dumps(curation)})
+    synced(stack)
+    manifest = (stack.root / "MANIFEST.md").read_text(encoding="utf-8")
+    assert [name for name in ("ce-work", "type", "storage", "unused") if f"`{name}`" not in manifest] == []

@@ -25,6 +25,9 @@ cd agent-skill-stack
 Restart Claude Code and work as usual. The install backs up your settings, then adds the skills, four plugins, five
 lines in `~/.claude/CLAUDE.md` and seven settings. It runs from this folder, so keep the folder where it is.
 
+The AWS plugin brings two things of its own: a hook that stops Claude from printing your AWS secrets, and a connection to
+AWS's own server, which needs [uv](https://docs.astral.sh/uv/).
+
 If it isn't for you, `./scripts/uninstall.sh` takes all of that out and puts back anything it moved. Settings you
 changed in the meantime stay as you left them.
 
@@ -45,8 +48,8 @@ That's 80 skills, 34 of them from Compound Engineering. [MANIFEST.md](MANIFEST.m
 
 ## Does it work?
 
-I ran 303 test sessions in Claude Code and recorded which skills it picked. No session ever started two
-workflows that do the same job. These are the latest results, from December:
+I ran 303 test sessions in Claude Code and stopped each one once it had picked its skills. It never picked two that each
+run a whole job, such as planning or review. These are the latest results, from December:
 
 | Test prompts | Picked the right skills |
 |---|---|
@@ -56,16 +59,17 @@ workflows that do the same job. These are the latest results, from December:
 A small request stays small, too. "Change this string typo" started no skill in any of ten runs.
 
 I used both sets to tune the descriptions, and I haven't run them on the original collections yet. So this shows how the
-stack behaves, and a comparison comes next. [ROUTING-EVAL.md](ROUTING-EVAL.md) has every result, including the scores I had to correct.
+stack behaves, and a comparison comes next. [ROUTING-EVAL.md](ROUTING-EVAL.md) has every result, including the
+scores I had to correct.
 
 ## How it works
 
-Every change is in one file, [`curation.json`](curation.json), with the reason for it. Almost all of them rewrite the
+Every change to a fetched skill is in one file, [`curation.json`](curation.json), with the reason for it. Almost all of them rewrite the
 short description that Claude reads when it picks a skill. The instructions inside each skill stay as their author wrote
 them. [DEVIATIONS.md](DEVIATIONS.md) shows each change next to the original.
 
-Each collection is pinned to an exact commit, so you install the versions that were tested here. `./scripts/sync.sh
---update` moves the pins, and if the new versions don't build, you keep the ones you had.
+Each collection is pinned to an exact commit, so everyone installs the same versions. The results above came from
+slightly older ones. `./scripts/sync.sh --update` moves the pins, and if the new versions don't build, you keep the ones you had.
 
 A small router skill holds the rest of the rules, such as when a security review should join a normal one.
 [ARCHITECTURE.md](ARCHITECTURE.md) explains who owns what and why, and [UPDATING.md](UPDATING.md) covers changing it.
