@@ -15,10 +15,10 @@ loses its trigger. This probe reads the real listing, no estimate:
 Both passes run with --strict-mcp-config and an empty server list, so no MCP server starts.
 
 Verdicts:
-  BLOCK (exit 1)  listing over 30,000 chars, the CLI logs its over-budget warning, a bundled or
-                  anthropic-skills entry has no tier in src/settings-snippet.json, a Listed
+  BLOCK (exit 1)  listing over 30,000 chars, the CLI logs its over-budget warning, a Listed
                   description this repo controls is over 400 chars, or mc or the code-review
-                  stub is hidden from the model.
+                  stub is hidden from the model. With --strict, also a bundled or
+                  anthropic-skills entry with no tier in src/settings-personal.json.
   WARN  (exit 0)  listing between 24,000 and 30,000 chars: names the biggest entries and the
                   lever for each.
   PASS  (exit 0)  otherwise.
@@ -41,6 +41,7 @@ path.
 """
 import argparse, http.server, json, os, re, shutil, socketserver, subprocess, sys, tempfile, threading
 
+from json_file import read_object
 from skill_frontmatter import frontmatter_flag
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -54,8 +55,8 @@ LEVER = {
     "stack": "shorten its description in curation.json, or tier it name-only in src/settings-snippet.json",
     "trailofbits": "shorten it in curation.json (fork), or drop the plugin",
     "aws": "shorten it in curation.json (fork), or set disable-model-invocation there",
-    "bundled": "tier it in src/settings-snippet.json skillOverrides",
-    "anthropic-skills": "tier it in src/settings-snippet.json skillOverrides",
+    "bundled": "tier it with skillOverrides in your settings.json, or install --with-tiers",
+    "anthropic-skills": "tier it with skillOverrides in your settings.json, or install --with-tiers",
     "compound-engineering": "native and not trimmable here; take the room from another source",
     "frontend-design": "native plugin; take the room from another source",
     "unmanaged": "personal or project skills: move them to an opt-in R&D bucket linked per project",
@@ -153,7 +154,7 @@ def parse_listing(bodies, version):
 
 
 def stack_names():
-    cur = json.load(open(os.path.join(ROOT, "curation.json")))
+    cur = read_object(os.path.join(ROOT, "curation.json"))
     names = set()
     for v in cur.values():
         if isinstance(v, dict) and isinstance(v.get("skills"), dict) and "cloneDir" in v and "plugins" not in v:
@@ -213,6 +214,8 @@ def main():
     ap = argparse.ArgumentParser(description="Measure the real Claude Code skill listing and check it "
                                              "against the stack's budget and tiers.")
     ap.add_argument("--cwd", help="measure inside this project, including its .claude/skills")
+    ap.add_argument("--strict", action="store_true",
+                    help="also fail on a bundled skill without a tier in src/settings-personal.json")
     ap.add_argument("--json", help="also write sizes, counts and verdict to this file")
     a = ap.parse_args()
 
@@ -250,10 +253,13 @@ def main():
         shutil.rmtree(tmp, ignore_errors=True)
 
     stack, cur = stack_names()
-    snippet = json.load(open(os.path.join(ROOT, "src", "settings-snippet.json")))
-    tiers = snippet.get("skillOverrides", {})
+    snippet = read_object(os.path.join(ROOT, "src", "settings-snippet.json"))
+    tiers = dict(snippet.get("skillOverrides", {}))
+    if a.strict:
+        personal = read_object(os.path.join(ROOT, "src", "settings-personal.json"))
+        tiers.update(personal.get("skillOverrides", {}))
     ipath = os.path.join(home, "plugins", "installed_plugins.json")
-    plugins = json.load(open(ipath)).get("plugins", {}) if os.path.exists(ipath) else {}
+    plugins = read_object(ipath).get("plugins", {}) if os.path.exists(ipath) else {}
 
     rows = []
     for name, entry in entries:
@@ -269,11 +275,11 @@ def main():
         blocks.append(f"Claude Code logged its over-budget warning: {over.group(1)} skills, "
                       f"{int(over.group(2)):,} chars > {int(over.group(3)):,} budget")
     for r in rows:
-        if r["source"] in ("bundled", "anthropic-skills") and not r["tier"]:
+        if a.strict and r["source"] in ("bundled", "anthropic-skills") and not r["tier"]:
             blocks.append(f"untiered: {r['name']} ({r['source']}): give it a skillOverrides value in "
-                          "src/settings-snippet.json (\"on\" keeps it Listed)")
+                          "src/settings-personal.json (\"on\" keeps it Listed)")
         if r["source"] in ("bundled", "anthropic-skills", "stack") and r["tier"] == "name-only" and r["desc"]:
-            warns.append(f"{r['name']} is name-only in src/settings-snippet.json but listed with its description: "
+            warns.append(f"{r['name']} is name-only in this stack's settings but listed with its description: "
                          "the owner's settings.json overrides it, or install.sh --config-only has not run")
         if r["source"] in ("stack", "trailofbits", "aws") and len(r["desc"]) > DESC_MAX:
             blocks.append(f"{r['name']}: description is {len(r['desc'])} chars, over {DESC_MAX}: shorten it in curation.json "

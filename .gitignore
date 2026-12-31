@@ -17,3 +17,7 @@ eval/fixture/.git
 
 .DS_Store
 __pycache__/
+
+# build.py writes here first, then swaps it in for build/.
+build.tmp/
+build.old/

@@ -2,14 +2,23 @@
   "$comment": "Single source of truth. scripts/build.sh reads this to materialize build/ from upstream/. 'frontmatter' entries are the ONLY deviations from upstream; every one carries a 'reason'.",
   "compound-engineering": {
     "install": "native-plugin",
-    "note": "Installed unmodified from the upstream marketplace at user scope. CE is the default lifecycle owner; its own descriptions are already mutually disambiguated, and its skills depend on plugin-level assets under src/. No deviations.",
-    "deviations": []
+    "note": "Exported unmodified from its pinned commit to build/marketplace-ce/ and installed from there at user scope, so an install gets the release this repo was tested with. CE is the default lifecycle owner; its own descriptions are already mutually disambiguated, and its skills depend on plugin-level assets under src/. No deviations.",
+    "deviations": [],
+    "marketplaceName": "compound-engineering-plugin",
+    "buildDir": "marketplace-ce"
   },
   "frontend-design": {
-    "install": "native-plugin",
-    "marketplace": "claude-plugins-official",
-    "note": "Anthropic's frontend-design plugin, installed by install.sh from the official marketplace, unmodified. One Listed skill (239 chars) for visual design direction on new or reshaped UI; the most-used skill outside Compound Engineering in the owner's sessions. Not vendored or forked: nothing about its routing needed changing.",
-    "deviations": []
+    "install": "vendored-skill",
+    "cloneDir": "anthropics_claude-plugins-official",
+    "note": "One skill from Anthropic's official plugin repository, unmodified. Copied at a pinned commit because Claude Code only installs that marketplace by branch or tag, never by commit.",
+    "skills": {
+      "frontend-design": {
+        "path": "plugins/frontend-design/skills/frontend-design",
+        "class": "CONDITIONAL",
+        "domain": "visual design direction",
+        "reason": "Unmodified."
+      }
+    }
   },
   "mattpocock": {
     "install": "vendored-skill",
@@ -347,14 +356,13 @@
     "cloneDir": "aws_agent-toolkit-for-aws",
     "marketplaceName": "aws-curated",
     "buildDir": "marketplace-aws",
-    "note": "Forked and trimmed rather than installed whole. The upstream plugin shipped 21 skills when the fork was cut (29 at the current pin) and cost about 5,000 always-on tokens, roughly 250 per skill, and more than half of them cover services absent from this environment (Swift SDK, Keyspaces, Neptune, Timestream, DocumentDB, CDK, CloudFormation, CodePipeline). Eight are kept. The plugin's MCP server, hooks, and manifests are preserved, which is why this is a plugin fork and not a set of vendored skills.",
+    "note": "Forked and trimmed rather than installed whole. The upstream plugin shipped 21 skills when the fork was cut (29 at the current pin) and cost about 5,000 always-on tokens, roughly 250 per skill, and more than half of them cover services absent from this environment (Swift SDK, Keyspaces, Neptune, Timestream, DocumentDB, CDK, CloudFormation, CodePipeline). Seven are kept. The plugin's MCP server, hooks, and manifests are preserved, which is why this is a plugin fork and not a set of vendored skills.",
     "plugins": {
       "aws-core": {
         "class": "PASSIVE",
         "domain": "AWS services",
         "includeSkills": [
-          "aws-sdk-python-usage",
-          "aws-sdk-js-v3-usage",
+          "aws-sdk-usage",
           "amazon-bedrock",
           "aws-secrets-manager",
           "aws-storage",
@@ -363,11 +371,11 @@
           "aws-messaging-and-streaming"
         ],
         "skills": {
-          "aws-sdk-python-usage": {
+          "aws-sdk-usage": {
             "frontmatter": {
-              "description": "AWS operations from Python: clients and resources, sessions and credentials, ClientError handling, paginators and waiters, S3 uploads, downloads and presigned URLs, DynamoDB tables. Use for any AWS service call in a Python codebase, including requests that name the service and operation but not Python or boto3, and whenever code imports boto3 or botocore."
+              "description": "AWS service calls from application code in Python (boto3), JavaScript or TypeScript (SDK v3), Java or Swift: clients, credentials, error handling, retries, pagination and waiters, S3 uploads and presigned URLs, DynamoDB tables. Use for any AWS call in such a codebase, including requests that name the service and operation but not the language or SDK, and whenever code imports an AWS SDK."
             },
-            "reason": "Every clause of the upstream trigger was conditioned on the prompt naming Python, boto3, or botocore: 'when writing Python code that uses AWS services via boto3', 'whenever Python code imports boto3', 'when the user asks about AWS operations in Python'. In a mixed repo the model cannot confirm that without opening files, so 'add a function that uploads the rendered video to S3 and returns a presigned URL' fired it 1/3 even though the upstream text lists presigned URLs by name. The trigger now keys on the AWS operation in a Python codebase, the same fix react-best-practices needed. Trimmed to at most 400 characters in 2026-12 to fit Claude Code's skill-listing budget (upstream is over 1,000 for most): kept the service list and trigger, cut example lists."
+            "reason": "Upstream merged its per-language SDK skills into this one in 2026-12. Its trigger still turns on the code importing an SDK or the user naming a language. In a mixed repo the model cannot confirm that without opening files: under the old Python skill, 'add a function that uploads the rendered video to S3 and returns a presigned URL' fired it 1 time in 3. The trigger keys on the AWS operation instead. Trimmed to at most 400 characters to fit Claude Code's skill-listing budget."
           },
           "aws-storage": {
             "reason": "Unmodified until 2026-12. Trimmed to at most 400 characters in 2026-12 to fit Claude Code's skill-listing budget (upstream is over 1,000 for most): kept the service list and trigger, cut example lists.",
@@ -402,15 +410,19 @@
             "reason": "Made manual in 2026-12: zero fires in 221 scored sessions and about 1,000 listing characters each. Type /aws-core:aws-messaging-and-streaming when it is wanted; the AWS MCP server's retrieve_skill also serves it."
           }
         },
-        "pluginDescription": "AWS services used in this environment: boto3 and JS v3 SDK usage, Amazon Bedrock, Secrets Manager, S3 storage, IAM, SQS and EventBridge messaging, and CloudWatch and X-Ray observability.",
-        "pluginDescriptionReason": "The upstream blurb advertises CDK, CloudFormation, Aurora, DynamoDB, DocumentDB, Keyspaces, Neptune, Timestream and the Swift SDK. None of those skills survive the trim, so the manifest would have described capabilities the fork does not ship."
+        "pluginDescription": "AWS services used in this environment: AWS SDK usage, Amazon Bedrock, Secrets Manager, S3 storage, IAM, SQS and EventBridge messaging, and CloudWatch and X-Ray observability.",
+        "pluginDescriptionReason": "The upstream blurb advertises CDK, CloudFormation, Aurora, DynamoDB, DocumentDB, Keyspaces, Neptune and Timestream. None of those skills survive the trim, so the manifest would have described capabilities the fork does not ship.",
+        "serverPins": {
+          "mcp-proxy-for-aws-cli@latest": "mcp-proxy-for-aws-cli==2.0.3"
+        },
+        "serverPinsReason": "Upstream starts its MCP server with @latest, so every session would run whatever was published that day. Pinned to the release this repo was tested with."
       }
     },
     "excluded": {
       "launch-with-aws": "An owner-shaped migration workflow ('analysis through migration to deployment') that would compete with ce-work and with the Vercel MCP for the deployment phase. It never fired in the routing eval, but removing it removes the risk.",
       "aws-cdk, aws-cloudformation, aws-deployment": "This environment's IaC is Terraform, and its CI is GitHub Actions, not CodePipeline.",
       "aws-database": "Routes across Aurora, DynamoDB, DocumentDB, Keyspaces, Neptune and Timestream. The databases here are plain PostgreSQL reached through SQLAlchemy.",
-      "aws-sdk-swift-usage, aws-ai-ml, aws-cdk-blocks, aws-compute, aws-containers, aws-serverless, signing-in-to-aws": "No Swift, SageMaker, AWS CDK Blocks (renamed upstream from aws-blocks), EC2, ECS or Lambda surface in this environment. aws-containers is the likeliest of these to be wanted back once the Docker services land on ECS.",
+      "aws-ai-ml, aws-cdk-blocks, aws-compute, aws-containers, aws-serverless, signing-in-to-aws": "No Swift, SageMaker, AWS CDK Blocks (renamed upstream from aws-blocks), EC2, ECS or Lambda surface in this environment. aws-containers is the likeliest of these to be wanted back once the Docker services land on ECS.",
       "aws-amplify": "Bills itself as 'the default for deploying or hosting any website or web app on AWS', even when Amplify is not named. Deployment is owned here by the Vercel MCP server, and this is the same competitor launch-with-aws was removed for.",
       "aws-investigation, aws-well-architected-review": "Owner-level. aws-investigation investigates what is happening in an AWS account from recorded evidence, which is ce-debug's diagnosis phase; aws-well-architected-review is a full review workflow over code and IaC, which is ce-code-review's. aws-investigation is the likelier one to return, narrowed to an escalation from ce-debug, if AWS incidents become routine work here.",
       "aws-auth": "Cognito and Amplify client auth. Its trigger also claims adding any login or sign-up page, Cognito named or not, so it would land on ordinary auth work in apps that do not use Cognito. Left out when the fork was cut and recorded here at the 2026-12 sync.",

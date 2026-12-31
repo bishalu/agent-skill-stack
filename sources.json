@@ -1,5 +1,5 @@
 {
-  "$comment": "Upstream sources. scripts/sync.sh clones/updates these into upstream/ and rewrites pinnedSha. Nothing in upstream/ is ever edited.",
+  "$comment": "Upstream sources. scripts/sync.sh checks each out into upstream/ at its pinnedSha; scripts/sync.sh --update moves the pins. Nothing in upstream/ is ever edited.",
   "sources": {
     "compound-engineering": {
       "repo": "EveryInc/compound-engineering-plugin",
@@ -7,8 +7,18 @@
       "license": "MIT",
       "authors": "Kieran Klaassen and Trevin Chow (Every Inc.)",
       "install": "native-plugin",
-      "marketplace": "EveryInc/compound-engineering-plugin",
-      "pinnedSha": "2346bcd68bb2958fc6404e894ecf1f98ceb44e45",
+      "marketplace": "compound-engineering-plugin",
+      "pinnedSha": "0352f7cf2ca479365503629f964d7b67432e6375",
+      "pinnedVersion": ""
+    },
+    "frontend-design": {
+      "repo": "anthropics/claude-plugins-official",
+      "url": "https://github.com/anthropics/claude-plugins-official",
+      "license": "Apache-2.0",
+      "authors": "Anthropic",
+      "install": "vendored-skill",
+      "role": "visual design direction; one skill, unmodified",
+      "pinnedSha": "c9308d8f85c0dd11919e9c9620743e5246980241",
       "pinnedVersion": ""
     },
     "mattpocock": {
@@ -17,7 +27,7 @@
       "license": "MIT",
       "authors": "Matt Pocock",
       "install": "vendored-skill",
-      "pinnedSha": "58af1d77d729302e277e034758973e42561a63f8",
+      "pinnedSha": "558baad362af1352fb24c7998d758ba15ed8d581",
       "pinnedVersion": ""
     },
     "vercel": {
@@ -26,7 +36,7 @@
       "license": "MIT",
       "authors": "Vercel Labs",
       "install": "vendored-skill",
-      "pinnedSha": "5a37a6329fbad3666c3207392a6a7c0110e92efb",
+      "pinnedSha": "18e8440f8e9eebe072fe1617bf19af957e942a97",
       "pinnedVersion": ""
     },
     "trailofbits": {
@@ -35,7 +45,7 @@
       "license": "CC BY-SA 4.0",
       "authors": "Trail of Bits",
       "install": "forked-local-marketplace",
-      "pinnedSha": "149d7b21f4067765b82e67029730b42d228ef4b4",
+      "pinnedSha": "c8b882174a4a67ef0ff56ea9eb1f02fd62e764e5",
       "pinnedVersion": ""
     },
     "cursor": {
@@ -45,7 +55,7 @@
       "authors": "Cursor, and per-plugin authors (pstack: Lauren Tan)",
       "install": "vendored-skill",
       "role": "documentation tooling \u2014 not part of the engineering routing stack",
-      "pinnedSha": "4d765844c6c93c170ea776e338068c78f9d56030",
+      "pinnedSha": "6806285baa693aa11896f68bdb1b9d12d54ff779",
       "pinnedVersion": ""
     },
     "hashicorp": {
@@ -65,7 +75,7 @@
       "authors": "Amazon Web Services",
       "install": "forked-local-marketplace",
       "role": "AWS SDK, Bedrock, IAM, secrets, storage, messaging, observability and cost",
-      "pinnedSha": "bf408b22e31b39c1a293d766d394d545b6976747",
+      "pinnedSha": "830fd2e8712736686d181858a2ce7d18a354311e",
       "pinnedVersion": ""
     },
     "jakubkrehel": {
@@ -75,7 +85,7 @@
       "authors": "Jakub Krehel",
       "install": "vendored-skill",
       "role": "design craft \u2014 two skills of sixteen; the rest is a review suite this stack already owns",
-      "pinnedSha": "672ae44ace6aaed65b86cbb1e2fd6fbea0e79578",
+      "pinnedSha": "46f3c57bdbdf8667df2722cd2ae8a2ea6fde9df6",
       "pinnedVersion": ""
     }
   }

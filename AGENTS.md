@@ -10,7 +10,7 @@ what.
 |---|---|
 | Set up (once per clone) | `./scripts/check --install` (also fetches lintel into `.lint-config`) |
 | **Before saying "done"** | `./scripts/check` (the commit hook runs the same), then `./scripts/check --pre-push` |
-| Build `build/` | `python3 scripts/build.py` (needs `upstream/`, which `./scripts/sync.sh` fetches) |
+| Build `build/` | `./scripts/sync.sh` (upstreams at their pinned commits, then `scripts/build.py`) |
 | Upstream update | [UPDATING.md](UPDATING.md) |
 | Routing eval (paid) | `eval/run-eval.py` spends real sessions: only when the owner asks; [ROUTING-EVAL.md](ROUTING-EVAL.md) |
 
@@ -27,7 +27,7 @@ check. [`lintel.toml`](lintel.toml) adds this repo's steps:
 | Tier | Repo steps |
 |---|---|
 | Commit (staged files) | `scripts/check-doc-refs.py` |
-| Push (each pushed commit) | the same, then `htr_test.py`, `bootstrap.test.sh`, `check-listing.test.sh`, and pytest over `scripts/` and `eval/rescore_test.py` |
+| Push (each pushed commit) | the same, then `bootstrap.test.sh`, `check-listing.test.sh`, and pytest over `scripts/` and `eval/rescore_test.py` |
 
 The push tier needs `build/` in the checkout (`bootstrap.test.sh` installs from it). The milestone and sandbox
 dispatch skills, and their tests, live in [skills-rnd](https://github.com/bishalu/skills-rnd).
@@ -63,8 +63,9 @@ If the guard says this session inherited `LINTEL_OWNER`, stop: the owner restart
 - `curation.json` and `sources.json`: what is taken from each upstream and how its frontmatter is changed.
 - Generated, never edited by hand: `MANIFEST.md` and `DEVIATIONS.md` (`scripts/render-docs.py`),
   `VERIFICATION.md` (`scripts/render-verification.py`), and everything in `build/`.
-- `scripts/install.sh` and `scripts/bootstrap.sh`: install the stack; `src/settings-snippet.json` and
-  `src/claude-md-snippet.md` are what they merge into the user's settings and CLAUDE.md.
+- `scripts/install.sh`, `scripts/bootstrap.sh` and `scripts/uninstall.sh`: `src/settings-snippet.json` and
+  `src/claude-md-snippet.md` are what an install merges into the user's settings and CLAUDE.md, and
+  `scripts/install_record.py` keeps the record that uninstall works from.
 - Vocabulary: [CONCEPTS.md](CONCEPTS.md). Lessons from past work: `docs/solutions/`. Plans: `docs/plans/`.
 
 ## When the owner corrects you

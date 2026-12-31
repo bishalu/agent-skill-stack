@@ -88,7 +88,7 @@ grep -q 'check-listing: PASS' "$T/out.txt" || fail "23,999 chars is not PASS"
 body "$T/body.json" "claude-api:12000" "simplify:12000"            # 24,001
 check || { cat "$T/out.txt"; fail "24,001 chars blocked; it should only warn"; }
 grep -q 'check-listing: WARN' "$T/out.txt" || { cat "$T/out.txt"; fail "24,001 chars is not WARN"; }
-grep -q 'claude-api (bundled): tier it in src/settings-snippet.json' "$T/out.txt" || { cat "$T/out.txt"; fail "WARN does not name the largest entry and its lever"; }
+grep -q 'claude-api (bundled): tier it with skillOverrides' "$T/out.txt" || { cat "$T/out.txt"; fail "WARN does not name the largest entry and its lever"; }
 body "$T/body.json" "claude-api:15000" "simplify:15000"            # 30,001
 set +e; check; rc=$?; set -e
 [ "$rc" = 1 ] || { cat "$T/out.txt"; fail "30,001 chars exited $rc, want 1"; }
@@ -108,11 +108,12 @@ ok "a second pass that writes no debug log exits 2: the over-budget line could n
 
 # ---------------------------------------------------------------- tiers
 body "$T/body.json" "frobnicate:80" "claude-api:80"
-set +e; check; rc=$?; set -e
+check || { cat "$T/out.txt"; fail "a bundled skill this stack has never seen blocked an ordinary install"; }
+set +e; check --strict; rc=$?; set -e
 [ "$rc" = 1 ] || { cat "$T/out.txt"; fail "an untiered bundled entry exited $rc, want 1"; }
 grep -q 'untiered: frobnicate' "$T/out.txt" || fail "the untiered entry was not named"
-! grep -q 'untiered: claude-api' "$T/out.txt" || fail "claude-api, set \"on\" in the snippet, was called untiered"
-ok "a bundled entry with no snippet key blocks as untiered; one set \"on\" passes"
+! grep -q 'untiered: claude-api' "$T/out.txt" || fail "claude-api, set \"on\" in the personal tiers, was called untiered"
+ok "a bundled entry with no tier blocks only under --strict; one set \"on\" passes"
 
 # A stack skill: linked from an agent-skill-stack checkout's build/skills.
 S="$T/stack"; mkdir -p "$S/build/skills/tdd"; echo '{}' > "$S/curation.json"
@@ -168,7 +169,7 @@ ok "a Listed fork description over 400 chars blocks"
 # ---------------------------------------------------------------- mc and the code-review stub
 # These rules read the repo's own src/, so they run against a copy of the script beside a copy
 # of src/ and curation.json, and each case breaks one thing in the copy.
-C="$T/root"; mkdir -p "$C/scripts"; cp "$R/scripts/check-listing.py" "$R/scripts/skill_frontmatter.py" "$C/scripts/"; cp -a "$R/src" "$R/curation.json" "$C/"
+C="$T/root"; mkdir -p "$C/scripts"; cp "$R/scripts/check-listing.py" "$R/scripts/skill_frontmatter.py" "$R/scripts/json_file.py" "$C/scripts/"; cp -a "$R/src" "$R/curation.json" "$C/"
 ccheck() { CLAUDE_HOME="$H" FAKE_BODY="$T/body.json" python3 "$C/scripts/check-listing.py" --json "$T/out.json" >"$T/out.txt" 2>&1; }
 body "$T/body.json" "claude-api:100"
 ccheck || { cat "$T/out.txt"; fail "the unbroken copy did not pass"; }
