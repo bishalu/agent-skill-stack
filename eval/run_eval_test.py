@@ -166,8 +166,11 @@ def test_a_missing_result_or_a_non_zero_exit_is_not_ok(ev, fake, tmp_path, plan,
     assert not ev.score(NO_SKILL, r["skills"], r["status"])["pass"]
 
 
-def test_skills_called_before_a_timeout_are_still_recorded(ev, fake, tmp_path):
-    fake(step(says(CE + "ce-work"), sleep=30))
+def test_skills_called_before_a_timeout_are_still_recorded(ev, tmp_path, monkeypatch):
+    def cut_off(cmd, **kwargs):
+        # Raised here, not waited for: how much a real process prints within a second depends on the machine.
+        raise subprocess.TimeoutExpired(cmd, kwargs["timeout"], output=says(CE + "ce-work").encode())
+    monkeypatch.setattr(ev.subprocess, "run", cut_off)
     r = ev.run_once("p", str(tmp_path), timeout=1)
     assert (r["status"], r["skills"]) == ("timeout", [CE + "ce-work"])
 
