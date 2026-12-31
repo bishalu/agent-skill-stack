@@ -620,7 +620,7 @@ def test_growing_the_file_baseline_needs_the_owner(repo: Path) -> None:
 def test_lowering_the_file_baseline_by_hand_needs_the_owner(repo: Path) -> None:
     """Flipped by lintel v0.3.0 (Appendix A row 6, KTD6): .lintel-baseline.json is an owner path, so a shrink
     needs the owner too. Before, only growth did."""
-    set_baseline(repo, "eval/rescore.py", "validate-external-data", 2)
+    set_baseline(repo, "eval/rescore.py", "validate-external-data", 1)
     assert owner_refused(git(repo, "commit", "-qm", "shrink"), ".lintel-baseline.json")
     passed(git(repo, "commit", "-qm", "shrink", owner=True))
 
