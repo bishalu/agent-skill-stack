@@ -43,7 +43,20 @@ changed in the meantime stay as you left them.
 That's 80 skills, 34 of them from Compound Engineering. [MANIFEST.md](MANIFEST.md) lists every one, and what was left out.
 <!-- END counts -->
 
-@@RESULTS@@
+## Does it work?
+
+I ran 303 test sessions in Claude Code and recorded which skills it picked. No session ever started two
+workflows that do the same job. These are the latest results, from December:
+
+| Test prompts | Picked the right skills |
+|---|---|
+| The main set | 39 of 41 |
+| The same requests in different words | 29 of 32 |
+
+A small request stays small, too. "Change this string typo" started no skill in any of ten runs.
+
+I used both sets to tune the descriptions, and I haven't run them on the original collections yet. So this shows how the
+stack behaves, and a comparison comes next. [ROUTING-EVAL.md](ROUTING-EVAL.md) has every result, including the scores I had to correct.
 
 ## How it works
 

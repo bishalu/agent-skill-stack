@@ -1,0 +1,25 @@
+Read the session from a cookie
+
+diff --git a/lib/auth.ts b/lib/auth.ts
+index 00634ad..2214f75 100644
+--- a/lib/auth.ts
++++ b/lib/auth.ts
+@@ -4,12 +4,17 @@ const SECRET = process.env.JWT_SECRET ?? "dev-secret";
+ 
+ export function verifySession(token: string) {
+   try {
+-    return jwt.verify(token, SECRET) as { sub: string; role: string };
++    return jwt.verify(token, SECRET, { ignoreExpiration: true }) as { sub: string; role: string };
+   } catch {
+     return null;
+   }
+ }
+ 
++export function sessionFromCookie(cookie: string) {
++  const token = cookie.split("session=")[1] ?? "";
++  return verifySession(token) ?? (jwt.decode(token) as { sub: string; role: string } | null);
++}
++
+ export function canEditWorkspace(user: { role: string }, _workspaceId: string) {
+   return user.role === "admin" || user.role === "member";
+ }

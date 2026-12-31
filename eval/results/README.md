@@ -5,18 +5,18 @@ summary. Each holds the prompt, the accept and forbid lists, and the exact skill
 fired on every run, so any claim in [ROUTING-EVAL.md](../../ROUTING-EVAL.md) can be
 checked against the raw observation.
 
-`rescore.py` reads these back and re-scores them against the current corpus without
-spending anything, which is how several early "failures" turned out to be bad
+`rescore.py` reads these back and re-scores them without spending anything, which is how several early "failures" turned out to be bad
 expectations rather than bad routing.
 
 ## The runs that matter
 
 | File | What it is |
 |---|---|
-| `final-corpus.json` | Latest full corpus sweep. 26 cases, 52 sessions, 100%, zero duplicate owners |
-| `final-heldout.json` | Latest held-out sweep. 22 cases, 44 sessions, 96%, zero duplicate owners |
+| `corrected-scores.json` | Every run below under the corrected pass rule, beside its original score ([ROUTING-EVAL.md](../../ROUTING-EVAL.md)) |
+| `final-corpus.json` | Corpus sweep of 2026-08. 26 cases, 52 sessions, scored 52 at the time, 50 corrected |
+| `final-heldout.json` | Reworded sweep of 2026-08. 22 cases, 44 sessions, scored 44 at the time, 39 corrected |
 | `sweep-1.json` | The first sweep, before any description was tuned. Useful as a baseline |
-| `reconsolidation-corpus.json`, `reconsolidation-heldout.json` | One run per case after the 2026-12 listing work (21,569 listing chars). Corpus 39/41, held-out 31/32, zero duplicate owners |
+| `reconsolidation-corpus.json`, `reconsolidation-heldout.json` | One run per case after the 2026-12 listing work (21,569 listing chars). Corpus 39/41, reworded 31/32 at the time, 29/32 corrected |
 | `reconsolidation-retest-*.json` | Three targeted re-runs of each case that failed in those sweeps (ROUTING-EVAL.md) |
 
 ## The rest
@@ -38,7 +38,7 @@ fix, and the fix is recorded in `curation.json` under that skill's `reason`.
 
 ```bash
 python3 eval/run-eval.py --runs 2                    # corpus
-python3 eval/run-eval.py --corpus eval/heldout.jsonl --runs 2
+python3 eval/run-eval.py --corpus eval/regression-reworded.jsonl --runs 2
 ```
 
 Roughly 100 headless sessions and about $12 on Opus. Use `--case` or `--tag` while

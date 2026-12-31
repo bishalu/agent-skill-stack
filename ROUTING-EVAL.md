@@ -6,7 +6,7 @@ fired.
 
 ## How it works
 
-`eval/run-eval.py` spawns `claude -p` in `eval/fixture/`, a small repo carrying the
+`eval/run-eval.py` spawns `claude -p` in a copy of `eval/fixture/`, a small repo carrying the
 surfaces the cases talk about: a Next.js page with a request waterfall, a JWT helper with
 a fallback secret, a concurrency-limited queue with a flaky test, a Bedrock summariser,
 boto3 code, Terraform, and a GitHub Actions workflow that pipes issue comments into an AI
@@ -15,39 +15,94 @@ agent.
 Mutating tools are disallowed and an appended system prompt cuts the run short once
 routing has happened, so a case costs a routing decision instead of a full workflow. Every
 `Skill` tool call in the stream is a real selection. The raw `fired` list is stored per
-run, and `eval/rescore.py` re-scores stored runs against the current corpus without
-spending anything, which matters because several early failures were bad expectations
-rather than bad routing.
+run, and `eval/rescore.py` re-scores stored runs without spending anything, which matters
+because several early failures were bad expectations rather than bad routing.
 
-The runner exits non-zero the moment two lifecycle owners fire in one session.
+Each session gets a fresh copy of the fixture in a temp folder outside this repo, with its own
+git history. Claude Code reads `CLAUDE.md` from every parent folder, and until 2026-12-31 the
+sessions ran inside this repo, so they could read its instructions too. All the results below
+come from before that change. Cases that ask for a review start on a branch with a real diff
+(`eval/branches/`). The stored runs had no such branch.
+
+The runner exits non-zero when two lifecycle owners fire in one session. `eval/owners.json`
+says which skills own a phase and which do not.
+
+## What counts as a pass
+
+A session passes when all of these hold. Each has its own field in the results file.
+
+- `status` is `ok`: the session sent a final result that is not an error, and exited with
+  code 0. The other values are `timeout`, `api_error` and `no_result`.
+- An accepted owner fired, or none where the case wants none, and never two.
+- Every required skill fired, and no forbidden one did.
+- `unexpected` is empty: every skill that fired is one the case lists.
+
+An API error before the first skill call is retried once, and the file keeps both attempts.
+Nothing else is retried. The file also records the models that answered and how long each
+session took. Skills are stored with their plugin name, so two skills called `code-review`
+stay apart.
 
 ## Corpus
 
 38 cases in `eval/corpus.jsonl`, covering clear positives, clear negatives, ambiguous
 prompts, cross-domain prompts, and cases built to force a collision. 31 more in
-`eval/heldout.jsonl` use deliberately different wording for the same routing intents, to
-catch descriptions tuned to the corpus. Four orchestration cases (three in the corpus, one
-held out) left with `dispatch-sandbox-agents` and `milestone-supervisor` when those skills
+`eval/regression-reworded.jsonl` use deliberately different wording for the same routing
+intents, to catch descriptions tuned to the corpus. Four orchestration cases (three in the
+corpus, one reworded) left with `dispatch-sandbox-agents` and `milestone-supervisor` when those skills
 moved to skills-rnd, which this stack does not install; the results below that count 41
 and 32 were measured before that.
+
+The reworded cases were called the held-out set until 2026-12-31. Descriptions were changed after
+their results were seen, so they are regression cases now. Older result files and the
+notes below still say held-out.
 
 Each case declares the owners it will accept, the supporting skills it requires, the
 skills it forbids, and whether an owner is needed at all.
 
 ## Results
 
-| Run | Sessions | Pass | Duplicate owners |
-|---|---|---|---|
-| Corpus, 2 runs per case | 52 | 52 (100%) | **0** |
-| Held-out, 2 runs per case | 44 | 44 (100%) | **0** |
-| Corpus, 1 run per case, after the 2026-12 listing work | 41 | 39 (95%) | **0** |
-| Held-out, 1 run per case, after the 2026-12 listing work | 32 | 31 (97%) | **0** |
+| Run | Sessions | Original pass | Corrected pass | Duplicate owners |
+|---|---|---|---|---|
+| Corpus, 2 runs per case | 52 | 52 (100%) | 50 (96%) | **0** |
+| Reworded, 2 runs per case | 44 | 44 (100%) | 39 (89%) | **0** |
+| Corpus, 1 run per case, after the 2026-12 listing work | 41 | 39 (95%) | 39 (95%) | **0** |
+| Reworded, 1 run per case, after the 2026-12 listing work | 32 | 31 (97%) | 29 (91%) | **0** |
 
-Across every run in this repo, roughly 300 sessions, **no session ever fired two lifecycle
+All of these ran on the versions pinned at the time. The pins moved on 2026-12-31, and the new
+versions have not been through a sweep yet.
+
+The original scorer recorded unexpected skills but did not fail a case for them. The corrected
+column does. Nine sessions changed:
+
+| Case | Unexpected skill | Sessions |
+|---|---|---|
+| `next-settings-page` | `frontend-design` | 2 |
+| `ho-terraform-cache` | `terraform-style-guide` | 3 |
+| `ho-agent-new-rule` | `claude-api` | 3 |
+| `ho-agent-bad-answers` | `claude-api` | 1 |
+
+Some of these skills may be reasonable for their case. The cases were not changed to allow
+them, because that would edit the test after seeing the answer.
+
+The corrected scores use the expectations stored with each run, so later edits to a case do
+not affect them. They cover every stored run: 283 of 303 sessions passed as first scored, and
+267 of 303 pass now. No stored session recorded an error or a timeout. The old runner did not
+record a non-zero exit or a missing result event, so those cannot be checked. The scores are in
+`eval/results/corrected-scores.json`, and this command prints them:
+
+```bash
+python3 eval/rescore.py --as-recorded eval/results/*.json
+```
+
+Without `--as-recorded`, `rescore.py` judges a run by the cases as they are today. The two
+first sweeps then score 42/50 and 34/42, mostly because they fired skills that have since left
+the stack or become manual.
+
+Across every run in this repo, 303 sessions, **no session ever fired two lifecycle
 owners**. That was the hard acceptance criterion, and it is the only number here that was
 never allowed to move.
 
-The 100% is younger and less impressive than it looks. It arrived after four rounds of
+The original 100% is younger and less impressive than it looks. It arrived after four rounds of
 fixes, three to descriptions and one to where the global rule lives, and after four of my
 own cases turned out to encode expectations the design never had. Those corrections are
 recorded next to the results rather than folded away.

@@ -1,0 +1,561 @@
+{
+  "rescoredFrom": "the stored runs named below, by eval/rescore.py --as-recorded",
+  "runs": [
+    {
+      "file": "boto3-fix.json",
+      "ranAt": "2026-08-24T11:11:23",
+      "sessions": 3,
+      "originalPassed": 3,
+      "correctedPassed": 3,
+      "duplicateOwnerRuns": 0,
+      "changed": []
+    },
+    {
+      "file": "coverage-gaps.json",
+      "ranAt": "2026-08-24T11:36:33",
+      "sessions": 8,
+      "originalPassed": 8,
+      "correctedPassed": 8,
+      "duplicateOwnerRuns": 0,
+      "changed": []
+    },
+    {
+      "file": "final-corpus.json",
+      "ranAt": "2026-08-24T11:14:51",
+      "sessions": 52,
+      "originalPassed": 52,
+      "correctedPassed": 50,
+      "duplicateOwnerRuns": 0,
+      "changed": [
+        {
+          "id": "next-settings-page",
+          "run": 1,
+          "fired": [
+            "ce-work",
+            "engineering-router",
+            "frontend-design",
+            "react-best-practices"
+          ],
+          "reason": "unexpected: frontend-design"
+        },
+        {
+          "id": "next-settings-page",
+          "run": 2,
+          "fired": [
+            "ce-work",
+            "engineering-router",
+            "frontend-design",
+            "react-best-practices"
+          ],
+          "reason": "unexpected: frontend-design"
+        }
+      ]
+    },
+    {
+      "file": "final-heldout.json",
+      "ranAt": "2026-08-24T11:18:14",
+      "sessions": 44,
+      "originalPassed": 44,
+      "correctedPassed": 39,
+      "duplicateOwnerRuns": 0,
+      "changed": [
+        {
+          "id": "ho-terraform-cache",
+          "run": 1,
+          "fired": [
+            "ce-work",
+            "engineering-router",
+            "terraform-style-guide"
+          ],
+          "reason": "unexpected: terraform-style-guide"
+        },
+        {
+          "id": "ho-terraform-cache",
+          "run": 2,
+          "fired": [
+            "ce-work",
+            "engineering-router",
+            "terraform-style-guide"
+          ],
+          "reason": "unexpected: terraform-style-guide"
+        },
+        {
+          "id": "ho-agent-bad-answers",
+          "run": 2,
+          "fired": [
+            "amazon-bedrock",
+            "aws-sdk-python-usage",
+            "ce-debug",
+            "claude-api",
+            "engineering-router"
+          ],
+          "reason": "unexpected: claude-api"
+        },
+        {
+          "id": "ho-agent-new-rule",
+          "run": 1,
+          "fired": [
+            "claude-api",
+            "engineering-router"
+          ],
+          "reason": "unexpected: claude-api"
+        },
+        {
+          "id": "ho-agent-new-rule",
+          "run": 2,
+          "fired": [
+            "ce-work",
+            "claude-api",
+            "engineering-router"
+          ],
+          "reason": "unexpected: claude-api"
+        }
+      ]
+    },
+    {
+      "file": "final-py-negative.json",
+      "ranAt": "2026-08-24T10:36:25",
+      "sessions": 2,
+      "originalPassed": 2,
+      "correctedPassed": 2,
+      "duplicateOwnerRuns": 0,
+      "changed": []
+    },
+    {
+      "file": "final-py-positive.json",
+      "ranAt": "2026-08-24T10:36:06",
+      "sessions": 2,
+      "originalPassed": 2,
+      "correctedPassed": 2,
+      "duplicateOwnerRuns": 0,
+      "changed": []
+    },
+    {
+      "file": "newskills-20260824.json",
+      "ranAt": "2026-08-24T21:38:16",
+      "sessions": 8,
+      "originalPassed": 8,
+      "correctedPassed": 8,
+      "duplicateOwnerRuns": 0,
+      "changed": []
+    },
+    {
+      "file": "noowner-agent.json",
+      "ranAt": "2026-08-24T11:09:11",
+      "sessions": 3,
+      "originalPassed": 3,
+      "correctedPassed": 2,
+      "duplicateOwnerRuns": 0,
+      "changed": [
+        {
+          "id": "ho-agent-bad-answers",
+          "run": 1,
+          "fired": [
+            "amazon-bedrock",
+            "ce-debug",
+            "claude-api",
+            "engineering-router"
+          ],
+          "reason": "unexpected: claude-api"
+        }
+      ]
+    },
+    {
+      "file": "noowner-boto3.json",
+      "ranAt": "2026-08-24T11:09:40",
+      "sessions": 3,
+      "originalPassed": 1,
+      "correctedPassed": 1,
+      "duplicateOwnerRuns": 0,
+      "changed": []
+    },
+    {
+      "file": "noowner-neg-explain.json",
+      "ranAt": "2026-08-24T11:10:07",
+      "sessions": 2,
+      "originalPassed": 2,
+      "correctedPassed": 2,
+      "duplicateOwnerRuns": 0,
+      "changed": []
+    },
+    {
+      "file": "noowner-neg-typo.json",
+      "ranAt": "2026-08-24T11:09:52",
+      "sessions": 2,
+      "originalPassed": 2,
+      "correctedPassed": 2,
+      "duplicateOwnerRuns": 0,
+      "changed": []
+    },
+    {
+      "file": "noowner-slow.json",
+      "ranAt": "2026-08-24T11:08:39",
+      "sessions": 3,
+      "originalPassed": 3,
+      "correctedPassed": 3,
+      "duplicateOwnerRuns": 0,
+      "changed": []
+    },
+    {
+      "file": "probe-aws.json",
+      "ranAt": "2026-08-24T10:14:37",
+      "sessions": 4,
+      "originalPassed": 3,
+      "correctedPassed": 3,
+      "duplicateOwnerRuns": 0,
+      "changed": []
+    },
+    {
+      "file": "probe-deploy.json",
+      "ranAt": "2026-08-24T10:15:44",
+      "sessions": 2,
+      "originalPassed": 2,
+      "correctedPassed": 2,
+      "duplicateOwnerRuns": 0,
+      "changed": []
+    },
+    {
+      "file": "probe-llm.json",
+      "ranAt": "2026-08-24T10:15:07",
+      "sessions": 4,
+      "originalPassed": 0,
+      "correctedPassed": 0,
+      "duplicateOwnerRuns": 0,
+      "changed": []
+    },
+    {
+      "file": "probe-py.json",
+      "ranAt": "2026-08-24T10:15:24",
+      "sessions": 2,
+      "originalPassed": 0,
+      "correctedPassed": 0,
+      "duplicateOwnerRuns": 0,
+      "changed": []
+    },
+    {
+      "file": "rbp-neg-a11y.json",
+      "ranAt": "2026-08-24T10:58:05",
+      "sessions": 2,
+      "originalPassed": 2,
+      "correctedPassed": 2,
+      "duplicateOwnerRuns": 0,
+      "changed": []
+    },
+    {
+      "file": "rbp-neg-explain.json",
+      "ranAt": "2026-08-24T10:57:56",
+      "sessions": 2,
+      "originalPassed": 2,
+      "correctedPassed": 2,
+      "duplicateOwnerRuns": 0,
+      "changed": []
+    },
+    {
+      "file": "rbp-neg-props.json",
+      "ranAt": "2026-08-24T10:58:26",
+      "sessions": 2,
+      "originalPassed": 2,
+      "correctedPassed": 2,
+      "duplicateOwnerRuns": 0,
+      "changed": []
+    },
+    {
+      "file": "rbp-neg-rename.json",
+      "ranAt": "2026-08-24T10:57:48",
+      "sessions": 2,
+      "originalPassed": 2,
+      "correctedPassed": 2,
+      "duplicateOwnerRuns": 0,
+      "changed": []
+    },
+    {
+      "file": "rbp-neg-typo.json",
+      "ranAt": "2026-08-24T10:57:37",
+      "sessions": 2,
+      "originalPassed": 2,
+      "correctedPassed": 2,
+      "duplicateOwnerRuns": 0,
+      "changed": []
+    },
+    {
+      "file": "rbp-pass-csv.json",
+      "ranAt": "2026-08-24T10:57:05",
+      "sessions": 3,
+      "originalPassed": 3,
+      "correctedPassed": 3,
+      "duplicateOwnerRuns": 0,
+      "changed": []
+    },
+    {
+      "file": "rbp-pass-settings.json",
+      "ranAt": "2026-08-24T10:57:25",
+      "sessions": 2,
+      "originalPassed": 2,
+      "correctedPassed": 2,
+      "duplicateOwnerRuns": 0,
+      "changed": []
+    },
+    {
+      "file": "reconsolidation-corpus.json",
+      "ranAt": "2026-12-03T21:32:42",
+      "sessions": 41,
+      "originalPassed": 39,
+      "correctedPassed": 39,
+      "duplicateOwnerRuns": 0,
+      "changed": []
+    },
+    {
+      "file": "reconsolidation-heldout.json",
+      "ranAt": "2026-12-03T21:33:59",
+      "sessions": 32,
+      "originalPassed": 31,
+      "correctedPassed": 29,
+      "duplicateOwnerRuns": 0,
+      "changed": [
+        {
+          "id": "ho-terraform-cache",
+          "run": 1,
+          "fired": [
+            "terraform-style-guide"
+          ],
+          "reason": "unexpected: terraform-style-guide"
+        },
+        {
+          "id": "ho-agent-new-rule",
+          "run": 1,
+          "fired": [
+            "claude-api"
+          ],
+          "reason": "unexpected: claude-api"
+        }
+      ]
+    },
+    {
+      "file": "reconsolidation-retest-agent-instructions-file.json",
+      "ranAt": "2026-12-03T21:33:24",
+      "sessions": 3,
+      "originalPassed": 0,
+      "correctedPassed": 0,
+      "duplicateOwnerRuns": 0,
+      "changed": []
+    },
+    {
+      "file": "reconsolidation-retest-ho-tf-modularise.json",
+      "ranAt": "2026-12-03T21:34:28",
+      "sessions": 3,
+      "originalPassed": 3,
+      "correctedPassed": 3,
+      "duplicateOwnerRuns": 0,
+      "changed": []
+    },
+    {
+      "file": "reconsolidation-retest-mc-typed-midsentence.json",
+      "ranAt": "2026-12-03T21:35:03",
+      "sessions": 3,
+      "originalPassed": 3,
+      "correctedPassed": 3,
+      "duplicateOwnerRuns": 0,
+      "changed": []
+    },
+    {
+      "file": "retest-csv.json",
+      "ranAt": "2026-08-24T09:53:46",
+      "sessions": 2,
+      "originalPassed": 2,
+      "correctedPassed": 2,
+      "duplicateOwnerRuns": 0,
+      "changed": []
+    },
+    {
+      "file": "retest-rename.json",
+      "ranAt": "2026-08-24T09:53:59",
+      "sessions": 2,
+      "originalPassed": 2,
+      "correctedPassed": 2,
+      "duplicateOwnerRuns": 0,
+      "changed": []
+    },
+    {
+      "file": "retest-settings.json",
+      "ranAt": "2026-08-24T09:54:28",
+      "sessions": 2,
+      "originalPassed": 2,
+      "correctedPassed": 2,
+      "duplicateOwnerRuns": 0,
+      "changed": []
+    },
+    {
+      "file": "retest-typo.json",
+      "ranAt": "2026-08-24T09:54:09",
+      "sessions": 2,
+      "originalPassed": 2,
+      "correctedPassed": 2,
+      "duplicateOwnerRuns": 0,
+      "changed": []
+    },
+    {
+      "file": "round2-ho-agent-bad-answers.json",
+      "ranAt": "2026-08-24T10:27:39",
+      "sessions": 2,
+      "originalPassed": 2,
+      "correctedPassed": 0,
+      "duplicateOwnerRuns": 0,
+      "changed": [
+        {
+          "id": "ho-agent-bad-answers",
+          "run": 1,
+          "fired": [
+            "amazon-bedrock",
+            "aws-sdk-python-usage",
+            "ce-debug",
+            "claude-api",
+            "engineering-router"
+          ],
+          "reason": "unexpected: claude-api"
+        },
+        {
+          "id": "ho-agent-bad-answers",
+          "run": 2,
+          "fired": [
+            "amazon-bedrock",
+            "aws-sdk-python-usage",
+            "ce-debug",
+            "claude-api",
+            "engineering-router"
+          ],
+          "reason": "unexpected: claude-api"
+        }
+      ]
+    },
+    {
+      "file": "round2-ho-agent-new-rule.json",
+      "ranAt": "2026-08-24T10:28:00",
+      "sessions": 2,
+      "originalPassed": 2,
+      "correctedPassed": 0,
+      "duplicateOwnerRuns": 0,
+      "changed": [
+        {
+          "id": "ho-agent-new-rule",
+          "run": 1,
+          "fired": [
+            "claude-api",
+            "engineering-router"
+          ],
+          "reason": "unexpected: claude-api"
+        },
+        {
+          "id": "ho-agent-new-rule",
+          "run": 2,
+          "fired": [
+            "claude-api",
+            "engineering-router"
+          ],
+          "reason": "unexpected: claude-api"
+        }
+      ]
+    },
+    {
+      "file": "round2-ho-boto3-presign.json",
+      "ranAt": "2026-08-24T10:28:24",
+      "sessions": 2,
+      "originalPassed": 2,
+      "correctedPassed": 2,
+      "duplicateOwnerRuns": 0,
+      "changed": []
+    },
+    {
+      "file": "round2-ho-cli-json-flag.json",
+      "ranAt": "2026-08-24T10:29:12",
+      "sessions": 2,
+      "originalPassed": 2,
+      "correctedPassed": 2,
+      "duplicateOwnerRuns": 0,
+      "changed": []
+    },
+    {
+      "file": "round2-ho-standalone-script.json",
+      "ranAt": "2026-08-24T10:27:03",
+      "sessions": 2,
+      "originalPassed": 0,
+      "correctedPassed": 0,
+      "duplicateOwnerRuns": 0,
+      "changed": []
+    },
+    {
+      "file": "round2-ho-terraform-cache.json",
+      "ranAt": "2026-08-24T10:28:48",
+      "sessions": 2,
+      "originalPassed": 2,
+      "correctedPassed": 0,
+      "duplicateOwnerRuns": 0,
+      "changed": [
+        {
+          "id": "ho-terraform-cache",
+          "run": 1,
+          "fired": [
+            "ce-work",
+            "engineering-router",
+            "terraform-style-guide"
+          ],
+          "reason": "unexpected: terraform-style-guide"
+        },
+        {
+          "id": "ho-terraform-cache",
+          "run": 2,
+          "fired": [
+            "ce-work",
+            "engineering-router",
+            "terraform-style-guide"
+          ],
+          "reason": "unexpected: terraform-style-guide"
+        }
+      ]
+    },
+    {
+      "file": "round2-ho-tf-modularise.json",
+      "ranAt": "2026-08-24T10:29:47",
+      "sessions": 2,
+      "originalPassed": 2,
+      "correctedPassed": 2,
+      "duplicateOwnerRuns": 0,
+      "changed": []
+    },
+    {
+      "file": "round2-ho-why-hashed.json",
+      "ranAt": "2026-08-24T10:29:28",
+      "sessions": 2,
+      "originalPassed": 2,
+      "correctedPassed": 2,
+      "duplicateOwnerRuns": 0,
+      "changed": []
+    },
+    {
+      "file": "round3-py.json",
+      "ranAt": "2026-08-24T10:30:31",
+      "sessions": 3,
+      "originalPassed": 0,
+      "correctedPassed": 0,
+      "duplicateOwnerRuns": 0,
+      "changed": []
+    },
+    {
+      "file": "sweep-1.json",
+      "ranAt": "2026-08-24T09:43:22",
+      "sessions": 26,
+      "originalPassed": 26,
+      "correctedPassed": 26,
+      "duplicateOwnerRuns": 0,
+      "changed": []
+    },
+    {
+      "file": "wayfinder-install.json",
+      "ranAt": "2026-10-13T10:33:14",
+      "sessions": 9,
+      "originalPassed": 9,
+      "correctedPassed": 9,
+      "duplicateOwnerRuns": 0,
+      "changed": []
+    }
+  ]
+}

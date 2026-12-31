@@ -2,22 +2,29 @@
 """Generate VERIFICATION.md: how each invocation class was tested, and what coverage
 each curated skill actually has.
 
-Reads the corpus, the held-out set, and every stored eval result. Coverage is counted
+Reads the corpus, the reworded regression set, and every stored eval result. Coverage is counted
 from the case files; observed behaviour is counted from the runs. Generated, so it
 cannot drift from the evidence sitting next to it.
 """
-import json, os, glob, collections
+import json, os, glob, collections, importlib.util
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CUR = json.load(open(os.path.join(ROOT, "curation.json")))
 REP = json.load(open(os.path.join(ROOT, "build", "build-report.json")))
 
+# Newer result files store full skill ids and older ones bare names. The eval's own resolver
+# reads both, so a skill's fire count does not depend on when the sweep ran.
+spec = importlib.util.spec_from_file_location("run_eval", os.path.join(ROOT, "eval", "run-eval.py"))
+run_eval = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(run_eval)
+skill_id = run_eval.PHASES.resolve
+
 def cases(path):
     return [json.loads(l) for l in open(path) if l.strip()]
 
 CORPUS = cases(os.path.join(ROOT, "eval", "corpus.jsonl"))
-HELD = cases(os.path.join(ROOT, "eval", "heldout.jsonl"))
-ALL = CORPUS + HELD
+REWORDED = cases(os.path.join(ROOT, "eval", "regression-reworded.jsonl"))
+ALL = CORPUS + REWORDED
 
 # class per skill, from the curation manifest
 cls, source = {}, {}
@@ -49,7 +56,7 @@ for f in ("final-corpus.json", "final-heldout.json", "coverage-gaps.json"):
     for r in d["results"]:
         for run in r["runs_detail"]:
             sessions += 1
-            for s in run["fired"]:
+            for s in map(skill_id, run["fired"]):
                 fired[s] += 1
                 last_fired[s] = max(last_fired.get(s, ""), d.get("ranAt", "")[:10])
 
@@ -58,7 +65,7 @@ def rows(want):
     for name in sorted(cls):
         if cls[name] != want:
             continue
-        out.append((name, source[name], req[name], forb[name], allow[name], fired[name]))
+        out.append((name, source[name], req[name], forb[name], allow[name], fired[skill_id(name)]))
     return out
 
 L = []
@@ -106,7 +113,7 @@ w("**Evidence-gated positives** prove the specialist still arrives when it shoul
   "silencing it.")
 w("")
 w("The runner treats two owners in one session as a hard failure and exits non-zero. The "
-  "owner set is declared in `eval/run-eval.py`, and skills that are designed to co-run "
+  "owner set is declared in `eval/owners.json`, and skills that are designed to co-run "
   "with an owner, such as `diagnosing-bugs`, are deliberately excluded from it.")
 w("")
 w("## How passive skills were verified")
@@ -131,7 +138,7 @@ w("Both passive failures found here were caught by test 1 while tests 2 and 3 st
 w("")
 w("## Coverage by skill")
 w("")
-w(f"Counted from `eval/corpus.jsonl` and `eval/heldout.jsonl` ({len(ALL)} cases), with "
+w(f"Counted from `eval/corpus.jsonl` and `eval/regression-reworded.jsonl` ({len(ALL)} cases), with "
   f"fire counts observed across the {sessions} sessions in the two latest sweeps.")
 w("")
 for c, title, note in (
@@ -155,7 +162,7 @@ for c, title, note in (
     fired_manual = [name for name, *_, fi in rows(c) if c == "MANUAL" and fi]
     if fired_manual:
         w("The latest sweep that recorded each nonzero count ran on: "
-          + ", ".join(f"`{n}` {last_fired.get(n) or 'an undated sweep'}" for n in fired_manual)
+          + ", ".join(f"`{n}` {last_fired.get(skill_id(n)) or 'an undated sweep'}" for n in fired_manual)
           + ". A fire from a sweep run before the skill went manual shows the sweep is older "
           "than the classification. A fire from a later sweep means the skill became "
           "model-selectable, which is a failure.")
@@ -179,7 +186,7 @@ w("## Re-verifying")
 w("")
 w("```bash")
 w("python3 eval/run-eval.py --runs 2                                  # consolidation + owners")
-w("python3 eval/run-eval.py --corpus eval/heldout.jsonl --runs 2      # different wording")
+w("python3 eval/run-eval.py --corpus eval/regression-reworded.jsonl --runs 2  # different wording")
 w("python3 eval/run-eval.py --tag collision --runs 3                  # just the deliberate fights")
 w("python3 scripts/render-verification.py                             # regenerate this file")
 w("```")

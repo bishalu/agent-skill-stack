@@ -101,9 +101,10 @@ one that fires too often, and only a run tells you which you have.
 python3 eval/run-eval.py --runs 3                       # full corpus
 python3 eval/run-eval.py --case review                  # one case while iterating
 python3 eval/run-eval.py --tag collision                # only the deliberate fights
-python3 eval/run-eval.py --corpus eval/heldout.jsonl    # the held-out set
+python3 eval/run-eval.py --corpus eval/regression-reworded.jsonl  # the reworded cases
 python3 eval/rescore.py eval/results/x.json             # rescore stored runs, no new sessions
-python3 eval/rescore.py eval/results/x.json --out y.json  # also write it, never over x.json
+python3 eval/rescore.py eval/results/x.json --out y.json  # also write it, never over a stored run
+python3 eval/rescore.py --as-recorded eval/results/x.json  # judge it by the cases as they stood then
 ```
 
 The runner exits non-zero if any session fired two lifecycle owners. That is the
@@ -118,7 +119,7 @@ which is how the last five coverage holes were found.
 observation and scoring is derived, so when a scoring rule turns out to be wrong you fix
 the rule and rescore rather than paying for the sessions again. Two of my early failures
 were bad expectations, not bad routing. The stored file stays as it was recorded: the
-rescore prints, and writes only to an `--out` path that is not the file it read.
+rescore prints, and `--out` refuses any existing file that is not itself a rescore.
 
 ## Writing a good eval case
 

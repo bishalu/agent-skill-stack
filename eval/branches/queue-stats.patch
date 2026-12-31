@@ -1,0 +1,36 @@
+Report running and waiting jobs from the queue
+
+diff --git a/lib/queue.ts b/lib/queue.ts
+index 7c25b03..59b3a27 100644
+--- a/lib/queue.ts
++++ b/lib/queue.ts
+@@ -13,3 +13,7 @@ export async function schedule(job: () => Promise<void>) {
+     pending.shift()?.();
+   }
+ }
++
++export function queueStats() {
++  return { running: inflight, waiting: pending.length };
++}
+diff --git a/tests/queue.test.ts b/tests/queue.test.ts
+index c1535ae..720ff1a 100644
+--- a/tests/queue.test.ts
++++ b/tests/queue.test.ts
+@@ -1,5 +1,5 @@
+ import { expect, test } from "vitest";
+-import { schedule } from "../lib/queue";
++import { queueStats, schedule } from "../lib/queue";
+ 
+ test("never exceeds four concurrent jobs", async () => {
+   let peak = 0, live = 0;
+@@ -7,3 +7,10 @@ test("never exceeds four concurrent jobs", async () => {
+     schedule(async () => { live++; peak = Math.max(peak, live); await new Promise(r => setTimeout(r, 1)); live--; })));
+   expect(peak).toBeLessThanOrEqual(4);
+ });
++
++test("reports running and waiting jobs", async () => {
++  const jobs = Array.from({ length: 6 }, () => schedule(() => new Promise(r => setTimeout(r, 5))));
++  expect(queueStats()).toEqual({ running: 4, waiting: 2 });
++  await Promise.all(jobs);
++  expect(queueStats()).toEqual({ running: 0, waiting: 0 });
++});
