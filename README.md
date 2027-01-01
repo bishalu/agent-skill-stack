@@ -77,7 +77,7 @@ A small router skill holds the rest of the rules, such as when a security review
 
 ## The other two repos
 
-- [bishal.ai-skills](https://github.com/bishalu/bishal.ai-skills) has the skills I wrote myself, such as one that turns open decisions into
+- [bishal-ai-skills](https://github.com/bishalu/bishal-ai-skills) has the skills I wrote myself, such as one that turns open decisions into
   multiple-choice questions.
 - [rnd-skills](https://github.com/bishalu/rnd-skills) holds my experiments, which a project opts into one at a time.
 

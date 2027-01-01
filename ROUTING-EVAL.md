@@ -50,7 +50,7 @@ prompts, cross-domain prompts, and cases built to force a collision. 31 more in
 intents, to catch descriptions tuned to the corpus. Four orchestration cases (three in the
 corpus, one reworded) left with `dispatch-sandbox-agents` and `milestone-supervisor` when those skills
 moved to rnd-skills, and the `mc` case left when `mc` moved to
-[bishal.ai-skills](https://github.com/bishalu/bishal.ai-skills). This stack installs neither; the results below that count 41
+[bishal-ai-skills](https://github.com/bishalu/bishal-ai-skills). This stack installs neither; the results below that count 41
 and 32 were measured before that.
 
 The reworded cases were called the held-out set until 2026-12-31. Descriptions were changed after
