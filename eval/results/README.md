@@ -41,5 +41,5 @@ python3 eval/run-eval.py --runs 2                    # corpus
 python3 eval/run-eval.py --corpus eval/regression-reworded.jsonl --runs 2
 ```
 
-138 sessions in total. The stored sweeps cost between $0.16 and $0.25 a session. Use `--case` or `--tag` while
+136 sessions in total. The stored sweeps cost between $0.16 and $0.25 a session. Use `--case` or `--tag` while
 iterating.

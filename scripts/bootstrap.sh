@@ -275,8 +275,8 @@ if wants 6; then
   echo "  [ ] design          /design-login inside Claude Code"
 
   echo
-  echo "Unattended milestone runs and sandbox dispatch are opt-in per project, from skills-rnd"
-  echo "(https://github.com/bishalu/skills-rnd): link milestone-supervisor and"
+  echo "Unattended milestone runs and sandbox dispatch are opt-in per project, from rnd-skills"
+  echo "(https://github.com/bishalu/rnd-skills): link milestone-supervisor and"
   echo "dispatch-sandbox-agents there, then follow milestone-supervisor's SETUP.md."
 
   if grep -qi microsoft /proc/sys/kernel/osrelease 2>/dev/null; then

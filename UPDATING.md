@@ -12,7 +12,7 @@ commits, and `--update aws` moves one source.
 ## Hooks
 
 This repo adds none of its own, and the AWS plugin keeps the one AWS ships. The CE gate hook moved with `dispatch-sandbox-agents` and
-`milestone-supervisor` to [skills-rnd](https://github.com/bishalu/skills-rnd), where a
+`milestone-supervisor` to [rnd-skills](https://github.com/bishalu/rnd-skills), where a
 project opts in (`scripts/link.sh link` and `scripts/project-settings.py apply`).
 `scripts/retire-settings.py` takes back the gate hook, the milestone rules and the
 `agent-sandbox` launch verbs an earlier release wrote into `settings.json`, while they are

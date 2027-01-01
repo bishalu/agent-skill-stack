@@ -30,7 +30,7 @@ check. [`lintel.toml`](lintel.toml) adds this repo's steps:
 | Push (each pushed commit) | the same, then `bootstrap.test.sh`, `check-listing.test.sh`, and pytest over `scripts/` and `eval/` |
 
 The push tier needs `build/` in the checkout (`bootstrap.test.sh` installs from it). The milestone and sandbox
-dispatch skills, and their tests, live in [skills-rnd](https://github.com/bishalu/skills-rnd).
+dispatch skills, and their tests, live in [rnd-skills](https://github.com/bishalu/rnd-skills).
 
 ## Baselines
 Findings that existed when lintel was adopted are recorded in config, never in the source:

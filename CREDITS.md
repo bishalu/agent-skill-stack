@@ -92,7 +92,7 @@ Two skills vendored, both with a rewritten `description`: `better-typography` an
 ## Ideas borrowed for skills that moved out
 
 The published practices behind `dispatch-sandbox-agents` are credited in
-[skills-rnd's NOTICE.md](https://github.com/bishalu/skills-rnd/blob/main/NOTICE.md), where that skill now lives.
+[rnd-skills's NOTICE.md](https://github.com/bishalu/rnd-skills/blob/main/NOTICE.md), where that skill now lives.
 
 ## This repository
 

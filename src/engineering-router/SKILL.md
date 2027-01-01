@@ -100,7 +100,7 @@ the user names it.
 4. Escalation needs evidence — a named surface, a failed attempt, a found bug.
 5. Trivial work gets no orchestration at all.
 6. **A sandbox run is always CE.** A run dispatched to a sandbox (by hand, or by
-   `dispatch-sandbox-agents` or `milestone-supervisor`, opt-in skills from skills-rnd
+   `dispatch-sandbox-agents` or `milestone-supervisor`, opt-in skills from rnd-skills
    that a project links when it wants them) builds with `ce-work` and reviews with
    `ce-code-review`, including runs that work tickets from `/to-spec` and `/to-tickets`. `/implement` and `/implement-spec` are
    at-the-keyboard skills the user types. Their closing call to `code-review` reaches

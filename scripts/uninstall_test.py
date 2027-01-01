@@ -101,7 +101,7 @@ def machine(tmp_path: Path) -> Machine:
     shutil.copytree(REPO / "scripts", root / "scripts", ignore=shutil.ignore_patterns("__pycache__"))
     shutil.copytree(REPO / "src", root / "src", ignore=shutil.ignore_patterns("__pycache__"))
     shutil.copy(REPO / "curation.json", root)
-    for skill in ("tdd", "mc", "frontend-design"):
+    for skill in ("tdd", "grilling", "frontend-design"):
         (root / "build" / "skills" / skill).mkdir(parents=True)
         (root / "build" / "skills" / skill / "SKILL.md").write_text("ours\n", encoding="utf-8")
     plugins = []
@@ -125,8 +125,8 @@ def lived_in(home: Path) -> None:
     write_json(home / "settings.json", {"theme": "dark", "skillOverrides": {"doctor": "off"},
                                         "enabledPlugins": {"keep-me@elsewhere": True}})
     (home / "CLAUDE.md").write_text("# My notes\n\nkeep this\n", encoding="utf-8")
-    (home / "skills" / "mc").mkdir(parents=True)
-    (home / "skills" / "mc" / "SKILL.md").write_text("mine\n", encoding="utf-8")
+    (home / "skills" / "grilling").mkdir(parents=True)
+    (home / "skills" / "grilling" / "SKILL.md").write_text("mine\n", encoding="utf-8")
     (home / "skills" / "tdd").symlink_to("../my-tdd")
     write_json(home / "plugins" / "installed_plugins.json", {"plugins": {"keep-me@elsewhere": [{}]}})
     write_json(home / "plugins" / "known_marketplaces.json", {"elsewhere": {"source": {"source": "github", "repo": "a/b"}}})
@@ -232,14 +232,14 @@ def test_a_linked_settings_file_stays_a_link(machine: Machine, tmp_path: Path) -
 
 def test_a_skill_an_older_install_moved_comes_back(machine: Machine) -> None:
     for stamp, text in (("20260801000000", "older"), ("20260901000000", "mine")):
-        moved = machine.home / "skills-archive" / f"mc.pre-stack.{stamp}"
+        moved = machine.home / "skills-archive" / f"grilling.pre-stack.{stamp}"
         moved.mkdir(parents=True)
         (moved / "SKILL.md").write_text(text, encoding="utf-8")
     (machine.home / ".agent-skill-stack-source").write_text(str(machine.root), encoding="utf-8")
     machine.install()
     machine.uninstall()
-    assert (machine.home / "skills" / "mc" / "SKILL.md").read_text(encoding="utf-8") == "mine"
-    assert [p.name for p in (machine.home / "skills-archive").iterdir()] == ["mc.pre-stack.20260801000000"]
+    assert (machine.home / "skills" / "grilling" / "SKILL.md").read_text(encoding="utf-8") == "mine"
+    assert [p.name for p in (machine.home / "skills-archive").iterdir()] == ["grilling.pre-stack.20260801000000"]
 
 
 def test_a_checkout_that_moved_is_relinked_and_still_undone(machine: Machine) -> None:
@@ -248,7 +248,7 @@ def test_a_checkout_that_moved_is_relinked_and_still_undone(machine: Machine) ->
     machine.install()
     moved = machine._replace(root=machine.root.rename(machine.root.with_name("it's moved")))
     moved.install()
-    assert (machine.home / "skills" / "mc").resolve() == moved.root / "build" / "skills" / "mc"
+    assert (machine.home / "skills" / "grilling").resolve() == moved.root / "build" / "skills" / "grilling"
     assert FORK in read_object(machine.home / "plugins" / "installed_plugins.json")["plugins"]
     moved.uninstall()
     assert snapshot(machine.home) == before
