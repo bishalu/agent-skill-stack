@@ -40,7 +40,7 @@ Both passive failures found here were caught by test 1 while tests 2 and 3 staye
 
 ## Coverage by skill
 
-Counted from `eval/corpus.jsonl` and `eval/regression-reworded.jsonl` (69 cases), with fire counts observed across the 73 sessions in the two latest sweeps (December 2026, on the pins of that time).
+Counted from `eval/corpus.jsonl` and `eval/regression-reworded.jsonl` (68 cases), with fire counts observed across the 73 sessions in the two latest sweeps (December 2026, on the pins of that time).
 
 ### Passive
 
@@ -53,7 +53,7 @@ Wants a require, several forbids, and a neighbour case.
 | `aws-sdk-usage` | aws | 1 | 3 | 4 | 2 |
 | `aws-secrets-manager` | aws | 0 | 0 | 0 | 0 |
 | `aws-storage` | aws | 0 | 0 | 0 | 0 |
-| `engineering-router` | this repo | 0 | 3 | 66 | 42 |
+| `engineering-router` | this repo | 0 | 3 | 65 | 42 |
 | `react-best-practices` | vercel | 2 | 12 | 8 | 6 |
 | `terraform-style-guide` | hashicorp | 0 | 3 | 3 | 1 |
 
@@ -69,7 +69,7 @@ Wants a require on its precondition and a forbid on the near miss.
 | `codebase-design` | mattpocock | 2 | 1 | 8 | 3 |
 | `composition-patterns` | vercel | 2 | 5 | 8 | 2 |
 | `diagnosing-bugs` | mattpocock | 2 | 21 | 0 | 2 |
-| `differential-review` | trailofbits | 2 | 13 | 6 | 2 |
+| `differential-review` | trailofbits | 2 | 13 | 5 | 2 |
 | `domain-modeling` | mattpocock | 3 | 6 | 3 | 3 |
 | `frontend-design` | frontend-design | 0 | 0 | 4 | 0 |
 | `react-view-transitions` | vercel | 1 | 0 | 0 | 1 |
@@ -87,10 +87,9 @@ Listed as a bare name (`skillOverrides` in `src/settings-snippet.json`): reached
 
 | Skill | Source | Required by | Forbidden by | Allowed in | Times fired |
 | --- | --- | --- | --- | --- | --- |
-| `code-review` | this repo | 0 | 61 | 0 | 0 |
+| `code-review` | this repo | 0 | 60 | 0 | 0 |
 | `design-transfer` | this repo | 0 | 0 | 0 | 0 |
 | `grilling` | mattpocock | 0 | 4 | 0 | 0 |
-| `mc` | this repo | 1 | 0 | 0 | 1 |
 | `prototype` | mattpocock | 0 | 5 | 0 | 0 |
 | `verify-site` | this repo | 0 | 0 | 0 | 0 |
 

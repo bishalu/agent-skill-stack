@@ -310,7 +310,6 @@ LOCAL_META = {
     "engineering-router": dict(cls="PASSIVE", domain="routing"),
     "verify-site":        dict(cls="CONDITIONAL", domain="verification"),
     "design-transfer":    dict(cls="CONDITIONAL", domain="design"),
-    "mc":                 dict(cls="CONDITIONAL", domain="decisions as multiple choice"),
     "code-review":        dict(cls="CONDITIONAL", domain="code review (forwards to ce-code-review)"),
     "correct":            dict(cls="MANUAL", domain="repeated agent mistakes into checks"),
 }

@@ -16,7 +16,7 @@ Both passes run with --strict-mcp-config and an empty server list, so no MCP ser
 
 Verdicts:
   BLOCK (exit 1)  listing over 30,000 chars, the CLI logs its over-budget warning, a Listed
-                  description this repo controls is over 400 chars, or mc or the code-review
+                  description this repo controls is over 400 chars, or the code-review
                   stub is hidden from the model. With --strict, also a bundled or
                   anthropic-skills entry with no tier in src/settings-personal.json.
   WARN  (exit 0)  listing between 24,000 and 30,000 chars: names the biggest entries and the
@@ -284,18 +284,15 @@ def main():
         if r["source"] in ("stack", "trailofbits", "aws") and len(r["desc"]) > DESC_MAX:
             blocks.append(f"{r['name']}: description is {len(r['desc'])} chars, over {DESC_MAX}: shorten it in curation.json "
                           "(or in its src/ SKILL.md)")
-    # Two first-party skills must stay model-invocable and name-only. mc is typed mid-sentence,
-    # and the harness then needs the model to call the Skill tool, which disable-model-invocation
-    # blocks. code-review is called by name from /implement and /implement-spec and forwards to
-    # ce-code-review; hidden from the model, that call dead-ends.
-    for name in ("mc", "code-review"):
-        for path in (os.path.join(ROOT, "src", name, "SKILL.md"), os.path.join(ROOT, "build", "skills", name, "SKILL.md")):
-            if frontmatter_flag(path, "disable-model-invocation") == "true" or frontmatter_flag(path, "user-invocable") == "false":
-                blocks.append(f"{name} is not model-invocable ({os.path.relpath(path, ROOT)} hides it from the model)")
-        if tiers.get(name) != "name-only":
-            blocks.append(f"{name} must be name-only in src/settings-snippet.json skillOverrides")
-        if os.path.lexists(os.path.join(home, "skills", name)) and not any(r["name"] == name for r in rows):
-            blocks.append(f"{name} is installed but absent from the listing, so the model cannot load it")
+    # The code-review stub must stay model-invocable and name-only: /implement and /implement-spec call it by name and it
+    # forwards to ce-code-review, so hidden from the model, that call dead-ends.
+    for path in (os.path.join(ROOT, "src", "code-review", "SKILL.md"), os.path.join(ROOT, "build", "skills", "code-review", "SKILL.md")):
+        if frontmatter_flag(path, "disable-model-invocation") == "true" or frontmatter_flag(path, "user-invocable") == "false":
+            blocks.append(f"code-review is not model-invocable ({os.path.relpath(path, ROOT)} hides it from the model)")
+    if tiers.get("code-review") != "name-only":
+        blocks.append("code-review must be name-only in src/settings-snippet.json skillOverrides")
+    if os.path.lexists(os.path.join(home, "skills", "code-review")) and not any(r["name"] == "code-review" for r in rows):
+        blocks.append("code-review is installed but absent from the listing, so the model cannot load it")
     stub = os.path.join(ROOT, "src", "code-review", "SKILL.md")
     if not os.path.isfile(stub) or "compound-engineering:ce-code-review" not in open(stub, encoding="utf-8").read():
         blocks.append("src/code-review/SKILL.md must forward to compound-engineering:ce-code-review")

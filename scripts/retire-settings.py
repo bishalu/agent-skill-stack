@@ -3,7 +3,7 @@
 
 Usage: retire-settings.py CLAUDE_HOME RETIRED_JSON [--if-gone]
 
-Those skills moved to skills-rnd, which a project opts in to. Earlier releases registered the CE
+Those skills moved to rnd-skills, which a project opts in to. Earlier releases registered the CE
 gate hook in CLAUDE_HOME/settings.json and wrote the driver rule, the .milestones/ edit rules, the
 agent-sandbox launch verbs and an auto-mode line there (RETIRED_JSON lists every form a release
 wrote). Only an entry still equal to what the stack wrote goes; a gate command the owner changed

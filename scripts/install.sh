@@ -11,7 +11,7 @@ G="${CLAUDE_HOME:-${CLAUDE_CONFIG_DIR:-$HOME/.claude}}"
 # --config-only rewrites the CLAUDE.md block and the managed settings and nothing else:
 # no relinking, no plugin reinstall, so it is safe while a sandbox mounts the plugin caches.
 # --with-tiers also merges src/settings-personal.json, and later runs remember it.
-# This stack ships no hooks. The CE gate and the milestone skills moved to skills-rnd, which a
+# This stack ships no hooks. The CE gate and the milestone skills moved to rnd-skills, which a
 # project opts in to; --hooks is gone, and every run takes back what earlier releases wrote.
 CONFIG_ONLY=0
 FROM_DEV="${INSTALL_FROM_DEV:-0}"
@@ -23,7 +23,7 @@ while [ $# -gt 0 ]; do
     --from-dev) FROM_DEV=1 ;;
     --with-tiers|--without-tiers) TIERS="$1" ;;
     --hooks)
-      echo "--hooks is gone: the CE gate moved to skills-rnd (scripts/project-settings.py apply dispatch-sandbox-agents, per project)."
+      echo "--hooks is gone: the CE gate moved to rnd-skills (scripts/project-settings.py apply dispatch-sandbox-agents, per project)."
       usage ;;
     *) usage ;;
   esac
@@ -55,12 +55,12 @@ record_source() { mkdir -p "$G"; printf '%s\n' "$R" > "$SOURCE_FILE"; }
 guard_source
 
 # Earlier releases registered the CE gate hook and wrote the milestone rules and auto-mode line
-# globally (src/settings-retired.json). Those skills now live in skills-rnd, opted in per project.
+# globally (src/settings-retired.json). Those skills now live in rnd-skills, opted in per project.
 # A hook whose script is gone makes Claude Code refuse every Bash call, so the full install takes
 # them back before it removes a link, and --config-only (no link removed, maybe mid-run) only once
 # the skills are gone. build.py also runs it before it deletes the install's build/.
 retire_settings() {
-  echo "== retired settings (milestone-supervisor, dispatch-sandbox-agents: now in skills-rnd)"
+  echo "== retired settings (milestone-supervisor, dispatch-sandbox-agents: now in rnd-skills)"
   python3 "$R/scripts/retire-settings.py" "$G" "$R/src/settings-retired.json" "$@"
 }
 

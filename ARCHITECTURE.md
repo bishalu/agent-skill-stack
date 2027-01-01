@@ -36,7 +36,7 @@ invocation. It is never left to race.
 Name-only sits between Conditional and Manual. The skill stays in the listing as a bare
 `- name`, so the model can still call it and a typed `/name` mid-sentence still loads it,
 but it costs a dozen characters instead of a description nobody should match. The
-wayfinder techniques `grilling` and `prototype`, `design-transfer`, `verify-site`, `mc`
+wayfinder techniques `grilling` and `prototype`, `design-transfer`, `verify-site`
 and the `code-review` stub are name-only, along with the bundled and `anthropic-skills`
 entries whose name says what they do (`dataviz`, `pdf`, `xlsx`, `loop` and the rest).
 
@@ -61,7 +61,7 @@ the user asks for them in plain words.
 The bundle is the entry for starting a whole new endeavor larger than one session, and
 nothing else. The router suggests `/wayfinder` there and lets the user choose it or
 `ce-brainstorm` before either runs; Compound owns everything else. Its spec and tickets
-may feed sandboxed runs (skills-rnd's opt-in `dispatch-sandbox-agents`), and every sandbox
+may feed sandboxed runs (rnd-skills's opt-in `dispatch-sandbox-agents`), and every sandbox
 run still builds with `ce-work` and reviews with `ce-code-review`. `/implement` and `/implement-spec` are for the keyboard.
 Each ends by calling the Skill tool with `code-review`, and this stack's `code-review` is a
 stub that forwards to `compound-engineering:ce-code-review`, so that closing review is
@@ -122,7 +122,7 @@ by hand is kept and named.
 against a capture endpoint on 127.0.0.1 that answers HTTP 400, so nothing reaches the API,
 and reads the listing out of the request body. It blocks over 30,000 characters, on the
 CLI's own over-budget warning, with `--strict` on a bundled or `anthropic-skills` entry that has no tier, on a
-Listed description this repo controls over 400 characters, and when `mc` or the
+Listed description this repo controls over 400 characters, and when the
 `code-review` stub is hidden from the model. Between 24,000 and 30,000 it warns and names
 the largest entries; the 6,000 below the budget is headroom for a monorepo's own project
 skills and for Compound Engineering growing between syncs. `install.sh` runs it last, and
@@ -187,7 +187,7 @@ version, and it refuses any plugin that starts an unpinned one.
 AWS ships, which blocks commands that would print a secret. The milestone driver
 (`milestone-supervisor`), sandbox dispatch (`dispatch-sandbox-agents`) and its CE gate, a
 `PreToolUse` hook on Bash that holds sandboxed runs to the lifecycle at launch, during the
-run and at merge, are R&D: they live in [skills-rnd](https://github.com/bishalu/skills-rnd)
+run and at merge, are R&D: they live in [rnd-skills](https://github.com/bishalu/rnd-skills)
 and a project links them, and registers the gate in its own `.claude/settings.local.json`,
 when it wants them. A skill advises; a hook refuses, so neither arrives as a side effect of
 installing this stack. [UPDATING.md](UPDATING.md#hooks) covers

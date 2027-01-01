@@ -52,6 +52,6 @@ def test_a_rebuild_is_refused_when_docker_does_not_answer(build, tmp_path) -> No
 
 def test_a_rebuild_is_refused_while_a_container_mounts_build(build, tmp_path) -> None:
     (tmp_path / "build").mkdir()
-    mount = f"{tmp_path}/build/skills/mc"
+    mount = f"{tmp_path}/build/skills/grilling"
     fake_docker(tmp_path, f'case "$1" in ps) echo sandbox ;; inspect) echo "{mount}" ;; esac')
     assert build.containers_mounting_build() == [("sandbox", mount)]

@@ -347,7 +347,7 @@ def test_the_owner_list_was_checked_against_the_pinned_compound_engineering(ev):
 
 def test_a_new_workflow_skill_in_neither_list_is_named(ev, tmp_path):
     for skill in ("build/skills/new-flow", "build/marketplace/plugins/some-plugin/skills/other-flow",
-                  "build/marketplace/plugins/tdd-plugin/skills/tdd", "build/skills/triage", "build/skills/mc",
+                  "build/marketplace/plugins/tdd-plugin/skills/tdd", "build/skills/triage", "build/skills/grilling",
                   "clone/skills/ce-foo", "clone/skills/ce-work"):
         (tmp_path / skill).mkdir(parents=True)
         (tmp_path / skill / "SKILL.md").write_text("---\nname: x\n---\n")

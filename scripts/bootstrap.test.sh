@@ -227,7 +227,7 @@ done
 ok "wrong-shaped skillOverrides left byte-identical and the merge fails"
 
 # ---------------------------------------------------------------- retired settings
-# milestone-supervisor and dispatch-sandbox-agents moved to skills-rnd. Earlier releases
+# milestone-supervisor and dispatch-sandbox-agents moved to rnd-skills. Earlier releases
 # registered the CE gate hook and wrote the driver rule, the .milestones edit rules and an
 # auto-mode line globally. Every install takes back exactly those entries (the hook first: once
 # the skill's link is gone it would make Claude Code refuse every Bash call), and leaves the
@@ -379,9 +379,9 @@ merge "$H10" || { cat "$T/merge.out"; fail "merge into home10 exited non-zero"; 
 cp "$H10/settings.json" "$T/before-hooks.json"
 set +e; CLAUDE_HOME="$H10" "$R/scripts/install.sh" --hooks >"$T/hooks.out" 2>&1; rc=$?; set -e
 [ "$rc" = 2 ] || fail "install.sh --hooks exited $rc, want 2"
-grep -q 'skills-rnd' "$T/hooks.out" || { cat "$T/hooks.out"; fail "--hooks did not say the gate moved to skills-rnd"; }
+grep -q 'rnd-skills' "$T/hooks.out" || { cat "$T/hooks.out"; fail "--hooks did not say the gate moved to rnd-skills"; }
 cmp -s "$H10/settings.json" "$T/before-hooks.json" || fail "--hooks wrote to settings.json"
-ok "--hooks is refused with a pointer to skills-rnd"
+ok "--hooks is refused with a pointer to rnd-skills"
 
 set +e; CLAUDE_HOME="$H10" "$R/scripts/install.sh" --dry-run >/dev/null 2>&1; rc=$?; set -e
 [ "$rc" = 2 ] || fail "--dry-run exited $rc, want 2"
@@ -424,8 +424,8 @@ src = os.path.exists(os.path.join(home, ".agent-skill-stack-source"))
 open(os.environ["FAKE_CLAUDE_LOG"], "a").write(f"check-listing merged={int(merged)} source={int(src)}\n")
 sys.exit(int(os.environ.get("FAKE_LISTING_RC", "0")))
 PY
-HF="$T/home-full"; mkdir -p "$HF/skills/mc" "$HF/plugins"
-printf -- '---\nname: mc\n---\nthe owner copy\n' > "$HF/skills/mc/SKILL.md"
+HF="$T/home-full"; mkdir -p "$HF/skills/verify-site" "$HF/plugins"
+printf -- '---\nname: verify-site\n---\nthe owner copy\n' > "$HF/skills/verify-site/SKILL.md"
 OLD="$T/old-stack"; mkdir -p "$OLD/build/skills/vercel-optimize"; echo '{}' > "$OLD/curation.json"
 ln -s "$OLD/build/skills/vercel-optimize" "$HF/skills/vercel-optimize"
 mkdir -p "$OLD/build/skills/dispatch-sandbox-agents/hooks"; : > "$OLD/build/skills/dispatch-sandbox-agents/hooks/sandbox_ce_gate.py"
@@ -441,10 +441,10 @@ printf '{"plugins": {"fp-check@trailofbits-curated": [{}], "differential-review@
   > "$HF/plugins/installed_plugins.json"
 PATH="$FB:$PATH" FAKE_CLAUDE_LOG="$T/claude.log" CLAUDE_HOME="$HF" "$FR/scripts/install.sh" >"$T/full.out" 2>&1 \
   || { cat "$T/full.out"; fail "a full install with a fake claude exited non-zero"; }
-[ "$(readlink "$HF/skills/mc")" = "$FR/build/skills/mc" ] || fail "mc is not linked to the build"
+[ "$(readlink "$HF/skills/verify-site")" = "$FR/build/skills/verify-site" ] || fail "verify-site is not linked to the build"
 [ -z "$(find "$HF/skills" -mindepth 1 -maxdepth 1 ! -type l)" ] || fail "a real directory is left in skills/: $(find "$HF/skills" -mindepth 1 -maxdepth 1 ! -type l)"
-compgen -G "$HF/skills-archive/mc.pre-stack.*/SKILL.md" >/dev/null || fail "the owner's mc was not moved to skills-archive/"
-ok "linking over a real mc directory archives it outside skills/, so only the link loads"
+compgen -G "$HF/skills-archive/verify-site.pre-stack.*/SKILL.md" >/dev/null || fail "the owner's verify-site was not moved to skills-archive/"
+ok "linking over a real verify-site directory archives it outside skills/, so only the link loads"
 
 [ ! -e "$HF/skills/vercel-optimize" ] && [ ! -L "$HF/skills/vercel-optimize" ] || fail "a link to a skill the build dropped survived"
 [ -L "$HF/skills/owner-skill" ] || fail "the owner's own link was removed"

@@ -1,4 +1,4 @@
-# agent-skill-stack
+# curated-skills
 
 **A curated set of Claude Code skills where one skill owns each job.** Ask for a review, and one reviewer answers.
 
@@ -16,14 +16,14 @@ gives the job to one of them. The others get a narrower job, or stay out.
 You need [Claude Code](https://code.claude.com/docs/en/setup), git and Python 3.9 or later, on macOS or Linux.
 
 ```sh
-git clone https://github.com/bishalu/agent-skill-stack
-cd agent-skill-stack
+git clone https://github.com/bishalu/curated-skills
+cd curated-skills
 ./scripts/sync.sh
 ./scripts/install.sh
 ```
 
 Restart Claude Code and work as usual. The install backs up your settings, then adds the skills, four plugins, five
-lines in `~/.claude/CLAUDE.md` and seven settings. It runs from this folder, so keep the folder where it is.
+lines in `~/.claude/CLAUDE.md` and six settings. It runs from this folder, so keep the folder where it is.
 
 The AWS plugin brings two things of its own: a hook that blocks commands that fetch AWS secrets directly, and a connection
 to AWS's own server, which needs [uv](https://docs.astral.sh/uv/).
@@ -43,7 +43,7 @@ changed in the meantime stay as you left them.
 | Command-line tools and documentation | [Cursor](https://github.com/cursor/plugins) |
 
 <!-- BEGIN counts -->
-That's 80 skills, 34 of them from Compound Engineering. [MANIFEST.md](MANIFEST.md) lists every one, and what was left out.
+That's 79 skills, 34 of them from Compound Engineering. [MANIFEST.md](MANIFEST.md) lists every one, and what was left out.
 <!-- END counts -->
 
 ## Does it work?
@@ -74,6 +74,12 @@ you keep the ones you had.
 
 A small router skill holds the rest of the rules, such as when a security review should join a normal one.
 [ARCHITECTURE.md](ARCHITECTURE.md) explains who owns what and why, and [UPDATING.md](UPDATING.md) covers changing it.
+
+## The other two repos
+
+- [bishal.ai-skills](https://github.com/bishalu/bishal.ai-skills) has the skills I wrote myself, such as one that turns open decisions into
+  multiple-choice questions.
+- [rnd-skills](https://github.com/bishalu/rnd-skills) holds my experiments, which a project opts into one at a time.
 
 ## Credits
 

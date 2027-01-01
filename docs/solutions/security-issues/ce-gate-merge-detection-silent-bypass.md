@@ -24,7 +24,7 @@ tags:
   - test-assertions
 ---
 
-> The hook and both skills moved to [skills-rnd](https://github.com/bishalu/skills-rnd). Paths below that start `skills/` are that repository's; line numbers are as of the fix. The prevention rules still apply to this repository's own gate (`scripts/check`).
+> The hook and both skills moved to [rnd-skills](https://github.com/bishalu/rnd-skills). Paths below that start `skills/` are that repository's; line numbers are as of the fix. The prevention rules still apply to this repository's own gate (`scripts/check`).
 
 # Sandboxed agent CE gate silently bypassed by incomplete merge-command parsing
 
@@ -163,5 +163,5 @@ Asking the ancestry question in the right repository matters for the same reason
 - `skills/dispatch-sandbox-agents/hooks/sandbox_ce_gate_test.py` -- the suite. `verified()` (`:72`), the resolvable/unresolvable pair (`:243`, `:259`), the statement-boundary cases inside the detection table (`:215-217`), the disarm regression (`:264`).
 - `skills/dispatch-sandbox-agents/SKILL.md` -- the skill that ships the hook, and where its stated limits live (`:71`).
 - `skills/milestone-supervisor/SKILL.md:72` -- "Silence is not a pass", the project's earlier statement of the second finding.
-- `scripts/install.sh --hooks` registered the hook when this was written, and refused to register a gate whose file is absent rather than pointing every Bash call at a missing path and reporting success. The flag is gone; skills-rnd's project-settings script registers the gate per project and keeps that refusal.
+- `scripts/install.sh --hooks` registered the hook when this was written, and refused to register a gate whose file is absent rather than pointing every Bash call at a missing path and reporting success. The flag is gone; rnd-skills's project-settings script registers the gate per project and keeps that refusal.
 - History on this branch, unmerged as of this writing: the two false positives were closed in `b5aa5c8`, the host-reviewed marker tied to its commit in `42a644b`, and the bypasses plus the test-blindness in `4233fc9` ("fix(review): close the gate's parse bypasses, and stop a pass looking like a crash"). No PR exists for any of these yet, and these SHAs are local to this branch: a squash or rebase merge will rewrite them, so search the commit subjects rather than the hashes.
