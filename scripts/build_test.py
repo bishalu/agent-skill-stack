@@ -18,7 +18,7 @@ def build(tmp_path, monkeypatch):
     spec = importlib.util.spec_from_file_location("build_under_test", HERE / "build.py")
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
-    monkeypatch.setattr(mod, "BUILD", str(tmp_path / "build"))
+    monkeypatch.setattr(mod, "LIVE", str(tmp_path / "build"))
     monkeypatch.setenv("PATH", str(tmp_path / "bin"))
     (tmp_path / "bin").mkdir()
     return mod
@@ -36,6 +36,11 @@ def test_a_first_build_needs_no_docker(build) -> None:
 
 def test_a_first_build_ignores_a_stopped_docker(build, tmp_path) -> None:
     fake_docker(tmp_path, "exit 1")
+    assert build.containers_mounting_build() == []
+
+
+def test_a_rebuild_without_a_docker_command_goes_ahead(build, tmp_path) -> None:
+    (tmp_path / "build").mkdir()
     assert build.containers_mounting_build() == []
 
 

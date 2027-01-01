@@ -1,10 +1,9 @@
 # Architecture
 
-Skills from eight upstream collections and Anthropic's `frontend-design`, one engineering environment.
+How this stack decides which skill owns each job.
 
-The problem is not "which skills are good". It is that four independently authored
-collections all describe themselves as the thing to use when you review code, debug a
-failure, or plan a feature. Installed side by side, they race.
+Several independently written collections describe themselves as the thing to use when you
+review code, debug a failure, or plan a feature. Installed side by side, they compete.
 
 ## The ownership model
 
@@ -110,8 +109,8 @@ Instead every entry has a tier, and each source has its lever:
 |---|---|
 | Vendored and first-party skills | the description in `curation.json` (or `src/`), at most 400 characters when Listed; `skillOverrides` for name-only |
 | Trail of Bits and AWS forks | the description or `disable-model-invocation` in `curation.json`; `skillOverrides` does not reach plugin skills |
-| Claude Code bundled and `anthropic-skills` | `skillOverrides` in `src/settings-snippet.json`: `"on"`, `"name-only"`, `"off"` |
-| Compound Engineering, `frontend-design` | none: native and unmodified, a fixed cost |
+| Claude Code bundled and `anthropic-skills` | `skillOverrides` in your own settings, or this repo's `src/settings-personal.json` with `install.sh --with-tiers`: `"on"`, `"name-only"`, `"off"` |
+| Compound Engineering | none: unmodified, a fixed cost |
 | Personal and project skills | an opt-in bucket linked into the projects that use it, not installed globally |
 
 `install.sh` owns the `skillOverrides` keys it wrote: it records each value in
@@ -122,7 +121,7 @@ by hand is kept and named.
 `scripts/check-listing.py` measures the real listing, not an estimate: it starts `claude -p`
 against a capture endpoint on 127.0.0.1 that answers HTTP 400, so nothing reaches the API,
 and reads the listing out of the request body. It blocks over 30,000 characters, on the
-CLI's own over-budget warning, on an untiered bundled or `anthropic-skills` entry, on a
+CLI's own over-budget warning, with `--strict` on a bundled or `anthropic-skills` entry that has no tier, on a
 Listed description this repo controls over 400 characters, and when `mc` or the
 `code-review` stub is hidden from the model. Between 24,000 and 30,000 it warns and names
 the largest entries; the 6,000 below the budget is headroom for a monorepo's own project
@@ -143,14 +142,14 @@ Who owns each domain, who was competing for it as shipped, and what was done.
 | Architecture | `ce-plan` plus `codebase-design` | Pocock `codebase-design`, `improve-codebase-architecture`; Cursor `how` | `codebase-design` narrowed to boundary questions and delegation. The rest excluded |
 | Domain modeling | the running CE owner | Pocock `domain-modeling` against `ce-plan` and `ce-brainstorm` | Narrowed to wayfinder and `grill-with-docs` delegation and an explicit request to settle terms. A term or ADR met in ordinary work stays with the CE owner; the router no longer attaches `domain-modeling` as a supporting skill |
 | Debugging | `ce-debug` | Pocock `diagnosing-bugs`, a direct collision, both triggered on "debug this" | Rewritten as an escalation trigger: failed prior attempts, or delegation from `ce-debug` |
-| Code review | `ce-code-review` | Pocock `code-review`; ToB `differential-review`, `semgrep`, `second-opinion`; Vercel `react-best-practices` and `web-design-guidelines`; Cursor `review-and-ship`, `thermo-nuclear-review`, `interrogate`. A nine-way collision | Pocock `code-review` and ToB `semgrep` installed narrowed, then dropped in 2026-12. `differential-review` gated on security surfaces. The Vercel pair lost their review verbs. Everything else excluded |
+| Code review | `ce-code-review` | Pocock `code-review`; ToB `differential-review`, `semgrep`, `second-opinion`; Vercel `react-best-practices` and `web-design-guidelines`; Cursor `review-and-ship`, `thermo-nuclear-review`, `interrogate`. Nine besides `ce-code-review` when this was drawn up; `thermo-nuclear-review` and `interrogate` are manual upstream now | Pocock `code-review` and ToB `semgrep` installed narrowed, then dropped in 2026-12. `differential-review` gated on security surfaces. The Vercel pair lost their review verbs. Everything else excluded |
 | Frontend implementation | `ce-work` plus `react-best-practices` | Vercel `react-best-practices` | Kept as a passive overlay, non-ownership stated, trigger widened after it missed unnamed-framework work |
 | Component API design | `composition-patterns` | Vercel `composition-patterns` against `codebase-design` | Narrowed to the public prop shape of a reusable component |
 | UI and UX review | `web-design-guidelines` | Vercel `web-design-guidelines` against `ce-code-review` and `ce-polish` | Narrowed to explicit request or delegation |
 | Security review | `differential-review` | ToB `differential-review`, `audit-context-building`, `sharp-edges` | Gated on named surfaces. `audit-context-building` (manual) and `sharp-edges` (reframed as a misuse-resistance question) were dropped in 2026-12, with the rest of the research-grade ToB plugins |
 | Static analysis | none installed | ToB `semgrep`, `codeql` | Installed narrowed, `codeql` manual, then the plugin was dropped in 2026-12: about one use each. One `/plugin install` away |
-| Dependency and supply chain | `supply-chain-risk-auditor` | none | Unmodified. The router keeps it out of the feature lifecycle |
-| Git, PR, CI | `ce-commit*`, `ce-babysit-pr`, `ce-resolve-pr-feedback` | ToB `gh-cli`, `git-cleanup`, `github-triage`; Cursor `fix-ci`, `loop-on-ci`, `new-branch-and-pr` | Excluded |
+| Dependency and supply chain | `supply-chain-risk-auditor` | none | Description shortened. The router keeps it out of the feature lifecycle |
+| Git, PR, CI | `ce-commit-push-pr`, `ce-babysit-pr`, `ce-resolve-pr-feedback` | ToB `gh-cli`, `git-cleanup`, `github-triage`; Cursor `fix-ci`, `loop-on-ci`, `new-branch-and-pr` | Excluded |
 | Deployment | Vercel MCP server | Vercel `deploy-to-vercel`, `vercel-cli-with-tokens`, `vercel-optimize`; AWS `launch-with-aws` | Deploy skills excluded, the MCP already owns it. `vercel-optimize` demoted to manual, then dropped in 2026-12. `launch-with-aws` removed in the AWS trim |
 | Infrastructure as code | `ce-work` plus `terraform-style-guide` | HashiCorp `terraform-style-guide`; AWS `aws-cdk`, `aws-cloudformation` | The style guide lost its review verb. The AWS IaC skills were dropped, this environment uses Terraform |
 | Python tooling | `ce-work` | ToB `modern-python` | Installed as a passive overlay, then dropped in 2026-12: it overlapped the owner's own Python lint and repo-template rules |
@@ -158,19 +157,20 @@ Who owns each domain, who was competing for it as shipped, and what was done.
 | Design rationale | `ce-explain` | Cursor `why` | `why` went manual-only upstream and is installed that way, for `/why`. `ce-explain` explains how and why something has its current shape from evidence, so it owns the question when nobody types `/why` |
 | CLI design | `cli-for-agents` | nothing | New domain |
 | Prose editing | `ce-noslop` | Cursor `unslop` | `unslop` went manual-only upstream and is installed that way, for `/unslop`. `ce-noslop` owns rewriting prose free of AI tells |
-| Documentation style | `technical-writing` | nothing | Manual by design. Decides the document mode and how its sentences address the reader, where `ce-noslop` removes the tells. This README was written against both |
+| Documentation style | `technical-writing` | nothing | Manual by design. Decides the document mode and how its sentences address the reader, where `ce-noslop` removes the tells. This repo's README was written against both |
 
 ## Installation strategy
 
-Three mechanisms for skills, chosen per source by what the source needs, and one more for
-the single hook this repo ships.
+Three mechanisms, chosen per source by what the source needs. All three start from the commit
+that `sources.json` pins.
 
-**Compound Engineering installs natively, unmodified.** Its skills lean on plugin assets
-under `src/`, and as the default owner its broad triggers are the intended ones. Anthropic's
-`frontend-design` plugin installs the same way, from the official marketplace.
+**Compound Engineering installs whole, unmodified.** Its skills lean on plugin assets
+under `src/`, and as the default owner its broad triggers are the intended ones. The pinned
+commit is exported to `build/marketplace-ce/` and installed from there, because installing
+from GitHub would take whatever is newest that day.
 
-**Pocock, Vercel, Cursor and HashiCorp are vendored.** All four ship self-contained skill
-directories with no plugin-level dependencies, so each selected skill is copied to
+**Pocock, Vercel, Krehel, Cursor, HashiCorp and Anthropic's `frontend-design` are vendored.**
+They are self-contained skill directories with no plugin-level dependencies, so each selected skill is copied to
 `build/skills/` and symlinked into `~/.claude/skills`. The copy is regenerated from the
 upstream clone on every build, and the routing edits live in `curation.json`, not in the
 copy.
@@ -180,37 +180,36 @@ hooks, MCP servers, commands, and `CLAUDE_PLUGIN_ROOT`-relative workflows that o
 survive a real plugin install, and a plugin's routing metadata cannot be changed from
 outside the plugin. So the selected plugins are rebuilt into `build/marketplace/` and
 `build/marketplace-aws/` and installed from there. Claude's plugin cache is never
-hand-edited.
+hand-edited. The AWS plugin starts a server with `@latest`, so the build swaps in a fixed
+version, and it refuses any plugin that starts an unpinned one.
 
-**No hook ships, and unattended work is opt-in.** The milestone driver
+**This repo adds no hook of its own, and unattended work is opt-in.** The AWS plugin keeps the hook
+AWS ships, which blocks commands that would print a secret. The milestone driver
 (`milestone-supervisor`), sandbox dispatch (`dispatch-sandbox-agents`) and its CE gate, a
 `PreToolUse` hook on Bash that holds sandboxed runs to the lifecycle at launch, during the
 run and at merge, are R&D: they live in [skills-rnd](https://github.com/bishalu/skills-rnd)
 and a project links them, and registers the gate in its own `.claude/settings.local.json`,
 when it wants them. A skill advises; a hook refuses, so neither arrives as a side effect of
-installing this stack. `scripts/retire-settings.py` takes back the gate hook, the driver
-rule, the `.milestones/` edit rules, the `agent-sandbox` launch verbs and the auto-mode line
-earlier releases wrote globally (`src/settings-retired.json`), only while they are still what
-the stack wrote, and before the gate's script can go: `build.py` runs it before it deletes
-the install's `build/`, `install.sh` before it removes a link.
+installing this stack. [UPDATING.md](UPDATING.md#hooks) covers
+what happens to the ones earlier releases installed.
 
-Nothing under `upstream/` is ever modified. Every edit is a frontmatter key in
-`curation.json`, applied at build time, and listed in [DEVIATIONS.md](DEVIATIONS.md).
+Nothing under `upstream/` is ever modified. Every edit is in `curation.json`, applied at
+build time, and listed in [DEVIATIONS.md](DEVIATIONS.md).
 
 ## One thing the eval taught the architecture
 
 The stack was built to stop two owners running at once. Running it found the opposite
 failure and it is just as bad.
 
-On "our Bedrock summariser returns incomplete answers", the Claude Code built-in
-`claude-api` skill fired and no lifecycle owner did, four runs out of four. A knowledge
+On two prompts about a Bedrock summariser, the Claude Code built-in `claude-api` skill fired
+and no lifecycle owner did, four runs out of four. A knowledge
 skill had claimed the prompt and the phase went unowned.
 
 Putting the rule in the router was not enough. The router is itself a skill, so on the
 runs where a reference skill won the selection the router lost it too, and the invariant
 never loaded. The rule had to live in `~/.claude/CLAUDE.md`, which is always in context,
-before it held: 0/4 to 3/3 on that case, and 1/2 to 3/3 on "the settings page feels slow,
-why", with the trivial-edit negatives still firing nothing.
+before it held. The first prompt has had an owner in every stored run since. The second
+still sometimes gets none, and [ROUTING-EVAL.md](ROUTING-EVAL.md) has the counts.
 
 So the global rule carries five lines and the router carries the rest. The split is not
 stylistic. Anything that has to work when routing goes wrong cannot live in a skill that

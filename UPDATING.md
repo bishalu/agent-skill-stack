@@ -1,23 +1,24 @@
 # Updating
 
 ```bash
-./scripts/sync.sh      # fetch upstreams, rebuild build/, regenerate MANIFEST.md and DEVIATIONS.md
-git diff               # read what upstream changed underneath you
-./scripts/install.sh   # relink skills, reinstall changed plugins
+./scripts/sync.sh --update   # newest upstream commits, rebuild, then pin what was built
+git diff                     # read what upstream changed underneath you
+./scripts/install.sh         # relink skills, reinstall changed plugins
 ```
 
-Then restart Claude Code.
+Then restart Claude Code. `./scripts/sync.sh` without `--update` goes back to the pinned
+commits, and `--update aws` moves one source.
 
 ## Hooks
 
-This repo ships none. The CE gate hook moved with `dispatch-sandbox-agents` and
+This repo adds none of its own, and the AWS plugin keeps the one AWS ships. The CE gate hook moved with `dispatch-sandbox-agents` and
 `milestone-supervisor` to [skills-rnd](https://github.com/bishalu/skills-rnd), where a
 project opts in (`scripts/link.sh link` and `scripts/project-settings.py apply`).
 `scripts/retire-settings.py` takes back the gate hook, the milestone rules and the
 `agent-sandbox` launch verbs an earlier release wrote into `settings.json`, while they are
 still what it wrote, and names any it leaves. A hook whose script is gone makes Claude Code
 refuse every Bash call, so it runs before that script can go: `build.py` (and so `sync.sh`)
-runs it before it deletes `build/` in the checkout the install comes from, and `install.sh`
+runs it before it replaces `build/` in the checkout the install comes from, and `install.sh`
 before it removes a link. `install.sh --config-only` removes no link, so it defers whatever
 is still linked and names it. Do not rebuild or install while a milestone run is active in
 a project that still relies on the global skills.
@@ -34,12 +35,21 @@ scripts/bootstrap.test.sh` covers the settings merge and the dry run.
 
 ## What each step does
 
-`sync.sh` pulls every clone in `upstream/`, re-runs `build.py`, and re-renders the
-generated docs. The routing edits live in `curation.json` and are re-applied to freshly
-copied files, so an upstream skill can rewrite its whole body and the curation survives.
-The only thing that breaks it is an upstream rename.
+`sync.sh` checks every clone in `upstream/` out at the commit `sources.json` pins, runs
+`build.py`, and re-renders the generated docs. With `--update` it moves to the newest
+commits first and pins them only if the build succeeds; otherwise the pins, the docs and
+the old `build/` stay as they were. The edits live in `curation.json` and are re-applied to
+freshly copied files, so an upstream skill can rewrite its whole body and the curation
+survives.
 
-`git diff` after a sync is the review step, and it is the point of the whole
+Read what a new version of a plugin starts before you commit its pin: hooks and servers run
+on your machine. The build refuses a plugin whose server has no fixed version.
+
+`build.py` refuses while a running container uses `build/`, or when Docker is installed but
+does not answer. If Docker is only stopped and no sandbox runs, pass
+`--skip-container-check` to `sync.sh`.
+
+`git diff` after an update is the review step, and it is the point of the whole
 arrangement. `MANIFEST.md` shows the new pinned commits. `DEVIATIONS.md` shows each
 changed description next to the upstream text it replaced. If upstream has already
 narrowed a description this repo was narrowing, the diff is where you notice, and the
@@ -57,8 +67,8 @@ Its last step is `scripts/check-listing.py`, which measures the skill listing th
 will see. A sync can grow it: Compound Engineering adds a skill, an upstream lengthens a
 description, Claude Code ships a new bundled skill or claude.ai syncs a new one. A BLOCK
 names the entry and its lever: shorten a description in `curation.json`, tier a bundled
-or `anthropic-skills` entry in `src/settings-snippet.json` (a new one fails as untiered
-until it has a value), or drop a source. Fix it and rerun `install.sh --config-only`.
+or `anthropic-skills` entry in your settings (with `--with-tiers`, in
+`src/settings-personal.json`, where a new one fails until it has a value), or drop a source. Fix it and rerun `install.sh --config-only`.
 A WARN between 24,000 and 30,000 characters is the signal to trim before the next sync
 crosses the budget.
 
@@ -68,17 +78,16 @@ Claude Code caches a plugin by version. An edited fork keeps its upstream versio
 neither `claude plugin install` nor `claude plugin update` re-copies it, and you end up
 testing the old description while reading the new one. This cost me an eval round.
 
-`build.py` writes a `fingerprints.json` next to each forked marketplace, hashing every
-`SKILL.md` in each plugin. `install.sh` compares against `.install-state.json` and
+`build.py` writes a fingerprint of each plugin to `build/plugins.json`. `install.sh` compares against `~/.claude/.agent-skill-stack-plugins.json` and
 uninstalls then reinstalls only the plugins whose fingerprint moved. If you ever suspect
-a stale plugin, delete `.install-state.json` and run `install.sh` again to force a clean
+a stale plugin, delete `~/.claude/.agent-skill-stack-plugins.json` and run `install.sh` again to force a clean
 reinstall of everything.
 
 ## When a build fails
 
-`FATAL: missing upstream skill <path>` means a path in `curation.json` no longer exists,
-usually a rename. Find the new path in `upstream/`, update `curation.json`, rebuild.
-Nothing is half-written: `build/` is deleted and rebuilt from scratch every run.
+`FATAL: <path> no longer exists upstream` usually means a rename. Find the new path, update
+`curation.json`, and run the update again. Nothing is half-written: a build goes to
+`build.tmp/` and replaces `build/` only when it is complete.
 
 `FATAL: no frontmatter in <path>` means an upstream SKILL.md lost its YAML header. That
 is an upstream bug. Report it there.
@@ -92,9 +101,10 @@ one that fires too often, and only a run tells you which you have.
 python3 eval/run-eval.py --runs 3                       # full corpus
 python3 eval/run-eval.py --case review                  # one case while iterating
 python3 eval/run-eval.py --tag collision                # only the deliberate fights
-python3 eval/run-eval.py --corpus eval/heldout.jsonl    # the held-out set
+python3 eval/run-eval.py --corpus eval/regression-reworded.jsonl  # the reworded cases
 python3 eval/rescore.py eval/results/x.json             # rescore stored runs, no new sessions
-python3 eval/rescore.py eval/results/x.json --out y.json  # also write it, never over x.json
+python3 eval/rescore.py eval/results/x.json --out y.json  # also write it, never over a stored run
+python3 eval/rescore.py --as-recorded eval/results/x.json  # judge it by the cases as they stood then
 ```
 
 The runner exits non-zero if any session fired two lifecycle owners. That is the
@@ -109,7 +119,7 @@ which is how the last five coverage holes were found.
 observation and scoring is derived, so when a scoring rule turns out to be wrong you fix
 the rule and rescore rather than paying for the sessions again. Two of my early failures
 were bad expectations, not bad routing. The stored file stays as it was recorded: the
-rescore prints, and writes only to an `--out` path that is not the file it read.
+rescore prints, and `--out` refuses any existing file that is not itself a rescore.
 
 ## Writing a good eval case
 
@@ -131,9 +141,23 @@ and the neighbour you are afraid of stealing from.
 
 ## Removing a skill
 
-Delete its entry from `curation.json`, rebuild, then remove the stale symlink in
-`~/.claude/skills`, or `claude plugin uninstall <name>@<marketplace>`. The installer will
-not remove links it did not create in this run.
+Delete its entry from `curation.json`, rebuild, and run `install.sh`, which removes
+the skill's link or uninstalls the plugin.
+
+## Uninstalling
+
+`scripts/uninstall.sh` works from the record in
+`~/.claude/.agent-skill-stack-managed.json`: what the install added, what it moved, and
+where each marketplace pointed before. It keeps any setting you changed since, and tells you
+where the backup is. An install made before that record existed left no history of who added
+the Compound Engineering and `frontend-design` plugins, so those are named and kept unless
+you pass `--include-unknown`.
+
+## Personal tiers
+
+`install.sh --with-tiers` also hides or shortens some skills that come with Claude Code, by
+the maintainer's taste (`src/settings-personal.json`). Later installs remember it, and
+`--without-tiers` takes it back.
 
 ## Upstream drift worth watching
 

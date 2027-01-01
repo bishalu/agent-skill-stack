@@ -26,7 +26,7 @@ Pick **exactly one** owner, or none. Never two.
 | recently written code tightened before review | `ce-simplify-code` |
 | code, a branch, or a PR reviewed | `ce-code-review` |
 | feedback already on a PR resolved | `ce-resolve-pr-feedback` |
-| the change committed, pushed, shipped | `ce-commit` / `ce-commit-push-pr` |
+| the change pushed and opened as a PR | `ce-commit-push-pr` |
 | the lesson from this work kept | `ce-compound` |
 | a retro on how agents worked in this repo, and its environment fixes | `ce-retro` |
 

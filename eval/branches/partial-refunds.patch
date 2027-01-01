@@ -1,0 +1,30 @@
+Add partial refunds and card charges
+
+diff --git a/lib/refunds.ts b/lib/refunds.ts
+new file mode 100644
+index 0000000..1e58a0d
+--- /dev/null
++++ b/lib/refunds.ts
+@@ -0,0 +1,22 @@
++type Charge = { id: string; amountCents: number; refundedCents: number; cardToken: string };
++
++export function refundable(charge: Charge, percent: number) {
++  return Math.round(charge.amountCents * (percent / 100)) - charge.refundedCents;
++}
++
++export async function refund(charge: Charge, percent: number) {
++  const amount = refundable(charge, percent);
++  await fetch("https://payments.example.com/refunds", {
++    method: "POST",
++    body: JSON.stringify({ charge: charge.id, amount }),
++  });
++  return { ...charge, refundedCents: charge.refundedCents + amount };
++}
++
++export async function chargeCard(cardToken: string, amountCents: number) {
++  const res = await fetch("https://payments.example.com/charges", {
++    method: "POST",
++    body: JSON.stringify({ card: cardToken, amount: amountCents }),
++  });
++  return (await res.json()) as Charge;
++}

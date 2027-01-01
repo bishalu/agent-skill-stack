@@ -1,20 +1,27 @@
 #!/usr/bin/env bash
-# Link build/ into the global Claude Code config. Idempotent.
+# Link build/ into the global Claude Code config. Idempotent, and scripts/uninstall.sh undoes it.
 set -euo pipefail
 R="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-G="${CLAUDE_HOME:-$HOME/.claude}"
+G="${CLAUDE_HOME:-${CLAUDE_CONFIG_DIR:-$HOME/.claude}}"
+# `claude plugin` follows CLAUDE_CONFIG_DIR, so without this an install into another folder would still
+# change the plugins of ~/.claude. It stays unset for the default folder, because setting it changes
+# where Claude Code looks for the login.
+[ "$G" = "$HOME/.claude" ] || export CLAUDE_CONFIG_DIR="$G"
 
 # --config-only rewrites the CLAUDE.md block and the managed settings and nothing else:
 # no relinking, no plugin reinstall, so it is safe while a sandbox mounts the plugin caches.
+# --with-tiers also merges src/settings-personal.json, and later runs remember it.
 # This stack ships no hooks. The CE gate and the milestone skills moved to skills-rnd, which a
 # project opts in to; --hooks is gone, and every run takes back what earlier releases wrote.
 CONFIG_ONLY=0
 FROM_DEV="${INSTALL_FROM_DEV:-0}"
-usage() { echo "usage: install.sh [--config-only] [--from-dev]"; exit 2; }
+TIERS=""
+usage() { echo "usage: install.sh [--config-only] [--from-dev] [--with-tiers | --without-tiers]"; exit 2; }
 while [ $# -gt 0 ]; do
   case "$1" in
     --config-only) CONFIG_ONLY=1 ;;
     --from-dev) FROM_DEV=1 ;;
+    --with-tiers|--without-tiers) TIERS="$1" ;;
     --hooks)
       echo "--hooks is gone: the CE gate moved to skills-rnd (scripts/project-settings.py apply dispatch-sandbox-agents, per project)."
       usage ;;
@@ -59,41 +66,72 @@ retire_settings() {
 
 merge_config() {
 echo "== global routing invariant"
-# The block is delimited, so a changed rule replaces the old one instead of stacking
-# a second copy underneath it.
-python3 - "$G/CLAUDE.md" "$R/src/claude-md-snippet.md" <<'PY'
-import pathlib, sys
+# The block is delimited, so a changed rule replaces the old one instead of stacking a second copy.
+python3 - "$G/CLAUDE.md" "$R/src/claude-md-snippet.md" "$G/.agent-skill-stack-managed.json" <<'PY'
+import json, os, pathlib, sys
 
 target, source = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
 block = source.read_text().strip()
+record_path = pathlib.Path(sys.argv[3])
+record = json.loads(record_path.read_text())
 START, END = "<!-- agent-skill-stack:start -->", "<!-- agent-skill-stack:end -->"
+HEADING = "## Engineering routing"
+# How each rule of the first release began. It wrote its section without markers.
+FIRST_RELEASE = ("- One lifecycle owner per phase.", "- Compound Engineering (`ce-*`) is the default owner",
+                 "- Matt Pocock, Vercel, and Trail of Bits skills augment", "- For non-trivial engineering work, consult the",
+                 "- Methodology, frontend, security, and infrastructure skills", "- A reference or knowledge skill firing")
 lines = target.read_text().splitlines() if target.exists() else []
 
-# Drop any previous copy: the delimited block, or an undelimited legacy section left
-# by an older installer. Line processing rather than a regex, so no escaping traps.
-out, skipping, what = [], None, "appended"
-for line in lines:
-    if skipping == "delimited":
-        if line.strip() == END:
-            skipping = None
-        continue
-    if skipping == "legacy":
-        if line.startswith("- ") or not line.strip():
-            continue
-        skipping = None
-    if line.strip() == START:
-        skipping, what = "delimited", "updated"
-        continue
-    if line.strip() == "## Engineering routing":
-        skipping, what = "legacy", "migrated"
-        continue
-    out.append(line)
+def section_end(start):
+    """Where the bullet list under the heading at `start` ends."""
+    i = start + 1
+    while i < len(lines) and (lines[i].startswith("- ") or not lines[i].strip()):
+        i += 1
+    return i
 
-text = "\n".join(out).rstrip("\n")
-text = (text + "\n\n" if text.strip() else "") + block + "\n"
+what, yours = "appended to", []
+if START in lines and END in lines[lines.index(START):]:
+    a = lines.index(START); b = lines.index(END, a)
+    # Sections an earlier release wrote and this one does not ship stay in the file, below the block.
+    keep, old = False, lines[a + 1:b]
+    if "block" in record:
+        # Anything in the block that the last install did not write is the owner's.
+        wrote = set(record["block"].splitlines())
+        yours = [line for line in old if not line.strip() or line not in wrote]
+        old = []
+    for line in old:
+        if line.startswith("## "):
+            keep = line not in block.splitlines()
+        if keep:
+            yours.append(line)
+    lines[a:b + 1] = [START]
+    what = "updated"
+else:
+    for i, line in enumerate(lines):
+        rules = [r for r in lines[i + 1:section_end(i)] if r.strip()]
+        if line.strip() == HEADING and rules and all(r.startswith(FIRST_RELEASE) for r in rules):
+            lines[i:section_end(i)] = [START, ""]
+            what = "migrated"
+            break
+if START not in lines:
+    while lines and not lines[-1].strip():
+        lines.pop()
+    lines += ([""] if lines else []) + [START]
+at = lines.index(START)
+tail = "\n".join(yours).strip("\n")
+lines[at:at + 1] = block.splitlines() + (["", *tail.splitlines()] if tail else [])
+record["block"] = block
+record_tmp = record_path.with_name(record_path.name + ".tmp")
+record_tmp.write_text(json.dumps(record, indent=2, sort_keys=True) + "\n")
+os.replace(record_tmp, record_path)
 target.parent.mkdir(parents=True, exist_ok=True)
-target.write_text(text)
+target.write_text("\n".join(lines).rstrip("\n") + "\n")
 print("   " + what + " " + str(target))
+if tail:
+    print("   these lines in the block are not the stack's, so they are now below it:")
+    for line in tail.splitlines():
+        if line.strip():
+            print("     " + line[:100])
 PY
 
 echo "== managed settings"
@@ -103,13 +141,15 @@ echo "== managed settings"
 # $CLAUDE_HOME/.agent-skill-stack-managed.json, and a later run updates or removes a key only
 # while its live value still equals that record. A key the owner changed is left and named.
 # The write is a rename, because a running Claude Code session reads this file.
-python3 - "$G/settings.json" "$R/src/settings-snippet.json" "$G" <<'PY'
+python3 - "$G/settings.json" "$R/src/settings-snippet.json" "$G" "$R/src/settings-personal.json" <<'PY'
 import json, os, pathlib, sys, tempfile
 
-target, source, home = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2]), os.path.abspath(sys.argv[3])
+target, source, home = pathlib.Path(sys.argv[1]).resolve(), pathlib.Path(sys.argv[2]), os.path.abspath(sys.argv[3])
 raw = source.read_text().replace("{{CLAUDE_HOME_ABS}}", "/" + home).replace("{{CLAUDE_HOME}}", home)
 snippet = json.loads(raw)
 snippet.pop("_comment", None)
+if json.loads((pathlib.Path(home) / ".agent-skill-stack-managed.json").read_text())["personalTiers"]:
+    snippet["skillOverrides"].update(json.loads(pathlib.Path(sys.argv[4]).read_text())["skillOverrides"])
 settings = json.loads(target.read_text()) if target.exists() and target.read_text().strip() else {}
 
 added = 0
@@ -128,8 +168,9 @@ state = json.loads(state_path.read_text()) if state_path.exists() else {}
 managed = state.get("skillOverrides", {})
 # Values earlier releases of this stack set before the record existed. A live value still equal
 # to one of them was the stack's, not the owner's, so it is managed like a recorded one.
-for key, was in {"code-review": "user-invocable-only"}.items():
-    managed.setdefault(key, was)
+if state.pop("older", False):
+    for key, was in {"code-review": "user-invocable-only"}.items():
+        managed.setdefault(key, was)
 recorded, kept = {}, []
 
 for section, lists in snippet.items():
@@ -145,6 +186,8 @@ for section, lists in snippet.items():
             elif live != items:
                 kept.append(f"{key}: {live} (the stack sets {items})")
                 continue
+            elif key not in managed:
+                continue   # the owner had already chosen the same value, so it stays theirs
             recorded[key] = items
         elif isinstance(items, str):
             if key not in dst:
@@ -167,6 +210,11 @@ for key, was in managed.items():
 for line in kept:
     print(f"   kept your skillOverrides value {line}")
 
+state["skillOverrides"] = recorded
+# Renamed into place like settings.json: a truncated record would stop every later merge.
+state_tmp = state_path.with_name(state_path.name + ".tmp")
+state_tmp.write_text(json.dumps(state, indent=2, sort_keys=True) + "\n")
+os.replace(state_tmp, state_path)
 target.parent.mkdir(parents=True, exist_ok=True)
 fd, tmp = tempfile.mkstemp(dir=target.parent, prefix=".settings.", suffix=".json")
 try:
@@ -180,11 +228,6 @@ finally:
     # After the rename tmp is gone; after a failed write it is removed here.
     if os.path.exists(tmp):
         os.unlink(tmp)
-state["skillOverrides"] = recorded
-# Renamed into place like settings.json: a truncated record would stop every later merge.
-state_tmp = state_path.with_name(state_path.name + ".tmp")
-state_tmp.write_text(json.dumps(state, indent=2, sort_keys=True) + "\n")
-os.replace(state_tmp, state_path)
 print(f"   {added} entr{'y' if added == 1 else 'ies'} added to {target}")
 PY
 }
@@ -199,13 +242,19 @@ check_listing() {
     return 0
   fi
   echo "== skill listing"
-  if ! python3 "$R/scripts/check-listing.py"; then
+  local strict=""
+  [ "$(python3 "$R/scripts/install_record.py" tiers "$G")" = no ] || strict=--strict
+  if ! CLAUDE_HOME="$G" python3 "$R/scripts/check-listing.py" ${strict:+"$strict"}; then
     echo "   The install itself finished. Fix what BLOCK names, then rerun install.sh --config-only."
     return 1
   fi
 }
 
+# Before anything is written: a copy of the files this edits, and the record uninstall.sh works from.
+begin_record() { python3 "$R/scripts/install_record.py" begin "$G" "$R" ${TIERS:+"$TIERS"}; }
+
 if [ "$CONFIG_ONLY" = 1 ]; then
+  begin_record
   retire_settings --if-gone
   merge_config
   check_listing || exit 1
@@ -213,37 +262,11 @@ if [ "$CONFIG_ONLY" = 1 ]; then
   exit 0
 fi
 
-[ -d "$R/build" ] || { echo "build/ missing — run scripts/build.py first"; exit 1; }
+[ -f "$R/build/plugins.json" ] || { echo "build/ is missing or from an older version: run scripts/sync.sh first"; exit 1; }
+begin_record
 retire_settings
 
-mkdir -p "$G/skills"
-echo "== linking standalone skills into $G/skills"
-for d in "$R"/build/skills/*/; do
-  n="$(basename "$d")"
-  t="$G/skills/$n"
-  if [ -L "$t" ]; then rm "$t"
-  elif [ -e "$t" ]; then
-    # Out of skills/, not beside the link: a moved-aside copy left there still has its
-    # SKILL.md and would load as a second skill of the same name.
-    mkdir -p "$G/skills-archive"
-    mv "$t" "$G/skills-archive/$n.pre-stack.$(date +%Y%m%d%H%M%S)"
-    echo "   moved your existing $n to $G/skills-archive/"
-  fi
-  ln -s "${d%/}" "$t"
-  echo "   $n"
-done
-# A skill dropped from curation.json leaves its link behind, pointing into a build/ that no
-# longer has it. Remove only links that point at an agent-skill-stack build (a checkout with a
-# curation.json) and whose skill this build does not ship; any other link is the owner's.
-for t in "$G"/skills/*; do
-  [ -L "$t" ] || continue
-  n="$(basename "$t")"; to="$(readlink "$t")"
-  case "$to" in */build/skills/"$n") ;; *) continue ;; esac
-  [ -f "${to%/build/skills/*}/curation.json" ] || continue
-  [ -d "$R/build/skills/$n" ] && continue
-  rm "$t"
-  echo "   removed $n (no longer in this stack)"
-done
+python3 "$R/scripts/install_record.py" links "$G" "$R"
 
 echo "== plugins"
 # One plugin that fails to (re)install must not stop the run: the config merge, the listing
@@ -254,52 +277,48 @@ plugin_failed() {
   echo "   $1: install FAILED; continuing, and retried by the next install.sh run"
   FAILED_PLUGINS="$FAILED_PLUGINS $1"
 }
-claude plugin marketplace add EveryInc/compound-engineering-plugin >/dev/null 2>&1 || \
-  claude plugin marketplace update compound-engineering-plugin >/dev/null 2>&1 || true
-claude plugin install compound-engineering@compound-engineering-plugin --scope user -y \
-  || plugin_failed compound-engineering@compound-engineering-plugin
-# frontend-design, from Anthropic's official marketplace, installs natively and unmodified
-# like Compound: one Listed skill that owns visual design direction.
-claude plugin marketplace add anthropics/claude-plugins-official >/dev/null 2>&1 || \
-  claude plugin marketplace update claude-plugins-official >/dev/null 2>&1 || true
-claude plugin install frontend-design@claude-plugins-official --scope user -y \
-  || plugin_failed frontend-design@claude-plugins-official
-
-claude plugin marketplace add "$R/build/marketplace" >/dev/null 2>&1 || \
-  claude plugin marketplace update trailofbits-curated >/dev/null 2>&1 || true
-claude plugin marketplace add "$R/build/marketplace-aws" >/dev/null 2>&1 || \
-  claude plugin marketplace update aws-curated >/dev/null 2>&1 || true
+# Every marketplace is a folder in this checkout's build/, so an install gets the versions it was built from.
+MARKETPLACES="$(python3 -c '
+import json, sys
+for m in dict.fromkeys((p["marketplace"], p["dir"]) for p in json.load(open(sys.argv[1]))): print("|".join(m))' "$R/build/plugins.json")"
+for entry in $MARKETPLACES; do
+  mkt=${entry%%|*}; dir="$R/build/${entry##*|}"
+  python3 "$R/scripts/install_record.py" marketplace "$G" "$mkt"
+  claude plugin marketplace add "$dir" >/dev/null 2>&1 || claude plugin marketplace update "$mkt" >/dev/null 2>&1 || true
+done
 # Claude Code caches a plugin by version. An edited fork keeps its upstream version, so
-# neither install nor update re-copies it. Reinstall exactly the plugins whose SKILL.md
-# fingerprint changed since the last install.
-STATE="$R/.install-state.json"
+# neither install nor update re-copies it. Reinstall exactly the plugins whose fingerprint
+# changed since the last install.
+STATE="$G/.agent-skill-stack-plugins.json"
 # A fork is uninstalled before its reinstall. Once one reinstall has failed, the CLI may be what
 # is broken, so the remaining changed forks keep the version they have and are retried next run.
 FORK_FAILED=0
-for entry in $(python3 -c "
-import json
-c=json.load(open('$R/curation.json'))
-for k in ('trailofbits','aws'):
-    for p in c[k]['plugins']:
-        print(f\"{p}|{c[k]['marketplaceName']}|{c[k]['buildDir']}\")"); do
-  p=${entry%%|*}; rest=${entry#*|}; mkt=${rest%%|*}; bdir=${rest##*|}
-  now=$(python3 -c "import json;print(json.load(open('$R/build/$bdir/fingerprints.json'))['$p'])")
-  was=$(python3 -c "
-import json,os
-s='$STATE'
-print(json.load(open(s)).get('$p','') if os.path.exists(s) else '')" )
+PLUGINS="$(python3 -c '
+import json, sys
+for p in json.load(open(sys.argv[1])): print("|".join((p["plugin"], p["marketplace"], p["fingerprint"])))' "$R/build/plugins.json")"
+for entry in $PLUGINS; do
+  p=${entry%%|*}; rest=${entry#*|}; mkt=${rest%%|*}; now=${rest##*|}
+  was="$(python3 -c '
+import json, os, sys
+print(json.load(open(sys.argv[1])).get(sys.argv[2], "") if os.path.exists(sys.argv[1]) else "")' "$STATE" "$p")"
   if [ "$now" = "$was" ] && claude plugin list 2>/dev/null | grep -q "$p@$mkt"; then
     echo "   $p unchanged"
   elif [ "$FORK_FAILED" = 1 ]; then
     echo "   $p: changed, but not reinstalled after an earlier failure; it keeps its current version"
     FAILED_PLUGINS="$FAILED_PLUGINS $p@$mkt"
   else
-    claude plugin uninstall "$p@$mkt" >/dev/null 2>&1 || true
+    python3 "$R/scripts/install_record.py" plugin "$G" "$p@$mkt"
+    # The plain form is for a Claude Code without --keep-data.
+    claude plugin uninstall "$p@$mkt" --keep-data >/dev/null 2>&1 || claude plugin uninstall "$p@$mkt" >/dev/null 2>&1 || true
     if claude plugin install "$p@$mkt" --scope user -y >/dev/null; then
       echo "   $p installed"
+      if [ "$(python3 "$R/scripts/install_record.py" disabled "$G" "$p@$mkt")" = yes ]; then
+        claude plugin disable "$p@$mkt" --scope user >/dev/null 2>&1 || true
+        echo "   $p left switched off, as you had it"
+      fi
     else
       plugin_failed "$p@$mkt"
-      FORK_FAILED=1
+      [ "$p" = compound-engineering ] || FORK_FAILED=1
     fi
   fi
 done
@@ -323,8 +342,7 @@ done
 python3 - "$R" "$STATE" $FAILED_PLUGINS <<'PY'
 import json, sys
 root, state, failed = sys.argv[1], sys.argv[2], {k.partition("@")[0] for k in sys.argv[3:]}
-a = json.load(open(f"{root}/build/marketplace/fingerprints.json"))
-a.update(json.load(open(f"{root}/build/marketplace-aws/fingerprints.json")))
+a = {p["plugin"]: p["fingerprint"] for p in json.load(open(f"{root}/build/plugins.json"))}
 json.dump({p: fp for p, fp in a.items() if p not in failed}, open(state, "w"), indent=2)
 PY
 
@@ -341,4 +359,4 @@ if [ -n "$FAILED_PLUGINS" ]; then
   exit 1
 fi
 [ "$LISTING_OK" = 1 ] || exit 1
-echo "Done. Restart Claude Code to pick up the new plugins."
+echo "Done. Restart Claude Code to pick up the new plugins. To undo this install: $R/scripts/uninstall.sh"

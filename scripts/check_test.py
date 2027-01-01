@@ -530,6 +530,7 @@ def test_a_push_of_a_gated_branch_from_an_ungated_checkout_is_refused(
     wt = tmp_path / "wt"
     git(repo, "worktree", "add", "-q", "--detach", str(wt), added + "^")
     assert refused(git(wt, "push", "gate", "start:refs/heads/gated"), "Push it from a worktree on a branch")
+    publish(repo, remote, head(wt))  # so the hook scans the new commit and not the whole history
     append(wt / "README.md", "\nMore words.\n")
     assert git(wt, "commit", "-qam", "doc").returncode == 0
     done = git(wt, "push", "gate", "HEAD:refs/heads/ungated")
@@ -620,7 +621,7 @@ def test_growing_the_file_baseline_needs_the_owner(repo: Path) -> None:
 def test_lowering_the_file_baseline_by_hand_needs_the_owner(repo: Path) -> None:
     """Flipped by lintel v0.3.0 (Appendix A row 6, KTD6): .lintel-baseline.json is an owner path, so a shrink
     needs the owner too. Before, only growth did."""
-    set_baseline(repo, "eval/rescore.py", "validate-external-data", 2)
+    set_baseline(repo, "eval/rescore.py", "validate-external-data", 1)
     assert owner_refused(git(repo, "commit", "-qm", "shrink"), ".lintel-baseline.json")
     passed(git(repo, "commit", "-qm", "shrink", owner=True))
 

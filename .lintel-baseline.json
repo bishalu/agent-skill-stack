@@ -1,6 +1,6 @@
 {
  "eval/rescore.py": {
-  "validate-external-data": 3
+  "validate-external-data": 2
  },
  "eval/rescore_test.py": {
   "validate-external-data": 3
@@ -19,22 +19,9 @@
  },
  "scripts/check-listing.py": {
   "no-hardcoded-data-paths": 3,
-  "validate-external-data": 4
- },
- "scripts/render-docs.py": {
-  "validate-external-data": 4
+  "validate-external-data": 1
  },
  "scripts/render-verification.py": {
   "validate-external-data": 5
- },
- "src/host-ticket-runner/htr.py": {
-  "validate-external-data": 2
- },
- "src/host-ticket-runner/htr_hooks.py": {
-  "validate-external-data": 4
- },
- "src/host-ticket-runner/htr_test.py": {
-  "no-hardcoded-data-paths": 3,
-  "validate-external-data": 12
  }
 }

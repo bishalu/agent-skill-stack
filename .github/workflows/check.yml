@@ -1,0 +1,111 @@
+# Builds the stack from the pinned commits, runs every test, and follows the README's install and uninstall
+# steps with the real Claude Code in an empty home folder. No job has a secret or starts a paid session.
+# It can't tell whether the owner approved a change to the checks: that approval leaves no trace in a commit.
+name: Check
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: check-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  test:
+    name: Tests (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: true
+          fetch-depth: 0 # the gate's tests compare commits, so they need the history
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - run: ./scripts/sync.sh
+      - run: python3 scripts/render-verification.py
+      - name: The generated docs match the build
+        run: git diff --exit-code
+      - run: bash scripts/bootstrap.test.sh
+      - run: bash scripts/check-listing.test.sh
+      - run: ./scripts/check --install
+      - run: uvx -q --with pytest-xdist==3.8.0 pytest@8.4.2 -q -n auto -p no:cacheprovider scripts eval
+
+  lint:
+    name: Lint and secrets
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: true
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - run: uvx ruff@0.17.6 check .
+      - run: python3 scripts/check-doc-refs.py .
+      - run: python3 -I .lint-config/python/doc_check.py
+      - name: No secrets in any commit
+        env:
+          ASSET: gitleaks_8.30.1_linux_x64.tar.gz
+          SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb # the release's own checksum
+        run: |
+          tools="$(mktemp -d)"
+          curl -fsSL -o "$tools/$ASSET" "https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/$ASSET"
+          (cd "$tools" && echo "$SHA256  $ASSET" | sha256sum -c - && tar -xzf "$ASSET" gitleaks)
+          "$tools/gitleaks" git . --redact --no-banner
+
+  readme:
+    name: README steps (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    env:
+      # The install measures the skill list against a server on this machine that refuses every request,
+      # so Claude Code needs a token to start and never uses it.
+      ANTHROPIC_AUTH_TOKEN: not-a-real-token
+      DISABLE_AUTOUPDATER: "1"
+    steps:
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - run: npm install --global @anthropic-ai/claude-code@2.1.358
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Follow the README with some settings already there
+        run: |
+          mkdir -p ~/.claude
+          echo '{"theme": "dark"}' > ~/.claude/settings.json
+          echo '# My notes' > ~/.claude/CLAUDE.md
+          ./scripts/sync.sh
+          ./scripts/install.sh
+          test -L ~/.claude/skills/engineering-router
+          claude plugin list | grep -q compound-engineering@compound-engineering-plugin
+          ./scripts/uninstall.sh --dry-run
+          ./scripts/uninstall.sh
+      - name: Nothing is left behind
+        run: |
+          test "$(cat ~/.claude/CLAUDE.md)" = '# My notes'
+          test -z "$(ls -A ~/.claude/skills)"
+          if claude plugin list | grep -e compound-engineering -e curated; then exit 1; fi
+          python3 - <<'PY'
+          import json, pathlib
+          settings = json.loads((pathlib.Path.home() / ".claude/settings.json").read_text())
+          left = {k: v for k, v in settings.items() if v}
+          assert left == {"theme": "dark"}, left
+          PY
+          git diff --exit-code

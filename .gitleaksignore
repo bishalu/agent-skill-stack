@@ -1,0 +1,9 @@
+# Made-up tokens in old tests of the secret scanner and the ticket runner. None was ever a real credential.
+# Each line is one exact match in one old commit, so a new match anywhere still fails the scan.
+46c4ed47c3c2b82d26de280a43ec94d116b61dea:src/milestone-supervisor/grade_test.py:stripe-access-token:2092
+46c4ed47c3c2b82d26de280a43ec94d116b61dea:src/milestone-supervisor/grade_test.py:stripe-access-token:2097
+636d6f59275762d46443f19454b3f6266c658c53:src/milestone-supervisor/grade_test.py:generic-api-key:1598
+ee17c5afe1037f362b6bcb57615413ab33fb6d18:src/milestone-supervisor/run-milestones.test.sh:generic-api-key:4011
+ee17c5afe1037f362b6bcb57615413ab33fb6d18:src/milestone-supervisor/run-milestones.test.sh:generic-api-key:4023
+f111613875386f24e4772a00c08b5ff32cecdc21:src/host-ticket-runner/htr_test.py:aws-access-token:498
+f111613875386f24e4772a00c08b5ff32cecdc21:src/host-ticket-runner/htr_test.py:aws-access-token:502

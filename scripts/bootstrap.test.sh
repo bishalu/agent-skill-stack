@@ -35,11 +35,13 @@ export LISTING_CHECK=skip
 export INSTALL_FROM_DEV=1
 merge() { CLAUDE_HOME="$1" "${2:-$R}/scripts/install.sh" --config-only >"$T/merge.out" 2>&1; }
 # A copy of just what --config-only reads, so a test can change the snippet without touching src/.
-repo_copy() { mkdir -p "$1/scripts" "$1/src"; cp "$R/scripts/install.sh" "$R/scripts/retire-settings.py" "$1/scripts/";
-  cp "$R/src/settings-snippet.json" "$R/src/settings-retired.json" "$R/src/claude-md-snippet.md" "$1/src/"; }
+repo_copy() { mkdir -p "$1/scripts" "$1/src"; cp "$R/scripts/install.sh" "$R/scripts/install_record.py" "$R/scripts/json_file.py" "$R/scripts/retire-settings.py" "$1/scripts/";
+  cp "$R/src/settings-snippet.json" "$R/src/settings-personal.json" "$R/src/settings-retired.json" "$R/src/claude-md-snippet.md" "$1/src/"; }
 snippet_set() { python3 - "$1/src/settings-snippet.json" "$2" "$3" <<'PY'
 import json, sys
 p, key, val = sys.argv[1:]
+if key not in json.load(open(p))["skillOverrides"]:
+    p = p.replace("settings-snippet", "settings-personal")
 s = json.load(open(p))
 if val == "-":
     s["skillOverrides"].pop(key)
@@ -93,6 +95,7 @@ rec = json.load(open(sys.argv[2]))["skillOverrides"]
 want = json.load(open(sys.argv[3]))["skillOverrides"]
 assert all(live.get(k) == v for k, v in want.items()), "live"
 assert rec == want, "record"
+assert "dataviz" not in live, "a personal tier was merged without --with-tiers"
 PY
 ok "first merge sets every snippet override and records it"
 
@@ -108,6 +111,7 @@ ok "skillOverrides set once, owner values win and are named"
 # value was the stack's, so the merge moves it to the stub's name-only tier.
 H13="$T/home-legacy"; mkdir -p "$H13"
 printf '{"skillOverrides": {"code-review": "user-invocable-only"}}\n' > "$H13/settings.json"
+echo "$R" > "$H13/.agent-skill-stack-source"
 merge "$H13" || { cat "$T/merge.out"; fail "merge over the legacy code-review value exited non-zero"; }
 [ "$(get "$H13/settings.json" skillOverrides.code-review)" = name-only ] \
   || fail "the previous stack default for code-review was kept instead of replaced"
@@ -116,7 +120,8 @@ ok "the previous stack default for code-review is replaced"
 # Tier changes land on the next merge, unless the owner changed the key by hand.
 C="$T/repo-copy"; repo_copy "$C"
 H14="$T/home-tiers"; mkdir -p "$H14"
-merge "$H14" "$C" || { cat "$T/merge.out"; fail "merge from the repo copy exited non-zero"; }
+CLAUDE_HOME="$H14" "$C/scripts/install.sh" --config-only --with-tiers >"$T/merge.out" 2>&1 \
+  || { cat "$T/merge.out"; fail "a merge with the personal tiers exited non-zero"; }
 snippet_set "$C" dataviz off
 merge "$H14" "$C" || { cat "$T/merge.out"; fail "merge after a tier change exited non-zero"; }
 [ "$(get "$H14/settings.json" skillOverrides.dataviz)" = off ] || fail "a changed tier did not land on a key the stack wrote"
@@ -144,9 +149,30 @@ ok "a key removed from the snippet is deleted only while its value is the one th
 
 grep -q 'keep this paragraph' "$H/CLAUDE.md" || fail "CLAUDE.md owner content dropped"
 [ "$(grep -c 'agent-skill-stack:start' "$H/CLAUDE.md")" = 1 ] || fail "CLAUDE.md block not present once"
-grep -q 'Opus at most' "$H/CLAUDE.md" || fail "Opus cap preference missing from the block"
-grep -q '/login' "$H/CLAUDE.md" || fail "no-login preference missing from the block"
-ok "CLAUDE.md block carries the owner preferences"
+! grep -q -e Opus -e '/login' "$H/CLAUDE.md" || fail "the block carries one person's rules"
+ok "CLAUDE.md gets the block once, without anyone's personal rules"
+
+# The rules an earlier release wrote and this one does not ship were in use: they stay, as the user's own.
+H15="$T/home-old-block"; mkdir -p "$H15"
+printf '%s\n' '# Mine' '' '<!-- agent-skill-stack:start -->' '## Engineering routing' '' '- an old rule' '' '## Sandbox runs' '' \
+  '- Never do that.' '<!-- agent-skill-stack:end -->' '' 'after' > "$H15/CLAUDE.md"
+merge "$H15" || { cat "$T/merge.out"; fail "merge over an older block exited non-zero"; }
+! grep -q 'an old rule' "$H15/CLAUDE.md" || fail "the older routing rule was left beside the new one"
+sed -n '/agent-skill-stack:end/,$p' "$H15/CLAUDE.md" | grep -q 'Never do that' || { cat "$H15/CLAUDE.md"; fail "a rule the stack stopped shipping was dropped, not kept below the block"; }
+grep -q '^after$' "$H15/CLAUDE.md" && grep -q 'Sandbox runs' "$T/merge.out" || fail "text after the block was dropped, or the kept section was not named"
+cp "$H15/CLAUDE.md" "$T/old-block.md"; merge "$H15" || fail "second merge over a kept section exited non-zero"
+cmp -s "$H15/CLAUDE.md" "$T/old-block.md" || fail "a second merge changed the kept section"
+ok "a section the stack no longer ships is kept below the block and named"
+
+# The first release wrote its section without markers; a user can have a section of that name too.
+H16="$T/home-legacy-section"; mkdir -p "$H16"
+printf '%s\n' '## Engineering routing' '' '- One lifecycle owner per phase. Never run two workflows over the same code.' '' '## Other' 'text' > "$H16/CLAUDE.md"
+merge "$H16" || fail "merge over the first release's section exited non-zero"
+[ "$(grep -c '^## Engineering routing' "$H16/CLAUDE.md")" = 1 ] && grep -q '^## Other' "$H16/CLAUDE.md" || fail "the first release's section was not replaced by the block"
+printf '%s\n' '## Engineering routing' '' '- Ask Dana before you touch the router.' > "$H16/CLAUDE.md"
+merge "$H16" || fail "merge over a user's own section exited non-zero"
+grep -q 'Ask Dana' "$H16/CLAUDE.md" || fail "a user's own Engineering routing section was deleted"
+ok "the first release's unmarked section is replaced; a user's own section of that name is kept"
 
 merge "$H" || { cat "$T/merge.out"; fail "second merge exited non-zero"; }
 cmp -s "$H/settings.json" "$T/after1.json" || { diff "$T/after1.json" "$H/settings.json"; fail "second merge changed settings.json"; }
@@ -471,7 +497,7 @@ for k in compound-engineering@compound-engineering-plugin differential-review@tr
 done
 grep -q "^Retry them with: $FR/scripts/install.sh --from-dev " "$T/full.out" || { cat "$T/full.out"; fail "the summary does not give the retry command, with the --from-dev the run used"; }
 ! grep -q '^Done\.' "$T/full.out" || fail "a run with a failed plugin still said Done"
-grep -q "^plugin install frontend-design@claude-plugins-official " "$T/claude.log" || { cat "$T/claude.log"; fail "the install stopped before frontend-design"; }
+[ -L "$HP/skills/frontend-design" ] || fail "frontend-design is not linked from the build"
 # After the first fork fails, the remaining changed forks are neither uninstalled nor reinstalled.
 for k in supply-chain-risk-auditor@trailofbits-curated aws-core@aws-curated; do
   ! grep -q -E "^plugin (un)?install $k( |\$)" "$T/claude.log" || { cat "$T/claude.log"; fail "$k was touched after an earlier fork failed"; }
@@ -480,7 +506,7 @@ for k in supply-chain-risk-auditor@trailofbits-curated aws-core@aws-curated; do
 done
 [ "$(tail -n 1 "$T/claude.log")" = "check-listing merged=1 source=0" ] || { cat "$T/claude.log"; fail "the listing check did not run after a failed plugin"; }
 [ "$(cat "$HP/.agent-skill-stack-source")" = "$FR" ] || fail "the source was not recorded after a failed plugin"
-python3 - "$FR/.install-state.json" <<'PY' || fail "the install record kept the failed plugin, so the next run would skip it"
+python3 - "$HP/.agent-skill-stack-plugins.json" <<'PY' || fail "the install record kept the failed plugin, so the next run would skip it"
 import json, sys
 s = json.load(open(sys.argv[1]))
 assert not {"differential-review", "supply-chain-risk-auditor", "aws-core"} & set(s), s
@@ -489,7 +515,7 @@ full "$HP" || { cat "$T/full.out"; fail "the retry exited non-zero"; }
 for p in differential-review supply-chain-risk-auditor aws-core; do
   grep -q "^   $p installed" "$T/full.out" || { cat "$T/full.out"; fail "the retry did not reinstall $p"; }
 done
-python3 -c 'import json,sys; assert "differential-review" in json.load(open(sys.argv[1]))' "$FR/.install-state.json" \
+python3 -c 'import json,sys; assert "differential-review" in json.load(open(sys.argv[1]))' "$HP/.agent-skill-stack-plugins.json" \
   || fail "the retry did not record the reinstalled plugin"
 grep -q '^Done\.' "$T/full.out" || fail "the retry did not finish with Done"
 ok "a failed plugin install is reported, later forks are left alone, the run finishes and exits 1 naming them, and the retry installs them"

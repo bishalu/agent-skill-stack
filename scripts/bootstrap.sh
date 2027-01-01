@@ -17,7 +17,7 @@
 set -euo pipefail
 
 R="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-G="${CLAUDE_HOME:-$HOME/.claude}"
+G="${CLAUDE_HOME:-${CLAUDE_CONFIG_DIR:-$HOME/.claude}}"
 SANDBOX_DIR="${AGENT_SANDBOX_DIR:-$HOME/agent-sandbox}"
 SANDBOX_REPO="https://github.com/bishalu/agent-sandbox.git"
 NVM_DIR="${NVM_DIR:-$HOME/.nvm}"
@@ -236,23 +236,6 @@ fi
 # ---------------------------------------------------------------- 5 skills, plugins, config
 if wants 5; then
   phase 5 "skills, plugins and managed config ($G)"
-  # A fresh clone has no upstream/; fetch each source at its pinned commit so the build
-  # matches what this checkout describes. Existing clones are left alone (sync.sh moves them).
-  missing="$(python3 - "$R" <<'PY'
-import json, os, sys
-R = sys.argv[1]
-for s in json.load(open(f"{R}/sources.json"))["sources"].values():
-    d = os.path.join(R, "upstream", s["repo"].replace("/", "_"))
-    if not os.path.isdir(os.path.join(d, ".git")):
-        print(f"{s['repo']} {d} {s.get('pinnedSha', '')}")
-PY
-)"
-  if [ -z "$missing" ]; then say "ok       upstream clones present"
-  else
-    while read -r repo dir sha <&3; do
-      act "git clone --quiet https://github.com/$repo.git '$dir'${sha:+ && git -C '$dir' checkout --quiet $sha}"
-    done 3<<< "$missing"
-  fi
   if sandbox_running; then
     # A full install reinstalls plugins that running sandboxes mount.
     say "skip     full install: a sandbox container is running; config only for now"
@@ -263,7 +246,7 @@ PY
     act "CLAUDE_HOME='$G' '$R/scripts/install.sh' --config-only"
     pending "install claude, then rerun phase 5"
   else
-    act "python3 '$R/scripts/build.py'"
+    act "'$R/scripts/sync.sh'"   # every source at its pinned commit, then build
     act "CLAUDE_HOME='$G' '$R/scripts/install.sh'"
   fi
 fi

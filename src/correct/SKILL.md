@@ -35,7 +35,7 @@ Last, keep a table in the agent instruction file that pairs each rule with what 
 
 Everything above is upstream `cursor/plugins` `pstack/skills/correct/SKILL.md` at `e5136d8`, unchanged (MIT, see `LICENSE`). Where it assumes a setup these repos lack, read it this way:
 
-- **"The same command locally and in CI":** in a repo with `./scripts/check` (lintel's gate), that is the command, run by the git hooks at both commit and push; there is no hosted CI. In a repo without it, use the lint and test commands the repo already has, and say that nothing enforces the new check on commit.
+- **"The same command locally and in CI":** in a repo with `./scripts/check` (lintel's gate), that is the command, run by the git hooks at both commit and push, and by GitHub Actions where the repo has a workflow. In a repo without it, use the lint and test commands the repo already has, and say that nothing enforces the new check on commit.
 - **Mistake history:** the owner's corrections in Claude Code session transcripts, `ce-code-review` findings, the Prevention sections of `docs/solutions/*.md`, and reverts and fix commits in `git log`.
 - **Periodic look-back:** Compound Engineering's `ce-retro` finds what costs agents effort. Every new or changed check follows this skill's steps, whichever skill proposed it.
 - **"A human's approval":** the owner runs the commit with `LINTEL_OWNER=1` from their own terminal. Agents cannot set it.
